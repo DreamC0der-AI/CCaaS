@@ -53,33 +53,33 @@ export function loginCookie(value: string, maxAgeSec: number): string {
   return `${COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
 }
 
-// Limiter for failed logins: 10 failures per address per minute (IPv6 counted per /64),
-// and 100 per minute over all addresses.
+// Throttle for failed logins. A correct token is always accepted, so nobody can lock
+// the owner out by guessing. Wrong guesses are counted per address (IPv6 per /64); past
+// 10 a minute each wrong guess is answered slowly and with 429.
 const WINDOW_MS = 60_000;
 const failures = new Map<string, { count: number; resetAt: number }>();
-const total = { count: 0, resetAt: 0 };
 
 function bucket(ip: string): string {
-  const v4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
-  return v4.includes(":") ? v4.split(":").slice(0, 4).join(":") : v4;
+  const addr = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  if (!addr.includes(":")) return addr;
+  // Expand "::" so the first four groups really are the /64 prefix.
+  const [head = "", tail] = addr.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return groups.slice(0, 4).join(":");
 }
 
-export function loginAllowed(ip: string): boolean {
+/** Records a wrong guess. Returns true when this address is over its limit. */
+export function recordLoginFailure(ip: string): boolean {
   const now = Date.now();
-  if (total.resetAt > now && total.count >= 100) return false;
-  const f = failures.get(bucket(ip));
-  return !f || f.resetAt < now || f.count < 10;
-}
-
-export function recordLoginFailure(ip: string): void {
-  const now = Date.now();
-  if (total.resetAt < now) { total.count = 0; total.resetAt = now + WINDOW_MS; }
-  total.count++;
   if (failures.size > 5000) {
     for (const [key, f] of failures) if (f.resetAt < now) failures.delete(key);
+    if (failures.size > 5000) failures.clear();
   }
   const key = bucket(ip);
-  const f = failures.get(key);
-  if (!f || f.resetAt < now) failures.set(key, { count: 1, resetAt: now + WINDOW_MS });
-  else f.count++;
+  let f = failures.get(key);
+  if (!f || f.resetAt < now) failures.set(key, (f = { count: 0, resetAt: now + WINDOW_MS }));
+  f.count++;
+  return f.count > 10;
 }

@@ -12,7 +12,7 @@ Every call except `/health` and `/login` needs the login token, either way:
 | Call | Body | Result |
 | --- | --- | --- |
 | `GET /health` | | `{ ok, version }` |
-| `POST /login` | `{ token }` | sets the cookie; `401` if wrong; `429` after 10 failures in a minute |
+| `POST /login` | `{ token }` | sets the cookie; `401` if wrong; after 10 wrong tokens in a minute, further wrong ones get a slow `429`; a correct token always works |
 | `POST /logout` | `{}` | clears the cookie |
 | `GET /status` | | Claude Code version and login state, defaults |
 

@@ -4,7 +4,7 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import {
-  initToken, isAuthorized, loginAllowed, loginCookie, recordLoginFailure, tokenMatches,
+  initToken, isAuthorized, loginCookie, recordLoginFailure, tokenMatches,
 } from "./auth.js";
 import { config, PERMISSION_MODES } from "./config.js";
 import { claudeStatus, interruptTurn, isRunning, startTurn, stopAll, TurnError } from "./runner.js";
@@ -144,10 +144,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   if (route === "GET /health") return json(res, 200, { ok: true, version: VERSION });
 
   if (route === "POST /login") {
-    if (!loginAllowed(ip)) throw new HttpError(429, "too many failed logins, wait a minute");
     const body = await readJson(req);
     if (!tokenMatches(body.token)) {
-      recordLoginFailure(ip);
+      if (recordLoginFailure(ip)) {
+        await new Promise((r) => setTimeout(r, 1000));
+        throw new HttpError(429, "too many wrong tokens, slow down");
+      }
       throw new HttpError(401, "wrong token");
     }
     return json(res, 200, { ok: true }, { "Set-Cookie": loginCookie(String(body.token), 60 * 60 * 24 * 30) });
