@@ -1,0 +1,35 @@
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const env = process.env;
+const int = (v: string | undefined, d: number) => {
+  const n = Number.parseInt(v ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : d;
+};
+const here = dirname(fileURLToPath(import.meta.url));
+
+export const PERMISSION_MODES = ["bypassPermissions", "acceptEdits", "dontAsk", "plan", "default"] as const;
+
+const permissionMode = env.CCAAS_PERMISSION_MODE || "bypassPermissions";
+if (!(PERMISSION_MODES as readonly string[]).includes(permissionMode)) {
+  throw new Error(`CCAAS_PERMISSION_MODE must be one of ${PERMISSION_MODES.join(", ")}`);
+}
+
+export const config = {
+  host: env.HOST || "0.0.0.0",
+  port: int(env.PORT, 8787),
+  dataDir: resolve(env.CCAAS_DATA_DIR || "/data"),
+  workspaceRoot: resolve(env.CCAAS_WORKSPACE_DIR || "/workspace"),
+  webDir: resolve(env.CCAAS_WEB_DIR || join(here, "web")),
+  claudeBin: env.CLAUDE_BIN || "claude",
+  claudeConfigDir: resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")),
+  /** The container is the sandbox, so Claude Code runs without permission prompts by default. */
+  permissionMode,
+  model: env.CCAAS_MODEL || undefined,
+  maxConcurrentTurns: int(env.CCAAS_MAX_CONCURRENT_TURNS, 4),
+  turnTimeoutSec: int(env.CCAAS_TURN_TIMEOUT_SEC, 1800),
+  /** Set when the site is served over HTTPS, so the login cookie is marked Secure. */
+  secureCookie: env.CCAAS_SECURE_COOKIE === "1",
+  token: env.CCAAS_TOKEN || undefined,
+};

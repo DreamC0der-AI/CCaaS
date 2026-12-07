@@ -1,0 +1,142 @@
+# CCaaS: Claude Code as a Service
+
+Claude Code running inside a Docker sandbox, with a small server in front of it.
+You log Claude Code in once inside the container, and then use it from a browser
+(a chat client like claude.ai) or from any program through the same HTTP API.
+
+This is the first part of a future agent cowork platform. Version 1 is deliberately
+small: one container, one user, one login token.
+
+```
+ browser / agent ──HTTP + token──▶  CCaaS server ──spawns──▶  claude -p (headless)
+                                    (port 8787)               one working folder per session
+                └──────────────── one Docker container, non-root, resource-limited ─────────┘
+```
+
+## Quick start
+
+You need Docker. On a Mac, Colima is a free way to get it:
+
+```bash
+brew install colima docker docker-compose docker-buildx
+```
+
+```bash
+colima start --cpu 4 --memory 6
+```
+
+Then, in this folder:
+
+```bash
+./ccaas up
+```
+
+```bash
+./ccaas login
+```
+
+`./ccaas login` runs Claude Code's own login inside the container. It prints a link;
+open it in your browser, approve, and paste the code back into the terminal. The login
+is stored in a Docker volume, so you do this once.
+
+```bash
+./ccaas token
+```
+
+Open <http://localhost:8787>, paste the token, and start a session.
+
+### Using an API key instead of the interactive login
+
+Create a file named `.env` next to `compose.yaml` containing `ANTHROPIC_API_KEY=...`
+and run `./ccaas up` again. A token from `claude setup-token` works the same way as
+`CLAUDE_CODE_OAUTH_TOKEN=...`.
+
+## What you get
+
+- **Web client** at `/`: session list, streaming replies, every tool call with its
+  input and output, thinking blocks, cost and timing per turn, a Stop button, and a
+  "Raw events" switch that shows every event exactly as Claude Code emitted it.
+- **HTTP API** under `/api`: create sessions, send prompts, stream events (SSE),
+  resume. The web client uses only this API. See [docs/API.md](docs/API.md).
+- **Resume**: each session is a real Claude Code session with its own working folder.
+  Sending another message resumes it, also after a container restart. You can open
+  the same session in a terminal with `./ccaas claude --resume <session id>`.
+- **Sandbox**: the container runs as a non-root user with a read-only root
+  filesystem, all Linux capabilities dropped, no privilege escalation, and memory,
+  CPU and process limits. Only three volumes are writable.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `./ccaas up` | Build and start the container |
+| `./ccaas down` | Stop it. Logins and sessions are kept in volumes |
+| `./ccaas login` / `logout` | Log Claude Code in or out, inside the container |
+| `./ccaas status` | Container state and Claude Code login state |
+| `./ccaas token` | Print the login token for the web client and API |
+| `./ccaas new-token` | Replace the generated login token |
+| `./ccaas logs` | Follow the server log |
+| `./ccaas claude [args]` | Interactive Claude Code in the container |
+| `./ccaas shell` | A shell in the container |
+| `./ccaas build-multiarch [image:tag]` | Build for linux/amd64 and linux/arm64, pushing if a tag is given |
+
+## Settings
+
+All optional. Put them in a `.env` file next to `compose.yaml`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | unset | API key for Claude Code, instead of `./ccaas login` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | unset | Subscription token from `claude setup-token` |
+| `CCAAS_TOKEN` | generated | Login token for the web client and API (16+ characters) |
+| `CCAAS_PORT` | `8787` | Port on the host |
+| `CCAAS_BIND` | `127.0.0.1` | Host address to listen on |
+| `CCAAS_MODEL` | Claude Code's default | Model for new sessions |
+| `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Also `acceptEdits`, `dontAsk`, `plan`, `default` |
+| `CCAAS_MAX_CONCURRENT_TURNS` | `4` | Turns that may run at once |
+| `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
+| `CCAAS_MEMORY` / `CCAAS_CPUS` | `4g` / `2` | Container limits |
+| `CCAAS_SECURE_COOKIE` | unset | Set to `1` once the site is served over HTTPS |
+| `CLAUDE_CODE_VERSION` | `latest` | Claude Code version baked into the image |
+
+## Where things are stored
+
+| Volume | Mounted at | Holds |
+| --- | --- | --- |
+| `ccaas_home` | `/home/node` | Claude Code login, settings, conversation history |
+| `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token |
+| `ccaas_workspace` | `/workspace` | One working folder per session |
+
+`./ccaas down` keeps them. `docker compose down -v` deletes them.
+
+## Security notes for v1
+
+- The port is bound to `127.0.0.1`. The token travels in plain HTTP, so do not expose
+  the port to a network until HTTPS is in front of it (planned: Caddy).
+- Sessions run with `bypassPermissions`: Claude Code can run any command *inside the
+  container* without asking. The container is the boundary. It has outbound internet.
+- Claude Code runs as the same Linux user as the CCaaS server, so a session can read
+  the container's own data, including the login token and the Claude login. Treat
+  whoever holds the token, and anything a session is told to do, as having full
+  control of the container.
+- One token, one user. No per-agent identities yet.
+
+## Development
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+`npm run dev` runs the server directly on this machine (port 8787) with the local
+`claude` command, storing data in `./.dev`. The server is in `server/src`, the web
+client in `web/`.
+
+## Roadmap
+
+Next: email-link login and HTTPS through Caddy (drafts in `docs/next-stage-drafts`).
+Later: per-agent identities and keys, task dispatch with dependencies, git-backed
+shared context, message envelopes and encryption, multiple users.

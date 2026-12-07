@@ -1,0 +1,181 @@
+// Runs one turn of a session: a headless `claude -p` process whose stream-json
+// output is copied into the session's event log and pushed to live subscribers.
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { config } from "./config.js";
+import { appendEvent, emitDelta, getSession, updateMeta } from "./store.js";
+
+const running = new Map<string, { child: ChildProcess; interrupted: boolean }>();
+
+export class TurnError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+/** Environment for Claude Code: ours, minus our own secrets and minus empty credentials. */
+function claudeEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  delete env.CCAAS_TOKEN;
+  for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+    if (!env[key]) delete env[key];
+  }
+  env.DISABLE_AUTOUPDATER = "1";
+  return env;
+}
+
+/** Claude Code keeps each conversation as <config>/projects/<cwd-slug>/<session-id>.jsonl. */
+function claudeSessionExists(id: string): boolean {
+  const projects = join(config.claudeConfigDir, "projects");
+  if (!existsSync(projects)) return false;
+  return readdirSync(projects).some((p) => existsSync(join(projects, p, `${id}.jsonl`)));
+}
+
+export const isRunning = (id: string) => running.has(id);
+
+export function startTurn(id: string, text: string): number {
+  const session = getSession(id);
+  if (!session) throw new TurnError(404, "no such session");
+  if (running.has(id)) throw new TurnError(409, "this session is already running a turn");
+  if (running.size >= config.maxConcurrentTurns) {
+    throw new TurnError(429, `too many turns running (limit ${config.maxConcurrentTurns})`);
+  }
+
+  const args = [
+    "-p",
+    "--output-format", "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-mode", session.permissionMode,
+  ];
+  if (session.model) args.push("--model", session.model);
+  // First turn creates the Claude session under our id; later turns resume it.
+  args.push(claudeSessionExists(id) ? "--resume" : "--session-id", id);
+
+  const prompt = appendEvent(id, "prompt", { text });
+  if (session.turns === 0 && session.title === "New session") {
+    updateMeta(id, { title: text.replace(/\s+/g, " ").trim().slice(0, 60) || "New session" });
+  }
+  updateMeta(id, { status: "running", turns: session.turns + 1 });
+
+  const child = spawn(config.claudeBin, args, {
+    cwd: session.cwd,
+    env: claudeEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const state = { child, interrupted: false };
+  running.set(id, state);
+
+  let finished = false;
+  const finish = (fields: Record<string, unknown>) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    running.delete(id);
+    if (!getSession(id)) return; // deleted while running
+    appendEvent(id, "turn_end", { ...fields, interrupted: state.interrupted || undefined });
+    updateMeta(id, { status: "idle" });
+  };
+
+  const timer = setTimeout(() => {
+    state.interrupted = true;
+    appendEvent(id, "stderr", { text: `Turn stopped: it ran longer than ${config.turnTimeoutSec}s.` });
+    child.kill("SIGKILL");
+  }, config.turnTimeoutSec * 1000);
+
+  child.on("error", (err) => {
+    finish({ exitCode: null, error: `could not start Claude Code: ${err.message}` });
+  });
+
+  createInterface({ input: child.stdout! }).on("line", (line) => {
+    if (!line.trim() || !getSession(id)) return;
+    let msg: any;
+    try { msg = JSON.parse(line); } catch {
+      appendEvent(id, "stderr", { text: line });
+      return;
+    }
+    if (msg?.type === "stream_event") {
+      // Token-by-token deltas: pushed live, not stored. The full message follows as its own event.
+      emitDelta(id, { event: msg.event, parent_tool_use_id: msg.parent_tool_use_id ?? null });
+      return;
+    }
+    appendEvent(id, "claude", { message: msg });
+    if (msg?.type === "result" && typeof msg.total_cost_usd === "number") {
+      const s = getSession(id);
+      if (s) updateMeta(id, { totalCostUsd: s.totalCostUsd + msg.total_cost_usd });
+    }
+  });
+
+  let stderr = "";
+  child.stderr!.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString();
+    if (stderr.length > 64_000) stderr = stderr.slice(-64_000);
+  });
+
+  child.on("close", (code, signal) => {
+    if (stderr.trim() && getSession(id)) appendEvent(id, "stderr", { text: stderr.trim() });
+    finish({ exitCode: code, signal: signal ?? undefined });
+  });
+
+  child.stdin!.on("error", () => { /* the process may exit before reading the prompt */ });
+  child.stdin!.end(text);
+  return prompt.seq;
+}
+
+export function interruptTurn(id: string): boolean {
+  const state = running.get(id);
+  if (!state) return false;
+  state.interrupted = true;
+  state.child.kill("SIGINT");
+  setTimeout(() => { if (running.get(id) === state) state.child.kill("SIGKILL"); }, 5000).unref();
+  return true;
+}
+
+export function stopAll(): void {
+  for (const [, state] of running) state.child.kill("SIGKILL");
+}
+
+// --- Claude Code status (version and whether it is logged in), cached briefly ---
+
+function run(args: string[], timeoutMs: number): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile(config.claudeBin, args, { env: claudeEnv(), timeout: timeoutMs }, (err, stdout, stderr) => {
+      resolve({ ok: !err, stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+}
+
+export interface ClaudeStatus {
+  installed: boolean;
+  version?: string;
+  loggedIn: boolean;
+  authMethod?: string;
+  apiKeyInEnv: boolean;
+  detail?: string;
+}
+
+let cached: { at: number; value: ClaudeStatus } | undefined;
+
+export async function claudeStatus(): Promise<ClaudeStatus> {
+  if (cached && Date.now() - cached.at < 5000) return cached.value;
+  const apiKeyInEnv = Boolean(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN);
+  const value: ClaudeStatus = { installed: false, loggedIn: false, apiKeyInEnv };
+  const version = await run(["--version"], 15_000);
+  if (version.ok) {
+    value.installed = true;
+    value.version = version.stdout.trim();
+    const auth = await run(["auth", "status", "--json"], 15_000);
+    try {
+      const parsed = JSON.parse(auth.stdout);
+      value.loggedIn = Boolean(parsed.loggedIn);
+      value.authMethod = typeof parsed.authMethod === "string" ? parsed.authMethod : undefined;
+    } catch {
+      value.loggedIn = apiKeyInEnv;
+      value.detail = (auth.stderr || auth.stdout).trim().slice(0, 300) || undefined;
+    }
+  } else {
+    value.detail = "the claude command was not found or failed to run";
+  }
+  cached = { at: Date.now(), value };
+  return value;
+}

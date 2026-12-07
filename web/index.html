@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CCaaS</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="login-card">
+      <h1>CCaaS</h1>
+      <p>Claude Code as a Service. Enter the login token to continue.</p>
+      <input id="login-token" type="password" autocomplete="current-password" placeholder="Login token" required>
+      <button type="submit" class="primary">Log in</button>
+      <p id="login-error" class="error" hidden></p>
+      <p class="hint">Find the token with <code>./ccaas token</code> on the machine that runs the container.</p>
+    </form>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <div class="brand">CCaaS</div>
+      <button id="new-session" class="primary">+ New session</button>
+      <nav id="session-list" class="session-list"></nav>
+      <div class="sidebar-foot">
+        <div id="claude-status" class="status"></div>
+        <button id="logout" class="link">Log out</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button id="toggle-sidebar" class="icon" title="Sessions">☰</button>
+        <div id="session-title" class="title">No session selected</div>
+        <span id="session-info" class="info"></span>
+        <label class="raw-toggle"><input id="raw" type="checkbox"> Raw events</label>
+        <button id="delete-session" class="link danger" hidden>Delete</button>
+      </header>
+      <div id="banner" class="banner" hidden></div>
+      <div id="messages" class="messages">
+        <div class="empty">Create a session, or pick one on the left.</div>
+      </div>
+      <form id="composer" class="composer">
+        <textarea id="prompt" rows="1" placeholder="Message Claude Code…  (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button id="send" type="submit" class="primary">Send</button>
+        <button id="stop" type="button" class="danger-btn" hidden>Stop</button>
+      </form>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

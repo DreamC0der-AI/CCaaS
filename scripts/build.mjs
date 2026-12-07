@@ -1,0 +1,31 @@
+// Bundles the server (Node) and the web client (browser) into dist/.
+import { build } from "esbuild";
+import { cp, mkdir, rm } from "node:fs/promises";
+
+await rm("dist", { recursive: true, force: true });
+await mkdir("dist/web", { recursive: true });
+
+await build({
+  entryPoints: ["server/src/main.ts"],
+  outfile: "dist/server.js",
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  sourcemap: true,
+});
+
+await build({
+  entryPoints: ["web/src/app.ts"],
+  outfile: "dist/web/app.js",
+  bundle: true,
+  platform: "browser",
+  target: "es2022",
+  format: "iife",
+  minify: true,
+  sourcemap: true,
+});
+
+await cp("web/index.html", "dist/web/index.html");
+await cp("web/style.css", "dist/web/style.css");
+console.log("built dist/");

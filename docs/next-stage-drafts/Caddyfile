@@ -1,0 +1,49 @@
+{
+	# Locally, Caddy issues certificates from its own internal CA.
+	# On a real server with a domain, set CCAAS_SITE=https://your.domain and
+	# remove `local_certs` to get a public certificate automatically.
+	local_certs
+	skip_install_trust
+	admin off
+}
+
+{$CCAAS_SITE} {
+	encode zstd gzip
+
+	# Never trust identity headers sent by a client: only the auth service sets them.
+	request_header -X-User-Id
+	request_header -X-User-Email
+	request_header -X-Auth-Kind
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# Login, token refresh, API keys: handled by the auth service.
+	handle /auth/* {
+		reverse_proxy auth:8080
+	}
+
+	# Everything under /v1 needs a valid access token or API key.
+	handle /v1/* {
+		forward_auth auth:8080 {
+			uri /auth/check
+			copy_headers X-User-Id X-User-Email X-Auth-Kind
+		}
+		reverse_proxy runner:8080 {
+			# Server-sent events: pass bytes through as they arrive.
+			flush_interval -1
+		}
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	handle {
+		respond "not found" 404
+	}
+}

@@ -1,0 +1,110 @@
+# CCaaS local stack. Start with:  docker compose up -d --build
+# Public entry point: https://localhost:8443 (Caddy, internal CA)
+# Mail catcher UI:    http://localhost:8025 (Mailpit, dev only)
+
+name: ccaas
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data
+    environment:
+      CCAAS_SITE: ${CCAAS_SITE:-https://localhost:8443}
+    depends_on:
+      - auth
+      - runner
+    networks: [edge]
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ccaas
+      POSTGRES_USER: ccaas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ccaas -d ccaas"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"   # web UI + API, localhost only
+    networks: [backend, edge]
+
+  auth:
+    build: ./services/auth
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://ccaas:${POSTGRES_PASSWORD}@postgres:5432/ccaas
+      PUBLIC_URL: ${CCAAS_SITE:-https://localhost:8443}
+      SMTP_URL: ${SMTP_URL:-smtp://mailpit:1025}
+      MAIL_FROM: ${MAIL_FROM:-CCaaS <login@ccaas.local>}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
+      ALLOWED_DOMAINS: ${ALLOWED_DOMAINS:-}
+      ACCESS_TOKEN_TTL_SEC: ${ACCESS_TOKEN_TTL_SEC:-900}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+      LOGIN_LINK_TTL_SEC: ${LOGIN_LINK_TTL_SEC:-600}
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [edge, backend]
+
+  runner:
+    build: ./services/runner
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://ccaas:${POSTGRES_PASSWORD}@postgres:5432/ccaas
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-ccaas-sandbox:latest}
+      SANDBOX_NETWORK: ccaas_sandbox
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-2048}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-2}
+      SANDBOX_PIDS: ${SANDBOX_PIDS:-512}
+      RUN_TIMEOUT_SEC: ${RUN_TIMEOUT_SEC:-900}
+      MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-4}
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-}
+      DEFAULT_PERMISSION_MODE: ${DEFAULT_PERMISSION_MODE:-acceptEdits}
+      ALLOWED_PERMISSION_MODES: ${ALLOWED_PERMISSION_MODES:-acceptEdits,dontAsk,plan,bypassPermissions}
+      DEFAULT_ALLOWED_TOOLS: ${DEFAULT_ALLOWED_TOOLS:-Read Edit Write Glob Grep Bash WebFetch WebSearch}
+    volumes:
+      # The runner starts sandbox containers through the Docker API.
+      # Access to this socket is root-equivalent on the host: the runner must stay
+      # unreachable except through Caddy + auth. See docs/SECURITY.md.
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [edge, backend]
+
+  # Built only so `docker compose build` produces the sandbox image; it never stays running.
+  sandbox-image:
+    build:
+      context: ./sandbox
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+    image: ${SANDBOX_IMAGE:-ccaas-sandbox:latest}
+    entrypoint: ["true"]
+    restart: "no"
+    profiles: ["build"]
+
+networks:
+  edge: {}
+  backend:
+    internal: true
+# The sandbox network (ccaas_sandbox) is created by the runner on start-up.
+# Sandboxes get outbound internet (the Anthropic API) but share no network with
+# Postgres, auth or the runner.
+
+volumes:
+  pgdata: {}

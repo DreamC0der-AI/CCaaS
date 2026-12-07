@@ -1,0 +1,43 @@
+# CCaaS: one container holding Claude Code and the CCaaS server.
+# Start:  ./ccaas up        Log Claude Code in:  ./ccaas login
+# Open:   http://localhost:8787
+
+name: ccaas
+
+services:
+  ccaas:
+    build:
+      context: .
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+    image: ${CCAAS_IMAGE:-ccaas:latest}
+    restart: unless-stopped
+    init: true
+    # Optional settings and credentials (ANTHROPIC_API_KEY, CCAAS_TOKEN, ...). See .env.example.
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Bound to this machine only. On a server, put HTTPS (Caddy) in front
+      # before changing CCAAS_BIND to 0.0.0.0.
+      - "${CCAAS_BIND:-127.0.0.1}:${CCAAS_PORT:-8787}:8787"
+    volumes:
+      - home:/home/node          # Claude Code login, settings and conversation history
+      - data:/data               # CCaaS sessions, event logs, login token
+      - workspace:/workspace     # one working folder per session
+    # --- sandbox ---
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${CCAAS_MEMORY:-4g}
+    cpus: ${CCAAS_CPUS:-2}
+    pids_limit: 1024
+
+volumes:
+  home: {}
+  data: {}
+  workspace: {}

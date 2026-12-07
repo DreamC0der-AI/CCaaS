@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# CCaaS helper. Run ./ccaas with no arguments for the list of commands.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+dc() { docker compose "$@"; }
+port() { ( [ -f .env ] && grep -E '^CCAAS_PORT=' .env | tail -1 | cut -d= -f2 ) || true; }
+url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
+
+need_docker() {
+  if ! docker info >/dev/null 2>&1; then
+    if command -v colima >/dev/null 2>&1; then
+      echo "Docker is not running. Starting Colima..." >&2
+      colima start
+    else
+      echo "Docker is not running. Start Docker (on a Mac: colima start) and try again." >&2
+      exit 1
+    fi
+  fi
+}
+
+case "${1:-help}" in
+  up)
+    need_docker
+    dc up -d --build
+    echo
+    echo "CCaaS is starting at $(url)"
+    echo "Login token:  ./ccaas token"
+    echo "Log Claude Code in (first time only):  ./ccaas login"
+    ;;
+  down)    need_docker; dc down ;;
+  restart) need_docker; dc restart ;;
+  logs)    need_docker; dc logs -f --tail=200 ;;
+  ps)      need_docker; dc ps ;;
+  login)
+    # Interactive Claude Code login inside the container. It prints a link:
+    # open it in your browser, approve, and paste the code back here.
+    need_docker; shift
+    dc exec ccaas claude auth login "$@"
+    dc exec ccaas claude auth status --text || true
+    ;;
+  logout)  need_docker; dc exec ccaas claude auth logout ;;
+  status)
+    need_docker
+    dc ps
+    dc exec ccaas claude auth status --text || true
+    ;;
+  token)
+    need_docker
+    if dc exec -T ccaas sh -c '[ -n "${CCAAS_TOKEN:-}" ]'; then
+      echo "The token is set by CCAAS_TOKEN in .env." >&2
+    else
+      dc exec -T ccaas cat /data/token
+    fi
+    ;;
+  new-token)
+    # Throw away the generated token and make a new one (logs every browser out).
+    need_docker
+    dc exec -T ccaas rm -f /data/token
+    dc restart ccaas >/dev/null
+    sleep 2
+    dc exec -T ccaas cat /data/token
+    ;;
+  claude)
+    # An interactive Claude Code in the container, e.g. ./ccaas claude --resume <session id>
+    need_docker; shift
+    dc exec ccaas claude "$@"
+    ;;
+  shell)   need_docker; dc exec ccaas bash ;;
+  build-multiarch)
+    # Builds linux/amd64 + linux/arm64. With a registry name it pushes:
+    #   ./ccaas build-multiarch ghcr.io/you/ccaas:latest
+    # Without one it only checks that both platforms build.
+    need_docker
+    docker run --privileged --rm tonistiigi/binfmt --install amd64,arm64 >/dev/null
+    docker buildx inspect ccaas-builder >/dev/null 2>&1 || docker buildx create --name ccaas-builder --driver docker-container >/dev/null
+    if [ -n "${2:-}" ]; then
+      docker buildx build --builder ccaas-builder --platform linux/amd64,linux/arm64 -t "$2" --push .
+    else
+      docker buildx build --builder ccaas-builder --platform linux/amd64,linux/arm64 .
+    fi
+    ;;
+  *)
+    cat <<'EOF'
+Usage: ./ccaas <command>
+
+  up               build and start the container
+  down             stop it (volumes, and so logins and sessions, are kept)
+  restart, logs, ps, status
+  login            log Claude Code in, inside the container
+  logout           log Claude Code out
+  token            print the login token for the web client and API
+  new-token        replace the generated login token
+  claude [args]    run an interactive Claude Code in the container
+  shell            open a shell in the container
+  build-multiarch [image:tag]   build for amd64 + arm64, pushing if a tag is given
+EOF
+    ;;
+esac
