@@ -7,6 +7,7 @@ import {
   initToken, isAuthorized, loginCookie, recordLoginFailure, tokenMatches,
 } from "./auth.js";
 import { config, PERMISSION_MODES } from "./config.js";
+import { checkAttachments, FileError, listFiles, receiveFile, removeFile, sendFile } from "./files.js";
 import { claudeStatus, interruptTurn, isRunning, startTurn, stopAll, TurnError } from "./runner.js";
 import {
   createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, readEvents,
@@ -62,7 +63,7 @@ const MIME: Record<string, string> = {
 };
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
 };
@@ -208,8 +209,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
     if (sub === "POST messages") {
       const body = await readJson(req);
-      const text = optString(body.text, "text");
-      if (!text?.trim()) throw new HttpError(400, "text is required");
+      const attachments = await checkAttachments(session.cwd, body.attachments);
+      const text = optString(body.text, "text")?.trim() || (attachments.length ? "See the attached files." : "");
+      if (!text) throw new HttpError(400, "text is required");
       const wait = url.searchParams.get("wait") === "1" || body.wait === true;
       const abort = new AbortController();
       req.on("close", () => abort.abort());
@@ -217,7 +219,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const waiting = wait ? waitForTurn(id, fromSeq, abort.signal) : undefined;
       let seq: number;
       try {
-        seq = startTurn(id, text);
+        seq = startTurn(id, text, attachments);
       } catch (err) {
         abort.abort();
         throw err;
@@ -233,6 +235,24 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         seq,
         events,
       });
+    }
+
+    if (parts[3] === "files") {
+      let segments: string[];
+      try { segments = parts.slice(4).map(decodeURIComponent); } catch { throw new HttpError(400, "bad file path"); }
+      if (method === "GET" && segments.length === 0) return json(res, 200, await listFiles(session.cwd));
+      if (method === "GET") {
+        const q = url.searchParams;
+        return sendFile(res, session.cwd, segments, q.get("download") === "1" ? "download" : q.get("render") === "1" ? "render" : "inline");
+      }
+      if (method === "PUT") {
+        const file = await receiveFile(req, session.cwd, segments, url.searchParams.get("unique") === "1");
+        return json(res, 201, { file });
+      }
+      if (method === "DELETE") {
+        await removeFile(session.cwd, segments);
+        return json(res, 200, { ok: true });
+      }
     }
 
     if (sub === "POST interrupt") return json(res, 200, { ok: true, interrupted: interruptTurn(id) });
@@ -251,7 +271,7 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     json(res, status, { error: status === 500 ? "internal error" : (err as Error).message });

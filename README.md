@@ -73,8 +73,13 @@ On a server with direct internet access none of this is needed.
 ## What you get
 
 - **Web client** at `/`: session list, streaming replies, every tool call with its
-  input and output, thinking blocks, cost and timing per turn, a Stop button, and a
-  "Raw events" switch that shows every event exactly as Claude Code emitted it.
+  input and output (diffs for edits), thinking blocks, cost and timing per turn, a Stop
+  button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
+- **Files**: attach files to a message with the Attach button, by dropping them on the
+  page, or by pasting. They land in the session's `uploads/` folder and Claude Code is
+  told where they are. Whatever a turn creates is shown under it: pictures inline, HTML
+  pages rendered in a sandboxed frame, everything else as a chip. The Files panel lists
+  the whole working folder with preview, download, upload and delete.
 - **HTTP API** under `/api`: create sessions, send prompts, stream events (SSE),
   resume. The web client uses only this API. See [docs/API.md](docs/API.md).
 - **Resume**: each session is a real Claude Code session with its own working folder.
@@ -114,6 +119,7 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Also `acceptEdits`, `dontAsk`, `plan`, `default` |
 | `CCAAS_MAX_CONCURRENT_TURNS` | `4` | Turns that may run at once |
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
+| `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |
 | `CCAAS_MEMORY` / `CCAAS_CPUS` | `4g` / `2` | Container limits |
 | `CCAAS_SECURE_COOKIE` | unset | Set to `1` once the site is served over HTTPS |
 | `CLAUDE_CODE_VERSION` | `latest` | Claude Code version baked into the image |
@@ -138,6 +144,9 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
   the container's own data, including the login token and the Claude login. Treat
   whoever holds the token, and anything a session is told to do, as having full
   control of the container.
+- HTML written by a session is rendered with a `Content-Security-Policy: sandbox` header,
+  so its scripts run in an origin of their own and cannot use your login. Such a page can
+  still load things from the internet, like any web page.
 - One token, one user. No per-agent identities yet.
 
 ## Development

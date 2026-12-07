@@ -30,6 +30,7 @@ export const config = {
   model: env.CCAAS_MODEL || undefined,
   maxConcurrentTurns: int(env.CCAAS_MAX_CONCURRENT_TURNS, 4),
   turnTimeoutSec: int(env.CCAAS_TURN_TIMEOUT_SEC, 1800),
+  maxUploadMb: int(env.CCAAS_MAX_UPLOAD_MB, 200),
   /** Set when the site is served over HTTPS, so the login cookie is marked Secure. */
   secureCookie: env.CCAAS_SECURE_COOKIE === "1",
   token: env.CCAAS_TOKEN || undefined,

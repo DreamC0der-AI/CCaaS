@@ -5,6 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { config } from "./config.js";
+import { changedFiles, listFiles } from "./files.js";
 import { appendEvent, emitDelta, getSession, updateMeta } from "./store.js";
 
 const running = new Map<string, { child: ChildProcess; interrupted: boolean }>();
@@ -31,9 +32,26 @@ function claudeSessionExists(id: string): boolean {
   return readdirSync(projects).some((p) => existsSync(join(projects, p, `${id}.jsonl`)));
 }
 
+const UI_NOTE = [
+  "You are running inside CCaaS, a web chat client. The user sees this conversation in a browser and has no terminal or direct access to this machine.",
+  "Files you create or change in the working folder are shown to the user after your turn: images (png, jpg, gif, webp, svg) appear inline in the chat, .html files are rendered in a sandboxed frame, and every file can be previewed and downloaded.",
+  "So to show a chart, picture or page, write it to a file in the working folder and mention its name; do not ask the user to open a path themselves.",
+  "An .html file is rendered on its own: inline scripts and styles and scripts from public CDNs work, but it cannot load other files from the working folder, so keep it self-contained (embed data and images in the file).",
+  "Files the user attaches arrive in the uploads/ folder.",
+].join(" ");
+
 export const isRunning = (id: string) => running.has(id);
 
-export function startTurn(id: string, text: string): number {
+export interface Attachment { path: string; size: number }
+
+/** What Claude Code is given: the prompt, plus where the attached files are. */
+function promptWithAttachments(text: string, attachments: Attachment[]): string {
+  if (attachments.length === 0) return text;
+  const list = attachments.map((a) => `- ${a.path}`).join("\n");
+  return `${text}\n\n[Files attached to this message, relative to the working folder. Read them as needed:\n${list}]`;
+}
+
+export function startTurn(id: string, text: string, attachments: Attachment[] = []): number {
   const session = getSession(id);
   if (!session) throw new TurnError(404, "no such session");
   if (running.has(id)) throw new TurnError(409, "this session is already running a turn");
@@ -48,11 +66,15 @@ export function startTurn(id: string, text: string): number {
     "--include-partial-messages",
     "--permission-mode", session.permissionMode,
   ];
+  args.push("--append-system-prompt", UI_NOTE);
   if (session.model) args.push("--model", session.model);
   // First turn creates the Claude session under our id; later turns resume it.
   args.push(claudeSessionExists(id) ? "--resume" : "--session-id", id);
 
-  const prompt = appendEvent(id, "prompt", { text });
+  const prompt = appendEvent(id, "prompt", {
+    text,
+    attachments: attachments.length ? attachments.map(({ path, size }) => ({ path, size })) : undefined,
+  });
   if (session.turns === 0 && session.title === "New session") {
     updateMeta(id, { title: text.replace(/\s+/g, " ").trim().slice(0, 60) || "New session" });
   }
@@ -66,15 +88,25 @@ export function startTurn(id: string, text: string): number {
   const state = { child, interrupted: false };
   running.set(id, state);
 
+  // Listing the working folder before and after shows which files the turn produced.
+  const before = listFiles(session.cwd).then((r) => r.files, () => []);
   let finished = false;
   const finish = (fields: Record<string, unknown>) => {
     if (finished) return;
     finished = true;
     clearTimeout(timer);
-    running.delete(id);
-    if (!getSession(id)) return; // deleted while running
-    appendEvent(id, "turn_end", { ...fields, interrupted: state.interrupted || undefined });
-    updateMeta(id, { status: "idle" });
+    void (async () => {
+      let files: { path: string; size: number }[] = [];
+      try { files = changedFiles(await before, (await listFiles(session.cwd)).files); } catch { /* folder gone */ }
+      running.delete(id);
+      if (!getSession(id)) return; // deleted while running
+      appendEvent(id, "turn_end", {
+        ...fields,
+        interrupted: state.interrupted || undefined,
+        files: files.length ? files : undefined,
+      });
+      updateMeta(id, { status: "idle" });
+    })();
   };
 
   const timer = setTimeout(() => {
@@ -118,7 +150,7 @@ export function startTurn(id: string, text: string): number {
   });
 
   child.stdin!.on("error", () => { /* the process may exit before reading the prompt */ });
-  child.stdin!.end(text);
+  child.stdin!.end(promptWithAttachments(text, attachments));
   return prompt.seq;
 }
 

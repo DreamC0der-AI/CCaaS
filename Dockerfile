@@ -11,10 +11,12 @@ COPY web ./web
 RUN npm run typecheck && npm run build
 
 FROM node:22-bookworm-slim
-# Tools Claude Code commonly reaches for inside a session.
+# Tools Claude Code commonly reaches for inside a session. pip installs go to the
+# home volume (PIP_USER), since the root filesystem is read-only.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq less openssh-client procps python3 ripgrep unzip \
+      ca-certificates curl git jq less openssh-client procps ripgrep unzip zip \
+      python3 python3-pip python3-venv \
  && rm -rf /var/lib/apt/lists/*
 
 ARG CLAUDE_CODE_VERSION=latest
@@ -33,7 +35,10 @@ ENV HOME=/home/node \
     CCAAS_DATA_DIR=/data \
     CCAAS_WORKSPACE_DIR=/workspace \
     CCAAS_WEB_DIR=/opt/ccaas/web \
-    DISABLE_AUTOUPDATER=1
+    DISABLE_AUTOUPDATER=1 \
+    PIP_USER=1 \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PATH=/home/node/.local/bin:$PATH
 WORKDIR /workspace
 VOLUME ["/home/node", "/data", "/workspace"]
 EXPOSE 8787

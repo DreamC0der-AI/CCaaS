@@ -47,7 +47,24 @@ A session is one Claude Code conversation with its own working folder
 
 The first prompt creates the Claude Code session; later prompts resume it.
 
+To attach files, upload them first (see Files) and pass their paths:
+`{ "text": "…", "attachments": ["uploads/data.csv"] }`. Claude Code is told where they are.
+
 `POST /sessions/:id/interrupt` stops the running turn.
+
+## Files
+
+Each session's working folder can be read and written over the API. `<path>` is
+relative to the working folder; it can never leave it.
+
+| Call | Result |
+| --- | --- |
+| `GET /sessions/:id/files` | `{ files: [{ path, size, mtime }], truncated }` (skips `.git`, `node_modules`) |
+| `GET /sessions/:id/files/<path>` | the file: images as images, anything else as plain text |
+| `GET /sessions/:id/files/<path>?download=1` | the file as a download |
+| `GET /sessions/:id/files/<path>?render=1` | an `.html` file as a page, in a CSP sandbox (scripts run, but in an origin of their own with no access to the API) |
+| `PUT /sessions/:id/files/<path>` | uploads the request body as that file, `201 { file }`. `?unique=1` picks a free name instead of overwriting. Limit: `CCAAS_MAX_UPLOAD_MB` (200) |
+| `DELETE /sessions/:id/files/<path>` | deletes the file or folder |
 
 ## Events
 
@@ -55,10 +72,10 @@ Every session has an append-only event log. Each event has `seq` (1, 2, 3, …),
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `prompt` | `text` | A prompt that was sent |
+| `prompt` | `text`, `attachments?` | A prompt that was sent |
 | `claude` | `message` | One message from Claude Code's `stream-json` output, unchanged: `system` (init), `assistant` (text, thinking, tool_use), `user` (tool_result), `result` |
 | `stderr` | `text` | Anything Claude Code wrote to stderr, or a non-JSON line |
-| `turn_end` | `exitCode`, `signal?`, `error?`, `interrupted?` | The turn's process ended |
+| `turn_end` | `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` | The turn's process ended. `files` lists what the turn created or changed in the working folder |
 
 `GET /sessions/:id/events?after=<seq>` returns `{ session, events }` as JSON.
 
