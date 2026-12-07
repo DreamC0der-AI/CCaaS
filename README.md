@@ -51,6 +51,25 @@ Create a file named `.env` next to `compose.yaml` containing `ANTHROPIC_API_KEY=
 and run `./ccaas up` again. A token from `claude setup-token` works the same way as
 `CLAUDE_CODE_OAUTH_TOKEN=...`.
 
+## Behind a proxy
+
+If the machine reaches the internet through a local proxy (Clash, V2Ray and similar),
+the container needs to be told, or `./ccaas login` fails with
+`getaddrinfo EAI_AGAIN platform.claude.com`. Create `compose.override.yaml` next to
+`compose.yaml` (it is git-ignored) and run `./ccaas up`:
+
+```yaml
+services:
+  ccaas:
+    environment:
+      HTTPS_PROXY: http://192.168.5.2:7897   # Colima: 192.168.5.2 is the Mac. Use your proxy's port.
+      HTTP_PROXY: http://192.168.5.2:7897
+      NO_PROXY: localhost,127.0.0.1,::1
+```
+
+With Docker Desktop or OrbStack use `host.docker.internal` instead of `192.168.5.2`.
+On a server with direct internet access none of this is needed.
+
 ## What you get
 
 - **Web client** at `/`: session list, streaming replies, every tool call with its

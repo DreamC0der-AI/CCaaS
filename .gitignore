@@ -3,3 +3,4 @@ dist/
 .env
 .dev/
 .DS_Store
+compose.override.yaml
