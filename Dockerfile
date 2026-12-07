@@ -28,6 +28,7 @@ RUN mkdir -p /data /workspace && chown node:node /data /workspace
 USER node
 ENV HOME=/home/node \
     NODE_ENV=production \
+    HOST=0.0.0.0 \
     PORT=8787 \
     CCAAS_DATA_DIR=/data \
     CCAAS_WORKSPACE_DIR=/workspace \

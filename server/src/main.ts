@@ -256,12 +256,12 @@ const server = createServer((req, res) => {
   });
 });
 
-const { token, source } = initToken();
+const { source } = initToken();
 loadStore();
 server.listen(config.port, config.host, () => {
   console.log(`CCaaS ${VERSION} listening on http://${config.host}:${config.port}`);
-  if (source === "generated") console.log(`Login token (generated, saved in ${config.dataDir}/token): ${token}`);
-  else console.log(`Login token: taken from ${source === "env" ? "CCAAS_TOKEN" : `${config.dataDir}/token`}`);
+  // The token itself is never logged. `./ccaas token` prints it.
+  console.log(`Login token: ${source === "env" ? "taken from CCAAS_TOKEN" : `${source === "generated" ? "generated, " : ""}stored in ${config.dataDir}/token`}`);
   void claudeStatus().then((s) => {
     console.log(`Claude Code: ${s.installed ? s.version : "NOT INSTALLED"}; ${s.loggedIn ? `logged in (${s.authMethod ?? "ok"})` : "not logged in yet"}`);
   });

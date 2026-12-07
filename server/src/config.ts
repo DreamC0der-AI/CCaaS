@@ -17,7 +17,8 @@ if (!(PERMISSION_MODES as readonly string[]).includes(permissionMode)) {
 }
 
 export const config = {
-  host: env.HOST || "0.0.0.0",
+  /** Loopback unless told otherwise; the Docker image sets HOST=0.0.0.0. */
+  host: env.HOST || "127.0.0.1",
   port: int(env.PORT, 8787),
   dataDir: resolve(env.CCAAS_DATA_DIR || "/data"),
   workspaceRoot: resolve(env.CCAAS_WORKSPACE_DIR || "/workspace"),

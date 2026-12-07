@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit -p server && tsc --noEmit -p web",
     "build": "node scripts/build.mjs",
     "start": "node dist/server.js",
-    "dev": "node scripts/build.mjs && CCAAS_DATA_DIR=./.dev/data CCAAS_WORKSPACE_DIR=./.dev/workspace node dist/server.js"
+    "dev": "node scripts/build.mjs && CCAAS_PERMISSION_MODE=${CCAAS_PERMISSION_MODE:-acceptEdits} CCAAS_DATA_DIR=./.dev/data CCAAS_WORKSPACE_DIR=./.dev/workspace node dist/server.js"
   },
   "devDependencies": {
     "@types/dompurify": "^3.0.5",

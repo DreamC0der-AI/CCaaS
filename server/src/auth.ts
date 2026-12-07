@@ -53,18 +53,33 @@ export function loginCookie(value: string, maxAgeSec: number): string {
   return `${COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
 }
 
-// Small in-memory limiter for failed logins: 10 failures per address per minute.
+// Limiter for failed logins: 10 failures per address per minute (IPv6 counted per /64),
+// and 100 per minute over all addresses.
+const WINDOW_MS = 60_000;
 const failures = new Map<string, { count: number; resetAt: number }>();
+const total = { count: 0, resetAt: 0 };
+
+function bucket(ip: string): string {
+  const v4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  return v4.includes(":") ? v4.split(":").slice(0, 4).join(":") : v4;
+}
 
 export function loginAllowed(ip: string): boolean {
-  const f = failures.get(ip);
-  return !f || f.resetAt < Date.now() || f.count < 10;
+  const now = Date.now();
+  if (total.resetAt > now && total.count >= 100) return false;
+  const f = failures.get(bucket(ip));
+  return !f || f.resetAt < now || f.count < 10;
 }
 
 export function recordLoginFailure(ip: string): void {
   const now = Date.now();
-  const f = failures.get(ip);
-  if (!f || f.resetAt < now) failures.set(ip, { count: 1, resetAt: now + 60_000 });
+  if (total.resetAt < now) { total.count = 0; total.resetAt = now + WINDOW_MS; }
+  total.count++;
+  if (failures.size > 5000) {
+    for (const [key, f] of failures) if (f.resetAt < now) failures.delete(key);
+  }
+  const key = bucket(ip);
+  const f = failures.get(key);
+  if (!f || f.resetAt < now) failures.set(key, { count: 1, resetAt: now + WINDOW_MS });
   else f.count++;
-  if (failures.size > 10_000) failures.clear();
 }

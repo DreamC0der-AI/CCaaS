@@ -132,7 +132,8 @@ npm run dev
 ```
 
 `npm run dev` runs the server directly on this machine (port 8787) with the local
-`claude` command, storing data in `./.dev`. The server is in `server/src`, the web
+`claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
+uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
 client in `web/`.
 
 ## Roadmap
