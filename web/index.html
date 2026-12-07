@@ -9,7 +9,7 @@
 <body>
   <div id="login" class="login" hidden>
     <form id="login-form" class="login-card">
-      <h1>CCaaS</h1>
+      <h1><span class="mark" data-icon="sparkle"></span>CCaaS</h1>
       <p>Claude Code as a Service. Enter the login token to continue.</p>
       <div id="login-email-box" class="login-part" hidden>
         <input id="login-email" type="email" autocomplete="email" placeholder="Your email address">
@@ -26,10 +26,10 @@
 
   <div id="app" class="app" hidden>
     <aside class="sidebar">
-      <div class="brand">CCaaS</div>
-      <button id="new-session" class="primary">+ New session</button>
+      <div class="brand"><span class="mark" data-icon="sparkle"></span>CCaaS</div>
+      <button id="new-session" class="nav-btn" data-icon="plus">New session</button>
+      <button id="toggle-board" class="nav-btn" data-icon="columns" title="Show up to four sessions next to each other. Click sessions in the list to add or remove them.">Side by side</button>
       <input id="session-search" class="search" type="search" placeholder="Search sessions">
-      <button id="toggle-board" class="ghost side-btn" title="Show up to four sessions next to each other. Click sessions in the list to add or remove them.">▥ Side by side</button>
       <nav id="session-list" class="session-list"></nav>
       <div class="sidebar-foot">
         <div id="claude-status" class="status"></div>
@@ -43,40 +43,48 @@
 
     <main class="main" id="main">
       <header class="topbar">
-        <button id="toggle-sidebar" class="icon" title="Sessions">☰</button>
-        <div id="session-title" class="title" title="Double-click to rename">No session selected</div>
+        <button id="toggle-sidebar" class="iconbtn phone-only" data-icon="menu" title="Sessions"></button>
+        <div id="session-title" class="title" title="Double-click to rename">New session</div>
         <span id="session-info" class="info"></span>
-        <label class="raw-toggle" title="Show every event exactly as Claude Code emitted it"><input id="raw" type="checkbox"> Raw</label>
-        <button id="settings-open" class="ghost" title="System prompt, working folder, git, connectors" hidden>Settings</button>
-        <button id="toggle-files" class="ghost" hidden>Files</button>
+        <span class="spacer"></span>
+        <button id="raw" class="iconbtn" data-icon="braces" title="Show every event exactly as Claude Code emitted it" aria-pressed="false"></button>
+        <button id="settings-open" class="iconbtn" data-icon="sliders" title="Session settings: instructions, working folder, git, connectors" hidden></button>
+        <button id="toggle-files" class="iconbtn" data-icon="panel" title="Artifacts and files" hidden></button>
+        <button id="embed-open" class="iconbtn embed-only" data-icon="external" title="Open this session alone"></button>
+        <button id="embed-close" class="iconbtn embed-only" data-icon="x" title="Remove from this view"></button>
       </header>
       <div id="banner" class="banner" hidden></div>
       <div id="messages" class="messages"></div>
-      <div id="working" class="working" hidden><span class="spinner"></span><span id="working-text">Working…</span></div>
-      <form id="composer" class="composer">
-        <div class="composer-box">
-          <div id="editing" class="editing" hidden>
-            <span>Editing your last message. Sending replaces it and Claude's reply; files Claude changed stay as they are.</span>
-            <button id="editing-cancel" type="button" class="ghost">Cancel</button>
+      <div class="dock">
+        <button id="to-bottom" class="to-bottom" data-icon="arrowDown" title="Scroll to the latest" hidden></button>
+        <div id="working" class="working" hidden><span class="spinner"></span><span id="working-text">Working…</span></div>
+        <form id="composer" class="composer">
+          <div class="composer-box">
+            <div id="editing" class="editing" hidden>
+              <span>Editing your last message. Sending replaces it and Claude's reply; files Claude changed stay as they are.</span>
+              <button id="editing-cancel" type="button" class="textbtn">Cancel</button>
+            </div>
+            <div id="attachments" class="attachments" hidden></div>
+            <textarea id="prompt" rows="1" placeholder="Message Claude Code…"></textarea>
+            <div class="composer-row">
+              <button id="attach" type="button" class="iconbtn" data-icon="plus" title="Attach files (or drop or paste them)"></button>
+              <span class="spacer"></span>
+              <select id="mode" class="pick" title="Bypass permissions: Claude Code runs tools without asking. Ask first: you allow or deny each tool call that needs permission."></select>
+              <select id="model" class="pick" title="Model for this session. A change applies from the next message."></select>
+              <button id="send" type="submit" class="send" data-icon="arrowUp" title="Send (Enter)"></button>
+              <button id="stop" type="button" class="send" title="Stop" hidden><span class="stop-square"></span></button>
+            </div>
           </div>
-          <div id="attachments" class="chips" hidden></div>
-          <textarea id="prompt" rows="1" placeholder="Message Claude Code…"></textarea>
-          <div class="composer-row">
-            <button id="attach" type="button" class="ghost" title="Attach files (or drop or paste them)">＋ Attach</button>
-            <select id="model" class="pick" title="Model for this session. A change applies from the next message."></select>
-            <select id="mode" class="pick" title="Bypass permissions: Claude Code runs tools without asking. Ask first: you allow or deny each tool call that needs permission."></select>
-            <span class="hint">Enter to send · Shift+Enter for a new line</span>
-            <button id="send" type="submit" class="primary">Send</button>
-            <button id="stop" type="button" class="danger-btn" hidden>Stop</button>
-          </div>
-        </div>
-        <input id="file-input" type="file" multiple hidden>
-      </form>
+          <input id="file-input" type="file" multiple hidden>
+        </form>
+        <div id="suggest" class="suggest"></div>
+        <p class="composer-note">Enter sends, Shift+Enter starts a new line. Claude Code works in this session's own folder in the sandbox.</p>
+      </div>
       <div id="drop" class="drop" hidden><div>Drop files to attach them</div></div>
     </main>
 
     <section id="board" class="board" hidden>
-      <div class="board-bar"><button id="board-menu" class="icon" title="Sessions">☰</button><strong>Side by side</strong></div>
+      <div class="board-bar"><button id="board-menu" class="iconbtn" data-icon="menu" title="Sessions"></button><strong>Side by side</strong></div>
       <div id="board-cols" class="board-cols"></div>
     </section>
 
@@ -84,26 +92,26 @@
       <div id="side-resize" class="side-resize" title="Drag to resize"></div>
       <div id="files-view" class="side-view">
         <header class="side-head">
-          <strong>Files</strong>
-          <span id="files-count" class="info"></span>
+          <div class="tabs">
+            <button id="tab-artifacts" class="tab" title="What Claude made in this session">Artifacts</button>
+            <button id="tab-files" class="tab" title="Everything in the session's working folder">All files</button>
+          </div>
           <span class="spacer"></span>
-          <button id="files-upload" class="ghost" title="Upload into the working folder">Upload</button>
-          <button id="files-refresh" class="ghost" title="Refresh">↻</button>
-          <button id="files-close" class="ghost" title="Close">✕</button>
+          <button id="files-refresh" class="iconbtn" data-icon="refresh" title="Refresh"></button>
+          <button id="files-close" class="iconbtn" data-icon="x" title="Close"></button>
         </header>
         <div id="files-list" class="files-list"></div>
-        <input id="files-input" type="file" multiple hidden>
       </div>
       <div id="viewer" class="side-view" hidden>
         <header class="side-head">
-          <button id="viewer-back" class="ghost" title="All files in the working folder">‹ Files</button>
+          <button id="viewer-back" class="iconbtn" data-icon="chevronLeft" title="Back to the list"></button>
           <strong id="viewer-name"></strong>
           <span class="spacer"></span>
-          <button id="viewer-mode" class="ghost" hidden>Source</button>
-          <button id="viewer-refresh" class="ghost" title="Reload">↻</button>
-          <a id="viewer-tab" class="ghost-link" target="_blank" rel="noopener noreferrer" hidden>New tab</a>
-          <a id="viewer-download" class="ghost-link">Download</a>
-          <button id="viewer-close" class="ghost" title="Close">✕</button>
+          <button id="viewer-mode" class="textbtn" hidden>Source</button>
+          <button id="viewer-refresh" class="iconbtn" data-icon="refresh" title="Reload"></button>
+          <a id="viewer-tab" class="iconbtn" data-icon="external" title="Open in a new tab" target="_blank" rel="noopener noreferrer" hidden></a>
+          <a id="viewer-download" class="iconbtn" data-icon="download" title="Download"></a>
+          <button id="viewer-close" class="iconbtn" data-icon="x" title="Close"></button>
         </header>
         <div id="viewer-body" class="viewer-body"></div>
       </div>

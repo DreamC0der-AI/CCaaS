@@ -91,14 +91,19 @@ On a server with direct internet access none of this is needed.
   for watching agents that work together.
 - **Usage by day**: turns, tokens and cost per day and model, from the sidebar.
 - **Light and dark**, following the system or set with the Theme button, and a layout for phones.
-- **Files**: attach files to a message with the Attach button, by dropping them on the
-  page, or by pasting. They land in the session's `uploads/` folder and Claude Code is
-  told where they are. Whatever a turn creates is shown under it: pictures inline, HTML
-  pages as a card, everything else as a chip.
-- **Side panel**: pages and files open beside the chat, in a panel you can resize by
-  dragging its edge. HTML is rendered in a sandboxed frame, Markdown is formatted, and
-  both have a Source switch. A page written by a turn opens there by itself. The same
-  panel lists the whole working folder with download, upload and delete.
+- **Attachments**: attach files to a message with the + button in the message box, by
+  dropping them on the page, or by pasting. They land in the session's `uploads/` folder
+  and Claude Code is told where they are.
+- **Artifacts**: whatever a turn makes is shown under it, pictures inline and everything
+  else as a card (page, document, data, code). A card opens the artifact beside the chat,
+  in a panel you can resize by dragging its edge. HTML is rendered in a sandboxed frame,
+  Markdown is formatted, and both have a Source switch. A page written by a turn opens
+  there by itself. The panel's list has two tabs: Artifacts (what Claude made in this
+  session) and All files (the whole working folder, with download and delete).
+- **Layout**: the page follows the Claude-style thread of
+  [assistant-ui](https://github.com/assistant-ui/assistant-ui): one centred column, a
+  rounded message box, quiet one-line steps for tool calls. It is imitated in plain
+  TypeScript and CSS; assistant-ui itself (React) is not a dependency.
 - **HTTP API** under `/api`: create sessions, send prompts, stream events (SSE),
   resume. The web client uses only this API. See [docs/API.md](docs/API.md).
 - **Resume**: each session is a real Claude Code session with its own working folder.

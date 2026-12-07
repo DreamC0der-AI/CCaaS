@@ -56,6 +56,59 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 };
 
+// Icons: outlines drawn on a 24 by 24 grid (the lucide set), one path each.
+const ICONS: Record<string, string> = {
+  plus: "M5 12h14M12 5v14",
+  arrowUp: "M12 19V5M5 12l7-7 7 7",
+  arrowDown: "M12 5v14M19 12l-7 7-7-7",
+  pencil: "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4",
+  copy: "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+  check: "M20 6 9 17l-5-5",
+  refresh: "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5",
+  sliders: "M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4",
+  braces: "M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1",
+  x: "M18 6 6 18M6 6l12 12",
+  external: "M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+  columns: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 3v18",
+  menu: "M4 6h16M4 12h16M4 18h16",
+  chevronRight: "m9 18 6-6-6-6",
+  chevronLeft: "m15 18-6-6 6-6",
+  file: "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v4a2 2 0 0 0 2 2h4",
+  panel: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM15 3v18",
+  shield: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+  sparkle: "M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4",
+  trash: "M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2",
+  image: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM21 15l-3.09-3.09a2 2 0 0 0-2.82 0L6 21",
+  page: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM2 9h20M6 6.5h.01M9.5 6.5h.01",
+  code: "m16 18 6-6-6-6M8 6l-6 6 6 6",
+  table: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 9h18M3 15h18M9 3v18",
+};
+function icon(name: string, cls = "ic"): SVGSVGElement {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", cls);
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", ICONS[name] ?? "");
+  svg.append(path);
+  return svg;
+}
+function iconButton(name: string, title: string, cls = "iconbtn"): HTMLButtonElement {
+  const b = el("button", cls);
+  b.type = "button";
+  b.title = title;
+  b.setAttribute("aria-label", title);
+  b.append(icon(name));
+  return b;
+}
+// Buttons written in index.html name their icon in data-icon.
+for (const n of document.querySelectorAll<HTMLElement>("[data-icon]")) {
+  n.prepend(icon(n.dataset.icon!));
+  if (!n.textContent && n.title) n.setAttribute("aria-label", n.title);
+}
+
 let sessions: Session[] = [];
 let current: Session | undefined;
 let stream: EventSource | undefined;
@@ -109,10 +162,11 @@ function toast(text: string): void {
 async function copy(text: string, btn?: HTMLElement): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
-    if (btn) {
-      const old = btn.textContent;
-      btn.textContent = "Copied";
-      setTimeout(() => (btn.textContent = old), 1200);
+    const old = btn?.querySelector("svg");
+    if (btn && old) {
+      const done = icon("check");
+      old.replaceWith(done);
+      setTimeout(() => done.replaceWith(old), 1200);
     }
   } catch { toast("Could not copy"); }
 }
@@ -133,7 +187,7 @@ function codeBlock(code: string, lang?: string, label?: string): HTMLElement {
   const wrap = el("div", "codeblock");
   const pre = el("pre");
   pre.append(highlighted(code, lang));
-  const btn = el("button", "ghost copy", "Copy");
+  const btn = iconButton("copy", "Copy", "iconbtn small copy");
   btn.addEventListener("click", () => void copy(code, btn));
   if (label ?? lang) wrap.append(el("span", "lang", label ?? lang));
   wrap.append(pre, btn);
@@ -261,11 +315,9 @@ function renderList(): void {
     const marked = boardOn ? boardIds.includes(s.id) : s.id === current?.id;
     const item = el("div", `session-item${marked ? " active" : ""}`);
     const acts = el("span", "acts");
-    const rename = el("button", undefined, "✎");
-    rename.title = "Rename";
+    const rename = iconButton("pencil", "Rename", "iconbtn small");
     rename.addEventListener("click", (e) => { e.stopPropagation(); void renameSession(s); });
-    const del = el("button", undefined, "✕");
-    del.title = "Delete";
+    const del = iconButton("trash", "Delete", "iconbtn small");
     del.addEventListener("click", (e) => { e.stopPropagation(); void deleteSession(s); });
     acts.append(rename, del);
     item.append(el("span", `dot${s.status === "running" ? (s.waiting ? " waiting" : " running") : ""}`), el("span", "name", s.title), acts);
@@ -336,13 +388,20 @@ setInterval(updateWorking, 1000);
 
 const messages = $("messages");
 const nearBottom = () => messages.scrollHeight - messages.scrollTop - messages.clientHeight < 140;
+const toBottom = () => { messages.scrollTop = messages.scrollHeight; };
+const updateToBottom = () => { $("to-bottom").hidden = nearBottom(); };
+messages.addEventListener("scroll", updateToBottom);
+$("to-bottom").addEventListener("click", toBottom);
+
 function add(node: HTMLElement): void {
   const stick = nearBottom();
   messages.querySelector(".welcome")?.remove();
+  $("main").classList.remove("empty");
   // Keep the streaming draft last.
   if (draft && draft.parentElement === messages && node !== draft) messages.insertBefore(node, draft);
   else messages.append(node);
-  if (stick && !replaying) messages.scrollTop = messages.scrollHeight;
+  if (stick && !replaying) toBottom();
+  else updateToBottom();
 }
 
 const SUGGESTIONS = [
@@ -350,22 +409,32 @@ const SUGGESTIONS = [
   "What tools and software are available in this sandbox?",
   "Summarise the files I attached",
 ];
-
-function showWelcome(): void {
-  const w = el("div", "welcome");
-  w.append(el("h2", undefined, "What should Claude Code do?"),
-    el("div", undefined, "Each session has its own working folder in the sandbox. Attach files with the ＋ button, or drop or paste them."));
-  const row = el("div", "suggest");
-  for (const s of SUGGESTIONS) {
-    const b = el("button", undefined, s);
-    b.addEventListener("click", () => { promptBox.value = s; autosize(); promptBox.focus(); });
-    row.append(b);
-  }
-  w.append(row);
-  messages.replaceChildren(w);
+for (const s of SUGGESTIONS) {
+  const b = el("button", undefined, s);
+  b.type = "button";
+  b.addEventListener("click", () => { promptBox.value = s; autosize(); promptBox.focus(); });
+  $("suggest").append(b);
 }
 
-function markdown(text: string): HTMLElement {
+/** A session with nothing in it: a heading, with the message box in the middle of the page. */
+function showWelcome(): void {
+  const w = el("div", "welcome");
+  const mark = el("span", "mark");
+  mark.append(icon("sparkle"));
+  w.append(mark, el("h1", undefined, "What should Claude Code do?"));
+  messages.replaceChildren(w);
+  $("main").classList.add("empty");
+}
+
+/** A row of small icon buttons under a message, shown while the pointer is over it. */
+function actionBar(...buttons: HTMLElement[]): HTMLElement {
+  const bar = el("div", "msg-actions");
+  bar.append(...buttons);
+  return bar;
+}
+
+/** Text from Claude. `actions` adds the copy button that chat messages have. */
+function markdown(text: string, actions = false): HTMLElement {
   const div = el("div", "msg assistant");
   div.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: false }) as string);
   for (const a of div.querySelectorAll("a")) {
@@ -389,9 +458,11 @@ function markdown(text: string): HTMLElement {
     const name = /language-([\w+-]+)/.exec(code?.className ?? "")?.[1];
     pre.replaceWith(codeBlock((code ?? pre).textContent?.replace(/\n$/, "") ?? "", langOf(name), name));
   }
-  const btn = el("button", "ghost msg-copy", "Copy");
-  btn.addEventListener("click", () => void copy(text, btn));
-  div.append(btn);
+  if (actions) {
+    const btn = iconButton("copy", "Copy", "iconbtn small");
+    btn.addEventListener("click", () => void copy(text, btn));
+    div.append(actionBar(btn));
+  }
   return div;
 }
 
@@ -404,64 +475,83 @@ function localRef(ref: string | null): string | undefined {
   return rel && !rel.split("/").includes("..") ? rel : undefined;
 }
 
-/** A page a turn wrote: a compact card that opens the page beside the chat. */
-function artifactCard(f: { path: string; size: number }): HTMLElement {
-  const card = el("div", "artifact");
-  const head = el("div", "artifact-head");
-  const open = el("button", "ghost", "Open beside chat");
-  const inline = el("button", "ghost", "Show here");
-  const tab = el("a", "ghost-link", "New tab");
-  tab.href = fileUrl(f.path, "render");
-  tab.target = "_blank";
-  tab.rel = "noopener noreferrer";
-  const name = el("strong", "artifact-name", f.path);
-  head.append(el("span", "artifact-icon", "◧"), name, el("span", "chip-size", fmtSize(f.size)), el("span", "spacer"), open, inline, tab);
-  card.append(head);
-  open.addEventListener("click", () => void openPreview(f.path));
-  name.addEventListener("click", () => void openPreview(f.path));
-  inline.addEventListener("click", () => {
-    const frame = card.querySelector(".html-frame");
-    if (frame) frame.remove();
-    else card.append(htmlFrame(f.path));
-    inline.textContent = frame ? "Show here" : "Hide";
-  });
+// --- artifacts ---
+// What Claude made in a session: pages, pictures, documents, data. They show as cards in
+// the chat and in the Artifacts list beside it, and open in the viewer. Files you attached
+// and Claude Code's own dot-folders are not artifacts; "All files" lists everything.
+
+interface Made { path: string; size: number }
+/** The session's artifacts by path, oldest first. */
+const produced = new Map<string, Made>();
+const isArtifact = (f: Made) => !f.path.startsWith("uploads/") && !f.path.split("/").some((part) => part.startsWith("."));
+
+function kindOf(path: string): { label: string; icon: string } {
+  if (HTML.test(path)) return { label: "Page", icon: "page" };
+  if (IMAGE.test(path)) return { label: "Image", icon: "image" };
+  if (/\.(md|markdown|txt|pdf|docx?|rtf)$/i.test(path)) return { label: "Document", icon: "file" };
+  if (/\.(csv|tsv|json|jsonl|xlsx?|ya?ml|xml|sqlite|db)$/i.test(path)) return { label: "Data", icon: "table" };
+  if (langOfPath(path)) return { label: "Code", icon: "code" };
+  return { label: "File", icon: "file" };
+}
+
+/** A card for one artifact. A click opens it beside the chat. */
+function artifactCard(f: Made): HTMLElement {
+  const card = el("button", "artifact");
+  card.type = "button";
+  card.title = f.path;
+  const kind = kindOf(f.path);
+  const box = el("span", "artifact-icon");
+  box.append(icon(kind.icon));
+  const text = el("span", "artifact-text");
+  const i = f.path.lastIndexOf("/");
+  text.append(el("span", "artifact-name", f.path.slice(i + 1)),
+    el("span", "artifact-kind", `${kind.label} · ${fmtSize(f.size)}${i > 0 ? ` · ${f.path.slice(0, i)}` : ""}`));
+  card.append(box, text);
+  card.addEventListener("click", () => void openPreview(f.path));
   return card;
 }
 
-/** What a turn produced: pictures inline, pages as cards that open beside the chat, other files as chips. */
-function outputFiles(list: { path: string; size: number }[]): HTMLElement {
+/** What a turn made: pictures inline, everything else as artifact cards. */
+function outputFiles(list: Made[]): HTMLElement {
   const box = el("div", "outputs");
-  box.append(el("div", "label", `Files from this turn (${list.length})`));
-  const chips = el("div", "chips");
+  const cards = el("div", "artifacts");
+  const rest = list.filter((f) => !IMAGE.test(f.path));
   for (const f of list) {
-    if (IMAGE.test(f.path)) {
-      const img = el("img", "thumb");
-      img.src = `${fileUrl(f.path)}?t=${Date.now()}`;
-      img.alt = img.title = f.path;
-      img.loading = "lazy";
-      img.addEventListener("click", () => void openPreview(f.path));
-      img.addEventListener("error", () => img.remove());
-      box.append(img);
-      chips.append(attachmentChip(f));
-    } else if (HTML.test(f.path)) box.append(artifactCard(f));
-    else chips.append(attachmentChip(f));
+    if (!IMAGE.test(f.path)) continue;
+    const img = el("img", "thumb");
+    img.src = `${fileUrl(f.path)}?t=${Date.now()}`;
+    img.alt = img.title = f.path;
+    img.loading = "lazy";
+    img.addEventListener("click", () => void openPreview(f.path));
+    img.addEventListener("error", () => img.remove());
+    box.append(img);
   }
-  if (chips.children.length) box.append(chips);
+  const SHOWN = 6;
+  for (const f of rest.slice(0, SHOWN)) cards.append(artifactCard(f));
+  if (rest.length > SHOWN) {
+    const more = el("button", "artifact more", `and ${rest.length - SHOWN} more`);
+    more.type = "button";
+    more.addEventListener("click", () => { sideTab = "artifacts"; setFilesOpen(true); });
+    cards.append(more);
+  }
+  if (cards.children.length) box.append(cards);
   return box;
 }
 
 function attachmentChip(a: { path: string; size?: number }): HTMLElement {
   const chip = el("span", "chip");
-  chip.append(el("span", undefined, "📄"), el("span", "chip-name", a.path.split("/").pop()));
+  chip.append(icon("file"), el("span", "chip-name", a.path.split("/").pop()));
   if (a.size !== undefined) chip.append(el("span", "chip-size", fmtSize(a.size)));
   chip.title = a.path;
   chip.addEventListener("click", () => void openPreview(a.path));
   return chip;
 }
 
+/** Your message: a bubble on the right, with Edit (on the last one) and Copy under it. */
 function userMessage(ev: Ev): HTMLElement {
+  const wrap = el("div", "turn-user");
   const div = el("div", "msg user");
-  div.append(el("div", "text", ev.text));
+  if (ev.text) div.append(el("div", "text", ev.text));
   const atts: { path: string; size?: number }[] = ev.attachments ?? [];
   if (atts.length) {
     const chips = el("div", "chips");
@@ -477,7 +567,25 @@ function userMessage(ev: Ev): HTMLElement {
     }
     if (chips.children.length) div.append(chips);
   }
-  return div;
+  const edit = iconButton("pencil", "Change this message and send it again", "iconbtn small edit-btn");
+  edit.addEventListener("click", () => setEditing(true, ev.text));
+  const cp = iconButton("copy", "Copy", "iconbtn small");
+  cp.addEventListener("click", () => void copy(ev.text ?? "", cp));
+  wrap.append(div, actionBar(edit, cp));
+  return wrap;
+}
+
+/** What closes a turn: Retry (on the last one) and how long it took. */
+function turnFoot(note: string): HTMLElement {
+  const foot = el("div", "turn-foot");
+  const retry = iconButton("refresh", "Send the message again for a new reply", "iconbtn small retry-btn");
+  retry.addEventListener("click", async () => {
+    if (!current) return;
+    try { await api("POST", `/sessions/${current.id}/messages`, { retry: true }); }
+    catch (err) { toast((err as Error).message); }
+  });
+  foot.append(retry, el("span", undefined, note));
+  return foot;
 }
 
 // --- activity blocks ---
@@ -493,7 +601,7 @@ function openGroup(): HTMLElement {
   const box = el("div", `activity${replaying ? "" : " open"}`);
   const head = el("button", "activity-head");
   head.type = "button";
-  head.append(el("span", "activity-label"), el("span", "activity-state"));
+  head.append(icon("chevronRight", "ic chev"), el("span", "activity-label"), el("span", "activity-state"));
   head.addEventListener("click", () => {
     box.dataset.userSet = "1";
     box.classList.toggle("open");
@@ -516,7 +624,9 @@ function summarize(box: HTMLElement): void {
   for (const r of toolRows.length ? toolRows : rows) counts.set(r.dataset.name!, (counts.get(r.dataset.name!) ?? 0) + 1);
   const names = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(", ");
   box.querySelector(".activity-label")!.textContent = toolRows.length
-    ? `${toolRows.length} action${toolRows.length === 1 ? "" : "s"} · ${names}`
+    ? (toolRows.length === 1
+      ? `${names} ${toolRows[0]!.querySelector(":scope > summary > .tool-brief")?.textContent ?? ""}`.trim()
+      : `${toolRows.length} steps · ${names}`)
     : names;
   // Rows of a subagent are nested inside its row, so look at all of them for the state.
   const all = [...box.querySelectorAll<HTMLElement>(".row.tool")];
@@ -527,11 +637,11 @@ function summarize(box: HTMLElement): void {
   box.classList.toggle("busy", busy && !asking);
   box.classList.toggle("has-failed", count("failed") > 0);
   box.querySelector(".activity-state")!.textContent = asking ? "needs your approval"
-    : busy ? "running…"
+    : busy ? ""
     : count("failed") ? `${count("failed")} failed`
     : count("denied") ? `${count("denied")} denied`
     : count("stopped") ? "stopped"
-    : toolRows.length ? "done" : "";
+    : "";
 }
 
 /** One step of a block. `parentId` is set for steps of a subagent: they go inside its row. */
@@ -558,7 +668,7 @@ function subItems(parent: HTMLElement): HTMLElement {
 function makeRow(cls: string, name: string, brief: string, state = ""): HTMLDetailsElement {
   const d = el("details", `row ${cls}`);
   const summary = el("summary");
-  summary.append(el("span", "tool-name", name), el("span", "tool-brief", brief), el("span", "tool-state", state));
+  summary.append(icon("chevronRight", "ic chev"), el("span", "tool-name", name), el("span", "tool-brief", brief), el("span", "tool-state", state));
   d.append(summary, el("div", "tool-body"));
   d.dataset.name = name;
   return d;
@@ -642,7 +752,7 @@ function toolInput(name: string, input: any): HTMLElement[] {
 }
 
 function toolCard(block: any): HTMLDetailsElement {
-  const d = makeRow("tool", block.name, toolBrief(block.name, block.input), "running…");
+  const d = makeRow("tool", block.name, toolBrief(block.name, block.input));
   d.querySelector(".tool-body")!.append(...toolInput(block.name, block.input));
   tools.set(block.id, d);
   return d;
@@ -655,7 +765,7 @@ function toolResult(block: any): void {
     : pretty(block.content ?? "");
   if (!card) return addRow(noteRow("Tool result", block.tool_use_id, content));
   if (card.classList.contains("denied")) return; // the row already says so
-  setState(card, block.is_error ? "failed" : "done", block.is_error ? "failed" : "done");
+  setState(card, block.is_error ? "failed" : "done", block.is_error ? "failed" : "");
   if (card.dataset.name === "TodoWrite" && !block.is_error) return;
   card.querySelector(":scope > .tool-body")!
     .append(el("div", "label", block.is_error ? "Error" : "Output"), el("pre", undefined, content || "(no output)"));
@@ -683,18 +793,27 @@ function permissionRequest(ev: Ev): void {
       for (const b of buttons) b.disabled = false;
     }
   };
-  const allow = el("button", "primary", "Allow");
-  allow.addEventListener("click", () => void answer("allow"));
+  const head = el("div", "ask-head");
+  const text = el("div");
+  text.append(el("div", "ask-title", `Allow Claude to use ${ev.toolName}?`));
+  const brief = toolBrief(ev.toolName, ev.input);
+  if (brief) text.append(el("div", "ask-desc", brief));
+  head.append(icon("shield"), text);
+  const foot = el("div", "ask-foot");
   const deny = el("button", undefined, "Deny");
   deny.addEventListener("click", () => void answer("deny"));
-  bar.append(el("span", "ask-text", `Claude wants to use ${ev.toolName}.`), allow);
+  foot.append(deny);
   if (ev.alwaysRule) {
+    text.append(el("div", "ask-rule", ev.alwaysRule));
     const always = el("button", undefined, "Always allow");
     always.title = `Allow, and do not ask again in this session for: ${ev.alwaysRule}`;
     always.addEventListener("click", () => void answer("allow", true));
-    bar.append(always);
+    foot.append(always);
   }
-  bar.append(deny);
+  const allow = el("button", "primary", "Allow");
+  allow.addEventListener("click", () => void answer("allow"));
+  foot.append(allow);
+  bar.append(head, foot);
   card.querySelector(":scope > .tool-body")!.prepend(bar);
   asks.set(ev.requestId, bar);
   setState(card, "asking", "needs approval");
@@ -714,7 +833,7 @@ function permissionResponse(ev: Ev): void {
     allowed ? (ev.always ? "You allowed this, and will not be asked again for this kind of call." : "You allowed this.")
       : ev.behavior === "deny" ? "You denied this." : "Claude Code withdrew this question."));
   card.open = false;
-  if (allowed) setState(card, "", "running…");
+  if (allowed) setState(card, "", "");
   else setState(card, "denied", ev.behavior === "deny" ? "denied" : "stopped");
 }
 
@@ -737,7 +856,7 @@ function renderClaude(m: any): void {
     if (!parent) clearDraft();
     for (const block of m.message?.content ?? []) {
       if (block.type === "text" && block.text?.trim()) {
-        const text = markdown(block.text);
+        const text = markdown(block.text, !parent);
         const card = parent ? tools.get(parent) : undefined;
         if (card) subItems(card).append(text);
         else { closeGroup(); add(text); }
@@ -765,17 +884,17 @@ function renderClaude(m: any): void {
   if (m.type === "result") {
     clearDraft();
     closeGroup();
-    const bits = [
-      m.is_error ? `Failed (${m.subtype})` : "Done",
+    turnNote = [
       typeof m.duration_ms === "number" ? `${(m.duration_ms / 1000).toFixed(1)}s` : "",
       typeof m.num_turns === "number" ? `${m.num_turns} step${m.num_turns === 1 ? "" : "s"}` : "",
       typeof m.total_cost_usd === "number" ? `$${m.total_cost_usd.toFixed(4)}` : "",
-    ].filter(Boolean);
-    const div = el("div", `result${m.is_error ? " error" : ""}`, bits.join(" · "));
-    if (m.is_error && m.result) div.append(el("div", undefined, String(m.result)));
-    add(div);
+    ].filter(Boolean).join(" · ");
+    if (m.is_error) add(el("div", "result error", `Failed (${m.subtype})${m.result ? `: ${m.result}` : ""}`));
   }
 }
+
+/** Time, steps and cost of the turn being shown, from Claude Code's result message. */
+let turnNote = "";
 
 /** True for events that are shown inside the current activity block, not after it. */
 function insideGroup(ev: Ev): boolean {
@@ -794,9 +913,11 @@ function renderEvent(ev: Ev): void {
   else add(raw);
   if (ev.type === "prompt") {
     closeGroup();
+    // Only the last message can be edited or retried.
+    for (const b of messages.querySelectorAll(".edit-btn, .retry-btn")) b.remove();
     add(userMessage(ev));
-    add(promptActions(ev));
     workingNote = "";
+    turnNote = "";
   } else if (ev.type === "claude") renderClaude(ev.message);
   else if (ev.type === "permission_request") permissionRequest(ev);
   else if (ev.type === "permission_response") permissionResponse(ev);
@@ -814,11 +935,14 @@ function renderEvent(ev: Ev): void {
       if (!card.matches(".done, .failed, .denied, .stopped")) setState(card, "stopped", "stopped");
     }
     closeGroup();
-    if (ev.interrupted) add(el("div", "result", "Stopped."));
-    else if (ev.error) add(el("div", "result error", ev.error));
-    else if (ev.exitCode !== 0) add(el("div", "result error", `Claude Code exited with code ${ev.exitCode}${ev.signal ? ` (${ev.signal})` : ""}.`));
-    const made: { path: string; size: number }[] = Array.isArray(ev.files) ? ev.files : [];
+    if (ev.error) add(el("div", "result error", ev.error));
+    else if (!ev.interrupted && ev.exitCode !== 0) add(el("div", "result error", `Claude Code exited with code ${ev.exitCode}${ev.signal ? ` (${ev.signal})` : ""}.`));
+    const made: Made[] = (Array.isArray(ev.files) ? ev.files : []).filter(isArtifact);
+    for (const f of made) { produced.delete(f.path); produced.set(f.path, f); }
     if (made.length) add(outputFiles(made));
+    add(turnFoot([ev.interrupted ? "Stopped" : "", turnNote].filter(Boolean).join(" · ")));
+    turnNote = "";
+    if (sideOpen() && !viewing) renderFiles();
     scheduleFilesRefresh();
     if (!replaying) showTurnOutput(made);
   }
@@ -892,9 +1016,14 @@ async function openSession(id: string): Promise<void> {
   if (!current) return;
   history.replaceState(null, "", `#${id}`);
   $("app").classList.remove("sidebar-open");
-  messages.replaceChildren();
+  if (current.turns === 0) showWelcome();
+  else { messages.replaceChildren(); $("main").classList.remove("empty"); }
   tools.clear();
   asks.clear();
+  produced.clear();
+  files = [];
+  filesKnown = false;
+  turnNote = "";
   thinking = undefined;
   setEditing(false);
   group = undefined;
@@ -924,6 +1053,7 @@ async function openSession(id: string): Promise<void> {
   es.addEventListener("ready", () => {
     replaying = false;
     if (!messages.querySelector(".msg, .activity")) showWelcome();
+    if (sideOpen() && !viewing) renderFiles();
     // A turn that is still running (or waiting for an approval) shows its steps.
     if (group && current?.status === "running") group.classList.add("open");
     messages.scrollTop = messages.scrollHeight;
@@ -987,16 +1117,16 @@ async function attachFiles(list: FileList | File[]): Promise<void> {
   if (!picked.length) return;
   await ensureSession();
   for (const file of picked) {
-    const chip = el("span", "chip");
+    const chip = el("div", "att");
     const bar = el("span", "bar");
-    const remove = el("button", undefined, "✕");
-    remove.type = "button";
+    const remove = iconButton("x", "Remove", "");
     if (file.type.startsWith("image/")) {
       const img = el("img");
       img.src = URL.createObjectURL(file);
       chip.append(img);
-    } else chip.append(el("span", undefined, "📄"));
-    chip.append(el("span", "chip-name", file.name), el("span", "chip-size", fmtSize(file.size)), remove, bar);
+    } else chip.append(icon("file"));
+    chip.append(el("span", "att-name", file.name), remove, bar);
+    chip.title = `${file.name} · ${fmtSize(file.size)}`;
     $("attachments").append(chip);
     const item: Pending = { name: file.name, size: file.size, el: chip };
     pending.push(item);
@@ -1011,7 +1141,6 @@ async function attachFiles(list: FileList | File[]): Promise<void> {
     promise.then((entry) => {
       item.path = entry.path;
       bar.remove();
-      chip.title = entry.path;
       scheduleFilesRefresh();
     }).catch((err: Error) => {
       if (err.message === "cancelled") return;
@@ -1056,6 +1185,7 @@ const sideOpen = () => !side.hidden;
 function showSide(view: "files" | "viewer" | undefined): void {
   if (!current) view = undefined;
   side.hidden = !view;
+  $("toggle-files").classList.toggle("active", Boolean(view));
   side.classList.toggle("viewing", view === "viewer");
   $("files-view").hidden = view !== "files";
   $("viewer").hidden = view !== "viewer";
@@ -1063,10 +1193,10 @@ function showSide(view: "files" | "viewer" | undefined): void {
     viewing = undefined;
     $("viewer-body").replaceChildren();
   }
-  if (view === "files") void refreshFiles();
+  if (view === "files") { renderFiles(); void refreshFiles(); }
 }
 
-/** The file list is remembered as open or closed; the viewer opens on demand. */
+/** The list is remembered as open or closed; the viewer opens on demand. */
 function setFilesOpen(open: boolean): void {
   localStorage.setItem("ccaas.files", open ? "1" : "0");
   showSide(open ? "files" : undefined);
@@ -1079,6 +1209,8 @@ function scheduleFilesRefresh(): void {
   filesTimer = window.setTimeout(() => void refreshFiles(), 700);
 }
 
+/** True once the working folder's full listing has arrived for the open session. */
+let filesKnown = false;
 async function refreshFiles(): Promise<void> {
   if (!current) return;
   const id = current.id;
@@ -1086,16 +1218,38 @@ async function refreshFiles(): Promise<void> {
     const data = await api("GET", `/sessions/${id}/files`);
     if (current?.id !== id) return;
     files = data.files;
-    $("files-count").textContent = `${files.length}${data.truncated ? "+" : ""}`;
+    filesKnown = !data.truncated;
     renderFiles();
   } catch { /* shown elsewhere */ }
 }
 
+/** The list has two tabs: what Claude made, and everything in the working folder. */
+let sideTab: "artifacts" | "files" = localStorage.getItem("ccaas.sideTab") === "files" ? "files" : "artifacts";
+function setSideTab(tab: "artifacts" | "files"): void {
+  sideTab = tab;
+  localStorage.setItem("ccaas.sideTab", tab);
+  renderFiles();
+}
+$("tab-artifacts").addEventListener("click", () => setSideTab("artifacts"));
+$("tab-files").addEventListener("click", () => setSideTab("files"));
+
 function renderFiles(): void {
   const list = $("files-list");
   list.replaceChildren();
+  $("tab-artifacts").classList.toggle("active", sideTab === "artifacts");
+  $("tab-files").classList.toggle("active", sideTab === "files");
+  if (sideTab === "artifacts") {
+    // Newest first; an artifact that was deleted since drops out once the folder listing is in.
+    const have = new Map(files.map((f) => [f.path, f]));
+    const items = [...produced.values()].reverse()
+      .map((a) => have.get(a.path) ?? (filesKnown ? undefined : a))
+      .filter((a): a is Made => Boolean(a));
+    if (!items.length) list.append(el("div", "files-empty", "Nothing yet. Pages, pictures, documents and other files Claude makes in this session are listed here."));
+    for (const a of items) list.append(artifactCard(a));
+    return;
+  }
   if (!files.length) {
-    list.append(el("div", "files-empty", "The working folder is empty. Upload files here, or attach them to a message."));
+    list.append(el("div", "files-empty", "The working folder is empty."));
     return;
   }
   let dir = "";
@@ -1105,12 +1259,12 @@ function renderFiles(): void {
     if (d !== dir) { dir = d; if (d) list.append(el("div", "dir", `${d}/`)); }
     const row = el("div", "file");
     const acts = el("span", "acts");
-    const dl = el("a", undefined, "⬇");
+    const dl = el("a", "iconbtn small");
+    dl.append(icon("download"));
     dl.href = fileUrl(f.path, "download");
     dl.title = "Download";
     dl.addEventListener("click", (e) => e.stopPropagation());
-    const del = el("button", undefined, "✕");
-    del.title = "Delete";
+    const del = iconButton("trash", "Delete", "iconbtn small");
     del.addEventListener("click", async (e) => {
       e.stopPropagation();
       if (!confirm(`Delete ${f.path}?`)) return;
@@ -1118,7 +1272,7 @@ function renderFiles(): void {
       void refreshFiles();
     });
     acts.append(dl, del);
-    row.append(el("span", "fname", f.path.slice(i + 1)), el("span", "fsize", fmtSize(f.size)), acts);
+    row.append(icon(kindOf(f.path).icon), el("span", "fname", f.path.slice(i + 1)), el("span", "fsize", fmtSize(f.size)), acts);
     row.title = `${f.path} · ${fmtSize(f.size)} · ${new Date(f.mtime).toLocaleString()}`;
     row.addEventListener("click", () => void openPreview(f.path));
     list.append(row);
@@ -1173,22 +1327,6 @@ $("viewer-back").addEventListener("click", () => showSide("files"));
 $("viewer-close").addEventListener("click", () => showSide(localStorage.getItem("ccaas.files") === "1" ? "files" : undefined));
 $("viewer-refresh").addEventListener("click", () => { if (viewing) void openPreview(viewing.path, viewing.source); });
 $("viewer-mode").addEventListener("click", () => { if (viewing) void openPreview(viewing.path, !viewing.source); });
-$("files-upload").addEventListener("click", () => $<HTMLInputElement>("files-input").click());
-$<HTMLInputElement>("files-input").addEventListener("change", async (e) => {
-  const input = e.target as HTMLInputElement;
-  const picked = [...(input.files ?? [])];
-  input.value = "";
-  let done = 0;
-  for (const file of picked) {
-    try {
-      await uploadFile(file, "").promise;
-      done++;
-    } catch (err) { toast(`${file.name}: ${(err as Error).message}`); }
-  }
-  if (done) toast(`Uploaded ${done} file${done === 1 ? "" : "s"} to the working folder`);
-  void refreshFiles();
-});
-
 // The viewer's width: drag its left edge. The pointer is captured, so the drag keeps
 // working while the pointer is over the page shown in the viewer.
 const resizer = $("side-resize");
@@ -1225,6 +1363,16 @@ function setOptions(select: HTMLSelectElement, options: [string, string][], valu
   select.dataset.signature = signature;
   select.replaceChildren(...options.map(([v, label]) => new Option(label, v)));
   select.value = value;
+  fitPick(select);
+}
+
+/** A picker is as wide as the choice it shows, not as its longest option. */
+function fitPick(select: HTMLSelectElement): void {
+  const probe = el("span", "pick", select.selectedOptions[0]?.text ?? "");
+  probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;max-width:none;height:auto";
+  document.body.append(probe);
+  select.style.width = `${Math.ceil(probe.getBoundingClientRect().width) + 2}px`;
+  probe.remove();
 }
 
 function renderPickers(): void {
@@ -1246,8 +1394,8 @@ async function pick(field: "model" | "permissionMode", value: string): Promise<v
   }
   renderHeader();
 }
-modelPick.addEventListener("change", () => void pick("model", modelPick.value));
-modePick.addEventListener("change", () => void pick("permissionMode", modePick.value));
+modelPick.addEventListener("change", () => { fitPick(modelPick); void pick("model", modelPick.value); });
+modePick.addEventListener("change", () => { fitPick(modePick); void pick("permissionMode", modePick.value); });
 
 // ---------- actions ----------
 
@@ -1315,8 +1463,10 @@ $("stop").addEventListener("click", () => {
   if (current) void api("POST", `/sessions/${current.id}/interrupt`, {});
 });
 
-$<HTMLInputElement>("raw").addEventListener("change", (e) => {
-  document.body.classList.toggle("show-raw", (e.target as HTMLInputElement).checked);
+$("raw").addEventListener("click", () => {
+  const on = document.body.classList.toggle("show-raw");
+  $("raw").classList.toggle("active", on);
+  $("raw").setAttribute("aria-pressed", String(on));
 });
 $("toggle-sidebar").addEventListener("click", () => $("app").classList.toggle("sidebar-open"));
 
@@ -1334,24 +1484,6 @@ function setEditing(on: boolean, text = ""): void {
     autosize();
     promptBox.focus();
   }
-}
-
-/** The Edit and Retry buttons under the session's last prompt. */
-function promptActions(ev: Ev): HTMLElement {
-  messages.querySelector(".turn-actions")?.remove();
-  const bar = el("div", "turn-actions");
-  const edit = el("button", "ghost", "Edit");
-  edit.title = "Change this message and send it again";
-  edit.addEventListener("click", () => setEditing(true, ev.text));
-  const retry = el("button", "ghost", "Retry");
-  retry.title = "Send this message again for a new reply";
-  retry.addEventListener("click", async () => {
-    if (!current) return;
-    try { await api("POST", `/sessions/${current.id}/messages`, { retry: true }); }
-    catch (err) { toast((err as Error).message); }
-  });
-  bar.append(edit, retry);
-  return bar;
 }
 
 /** A prompt was replaced: take it, and all that followed it, off the page. */
@@ -1562,22 +1694,12 @@ function renderBoard(): void {
     let col = columns.get(id);
     if (!col) {
       col = el("div", "board-col");
-      const head = el("div", "board-head");
-      const open = el("button", "ghost", "Open");
-      open.title = "Open this session alone";
-      open.addEventListener("click", () => { setBoard(false); void openSession(id); });
-      const close = el("button", "ghost", "✕");
-      close.title = "Remove from this view";
-      close.addEventListener("click", () => toggleBoardSession(id));
-      head.append(el("span", "dot"), el("strong", "board-title"), el("span", "spacer"), open, close);
       const frame = el("iframe");
       frame.src = `/?embed=1#${id}`;
       frame.title = s.title;
-      col.append(head, frame);
+      col.append(frame);
       columns.set(id, col);
     }
-    col.querySelector(".board-title")!.textContent = s.title;
-    col.querySelector(".dot")!.className = `dot${s.status === "running" ? (s.waiting ? " waiting" : " running") : ""}`;
     boardCols.append(col); // keeps the columns in the chosen order
   }
 }
@@ -1608,6 +1730,19 @@ function setBoard(on: boolean): void {
   renderList();
 }
 $("toggle-board").addEventListener("click", () => setBoard(!boardOn));
+
+// A column's own top bar has "open alone" and "remove" buttons; they ask the page around it.
+const tellBoard = (what: "open" | "close") => { if (current) parent.postMessage({ ccaas: what, id: current.id }, location.origin); };
+$("embed-open").addEventListener("click", () => tellBoard("open"));
+$("embed-close").addEventListener("click", () => tellBoard("close"));
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || embedded || !boardOn || typeof e.data?.id !== "string") return;
+  const id: string = e.data.id;
+  if (e.data.ccaas === "open" && sessions.some((s) => s.id === id)) {
+    current = sessions.find((s) => s.id === id);
+    setBoard(false);
+  } else if (e.data.ccaas === "close" && boardIds.includes(id)) toggleBoardSession(id);
+});
 
 // ---------- start ----------
 
