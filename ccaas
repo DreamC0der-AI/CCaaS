@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-dc() { docker compose "$@"; }
+# "--profile https" makes down, logs and ps also cover Caddy when it is running.
+dc() { docker compose --profile https "$@"; }
 port() { ( [ -f .env ] && grep -E '^CCAAS_PORT=' .env | tail -1 | cut -d= -f2 ) || true; }
 url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
 
@@ -22,11 +23,24 @@ need_docker() {
 case "${1:-help}" in
   up)
     need_docker
-    dc up -d --build
+    docker compose up -d --build
     echo
     echo "CCaaS is starting at $(url)"
     echo "Login token:  ./ccaas token"
     echo "Log Claude Code in (first time only):  ./ccaas login"
+    ;;
+  https)
+    # The same, with Caddy in front for HTTPS. See "HTTPS and email login" in the README.
+    need_docker
+    dc up -d --build
+    echo
+    site=$( ( [ -f .env ] && grep -E '^CCAAS_SITE=' .env | tail -1 | cut -d= -f2 ) || true )
+    echo "CCaaS is starting at https://${site:-localhost}"
+    ;;
+  mail)
+    # Without CCAAS_SMTP_URL, login mails are written to a folder instead of sent. This prints the newest.
+    need_docker
+    dc exec -T ccaas sh -c 'f=$(ls -t /data/outbox/* 2>/dev/null | head -1); [ -n "$f" ] && cat "$f" || echo "No login mail yet. Ask for one on the login page."'
     ;;
   down)    need_docker; dc down ;;
   restart) need_docker; dc restart ;;
@@ -85,6 +99,8 @@ case "${1:-help}" in
 Usage: ./ccaas <command>
 
   up               build and start the container
+  https            the same, with HTTPS (Caddy) in front
+  mail             print the newest login mail, when no mail server is set
   down             stop it (volumes, and so logins and sessions, are kept)
   restart, logs, ps, status
   login            log Claude Code in, inside the container

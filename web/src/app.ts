@@ -41,6 +41,7 @@ const langOfPath = (path: string) =>
 
 interface Session {
   id: string; title: string; cwd: string; model?: string; permissionMode: string;
+  systemPrompt?: string; disabledConnectors?: string[];
   status: "idle" | "running"; waiting?: boolean; updatedAt: string; lastSeq: number; turns: number; totalCostUsd: number;
 }
 interface Ev { seq: number; ts: string; type: string; [k: string]: any }
@@ -162,6 +163,32 @@ function showLogin(): void {
   $("app").hidden = true;
   $("login").hidden = false;
   $<HTMLInputElement>("login-token").focus();
+  // Email-link login is offered when the server has it switched on.
+  void fetch("/api/health").then((r) => r.json()).then((h) => {
+    $("login-email-box").hidden = !h.emailLogin;
+    if (h.emailLogin) $<HTMLInputElement>("login-email").focus();
+  }).catch(() => {});
+}
+
+$("login-email-send").addEventListener("click", async () => {
+  const email = $<HTMLInputElement>("login-email").value.trim();
+  if (!email) return;
+  const note = $("login-email-note");
+  await api("POST", "/login/email", { email }).catch(() => {});
+  note.textContent = "If this is the owner's address, a login link is on its way. It works once and expires in 15 minutes.";
+  note.hidden = false;
+});
+
+/** Opened from a login link (…/#login=CODE): trade the code for a login. */
+async function redeemLoginLink(): Promise<void> {
+  const code = /^#login=(.+)$/.exec(location.hash)?.[1];
+  if (!code) return;
+  history.replaceState(null, "", location.pathname);
+  try { await api("POST", "/login/code", { code }); }
+  catch (err) {
+    $("login-error").textContent = (err as Error).message;
+    $("login-error").hidden = false;
+  }
 }
 
 $("login-form").addEventListener("submit", async (e) => {
@@ -191,6 +218,8 @@ async function refreshStatus(): Promise<void> {
     const s = await api("GET", "/status");
     const c = s.claude;
     models = s.models ?? [];
+    connectors = s.connectors ?? [];
+    workspaceRoot = s.workspaceRoot ?? workspaceRoot;
     defaults = s.defaults;
     renderPickers();
     const status = $("claude-status");
@@ -229,7 +258,8 @@ function renderList(): void {
     if (filter && !s.title.toLowerCase().includes(filter)) continue;
     const g = groupOf(s.updatedAt);
     if (g !== group) list.append(el("div", "group", (group = g)));
-    const item = el("div", `session-item${s.id === current?.id ? " active" : ""}`);
+    const marked = boardOn ? boardIds.includes(s.id) : s.id === current?.id;
+    const item = el("div", `session-item${marked ? " active" : ""}`);
     const acts = el("span", "acts");
     const rename = el("button", undefined, "✎");
     rename.title = "Rename";
@@ -240,7 +270,7 @@ function renderList(): void {
     acts.append(rename, del);
     item.append(el("span", `dot${s.status === "running" ? (s.waiting ? " waiting" : " running") : ""}`), el("span", "name", s.title), acts);
     item.title = s.title;
-    item.addEventListener("click", () => void openSession(s.id));
+    item.addEventListener("click", () => (boardOn ? toggleBoardSession(s.id) : void openSession(s.id)));
     list.append(item);
   }
   if (!list.children.length) list.append(el("div", "group", filter ? "No matches" : "No sessions yet"));
@@ -250,6 +280,7 @@ async function refreshList(): Promise<void> {
   sessions = (await api("GET", "/sessions")).sessions;
   if (current) current = sessions.find((s) => s.id === current!.id) ?? current;
   renderList();
+  if (boardOn) renderBoard();
 }
 
 async function renameSession(s: Session): Promise<void> {
@@ -277,6 +308,8 @@ async function deleteSession(s: Session): Promise<void> {
 function renderHeader(): void {
   $("session-title").textContent = current?.title ?? "New session";
   $("toggle-files").hidden = !current;
+  $("settings-open").hidden = !current;
+  messages.classList.toggle("busy", current?.status === "running");
   $("session-info").textContent = current?.totalCostUsd ? `$${current.totalCostUsd.toFixed(2)}` : "";
   renderPickers();
   const running = current?.status === "running";
@@ -708,7 +741,7 @@ function renderClaude(m: any): void {
         const card = parent ? tools.get(parent) : undefined;
         if (card) subItems(card).append(text);
         else { closeGroup(); add(text); }
-      } else if (block.type === "thinking" && block.thinking?.trim()) addRow(noteRow("Thinking", block.thinking, block.thinking), parent);
+      } else if (block.type === "thinking") thinkingDone(block, parent);
       else if (block.type === "tool_use") {
         addRow(toolCard(block), parent);
         workingNote = `Running ${block.name}`;
@@ -754,12 +787,15 @@ function insideGroup(ev: Ev): boolean {
 
 function renderEvent(ev: Ev): void {
   // The raw line goes where the event is shown, so "Raw" reads in order.
+  if (ev.type === "rewind") rewind(ev.promptSeq);
   const raw = el("div", "raw", `#${ev.seq} ${ev.ts} ${JSON.stringify(ev.type === "claude" ? ev.message : ev)}`);
+  raw.dataset.seq = String(ev.seq);
   if (group && insideGroup(ev)) group.querySelector(".activity-body")!.append(raw);
   else add(raw);
   if (ev.type === "prompt") {
     closeGroup();
     add(userMessage(ev));
+    add(promptActions(ev));
     workingNote = "";
   } else if (ev.type === "claude") renderClaude(ev.message);
   else if (ev.type === "permission_request") permissionRequest(ev);
@@ -795,10 +831,46 @@ function showTurnOutput(made: { path: string }[]): void {
   if (page && !viewing && window.innerWidth >= 1100) void openPreview(page.path);
 }
 
+// --- thinking ---
+// Claude Code reports that the model is thinking and roughly how much, but for current
+// models not the reasoning itself. A "Thinking" row shows what there is: live while it
+// happens, then how long it took. If the text does arrive, the row holds it.
+
+let thinking: { row: HTMLDetailsElement; started: number; tokens: number } | undefined;
+const NO_THINKING_TEXT = "Claude Code does not pass on the text of this model's reasoning, only that it happened and roughly how long it was.";
+
+function thinkingDone(block: any, parent: string | null): void {
+  const text = String(block.thinking ?? "").trim();
+  const live = parent ? undefined : thinking;
+  const row = live?.row ?? noteRow("Thinking", "", "");
+  const facts = live
+    ? [`${((Date.now() - live.started) / 1000).toFixed(1)}s`, live.tokens ? `about ${live.tokens} tokens` : ""].filter(Boolean).join(" · ")
+    : "";
+  row.querySelector(".tool-brief")!.textContent = text ? text.replace(/\s+/g, " ").slice(0, 200) : facts;
+  row.querySelector("pre")!.textContent = text || NO_THINKING_TEXT;
+  row.querySelector(":scope > summary > .tool-state")!.textContent = text ? facts : "";
+  row.classList.remove("live");
+  if (!live) addRow(row, parent);
+  if (!parent) thinking = undefined;
+}
+
 function renderDelta(d: any): void {
   if (d.parent_tool_use_id) return;
   const e = d.event;
-  if (e?.type === "content_block_start" && e.content_block?.type === "thinking") workingNote = "Thinking";
+  if (e?.type === "content_block_start" && e.content_block?.type === "thinking") {
+    workingNote = "Thinking";
+    const row = noteRow("Thinking", "", "");
+    row.classList.add("live");
+    thinking = { row, started: Date.now(), tokens: 0 };
+    addRow(row);
+  }
+  if (e?.type === "content_block_delta" && e.delta?.type === "thinking_delta" && thinking) {
+    thinking.tokens += Number(e.delta.estimated_tokens) || 0;
+    const pre = thinking.row.querySelector("pre")!;
+    if (e.delta.thinking) pre.append(e.delta.thinking);
+    thinking.row.querySelector(".tool-brief")!.textContent = (pre.textContent ?? "").replace(/\s+/g, " ").slice(-200)
+      || (thinking.tokens ? `about ${thinking.tokens} tokens so far` : "");
+  }
   if (e?.type === "content_block_delta" && e.delta?.type === "text_delta") {
     workingNote = "Writing";
     if (!draft) {
@@ -823,6 +895,8 @@ async function openSession(id: string): Promise<void> {
   messages.replaceChildren();
   tools.clear();
   asks.clear();
+  thinking = undefined;
+  setEditing(false);
   group = undefined;
   draft = undefined;
   runningSince = 0;
@@ -830,7 +904,7 @@ async function openSession(id: string): Promise<void> {
   clearPending();
   renderList();
   renderHeader();
-  showSide(localStorage.getItem("ccaas.files") === "1" ? "files" : undefined);
+  showSide(localStorage.getItem("ccaas.files") === "1" && !embedded ? "files" : undefined);
 
   // One stream replays the stored log and then stays open for live events.
   // EventSource reconnects by itself and sends Last-Event-ID, so nothing is repeated.
@@ -864,7 +938,11 @@ async function openSession(id: string): Promise<void> {
 
 async function ensureSession(): Promise<Session> {
   if (current) return current;
-  const { session } = await api("POST", "/sessions", { model: modelPick.value || undefined, permissionMode: modePick.value });
+  let disabledConnectors: string[] | undefined;
+  try { disabledConnectors = JSON.parse(localStorage.getItem("ccaas.connectorsOff") ?? "[]"); } catch { /* none */ }
+  const { session } = await api("POST", "/sessions", {
+    model: modelPick.value || undefined, permissionMode: modePick.value, disabledConnectors,
+  });
   sessions.unshift(session);
   await openSession(session.id);
   return current!;
@@ -1175,8 +1253,14 @@ modePick.addEventListener("change", () => void pick("permissionMode", modePick.v
 
 $("new-session").addEventListener("click", async () => {
   current = undefined;
-  await ensureSession();
+  const session = await ensureSession();
+  if (boardOn) {
+    stream?.close();
+    history.replaceState(null, "", "#board");
+    toggleBoardSession(session.id);
+  }
 });
+$("backdrop").addEventListener("click", () => $("app").classList.remove("sidebar-open"));
 
 $("session-search").addEventListener("input", renderList);
 $("session-title").addEventListener("dblclick", () => { if (current) void renameSession(current); });
@@ -1210,7 +1294,12 @@ $("composer").addEventListener("submit", async (e) => {
   const session = await ensureSession();
   if (session.status === "running") return toast("Claude is still working. Stop it first, or wait.");
   try {
-    await api("POST", `/sessions/${session.id}/messages`, { text, attachments: ready.map((p) => p.path) });
+    // An edit keeps the old message's attachments unless new ones were added.
+    const body = editing
+      ? { text, retry: true, attachments: ready.length ? ready.map((p) => p.path) : undefined }
+      : { text, attachments: ready.map((p) => p.path) };
+    await api("POST", `/sessions/${session.id}/messages`, body);
+    setEditing(false);
     promptBox.value = "";
     autosize();
     pending = [];
@@ -1231,9 +1320,299 @@ $<HTMLInputElement>("raw").addEventListener("change", (e) => {
 });
 $("toggle-sidebar").addEventListener("click", () => $("app").classList.toggle("sidebar-open"));
 
+// ---------- edit and retry ----------
+// Only the last prompt can be replaced. The server takes it and everything after it
+// out of the conversation and runs the new prompt from there.
+
+let editing = false;
+
+function setEditing(on: boolean, text = ""): void {
+  editing = on;
+  $("editing").hidden = !on;
+  if (on) {
+    promptBox.value = text;
+    autosize();
+    promptBox.focus();
+  }
+}
+
+/** The Edit and Retry buttons under the session's last prompt. */
+function promptActions(ev: Ev): HTMLElement {
+  messages.querySelector(".turn-actions")?.remove();
+  const bar = el("div", "turn-actions");
+  const edit = el("button", "ghost", "Edit");
+  edit.title = "Change this message and send it again";
+  edit.addEventListener("click", () => setEditing(true, ev.text));
+  const retry = el("button", "ghost", "Retry");
+  retry.title = "Send this message again for a new reply";
+  retry.addEventListener("click", async () => {
+    if (!current) return;
+    try { await api("POST", `/sessions/${current.id}/messages`, { retry: true }); }
+    catch (err) { toast((err as Error).message); }
+  });
+  bar.append(edit, retry);
+  return bar;
+}
+
+/** A prompt was replaced: take it, and all that followed it, off the page. */
+function rewind(promptSeq: number): void {
+  const start = messages.querySelector(`:scope > .raw[data-seq="${promptSeq}"]`);
+  if (!start) return;
+  while (start.nextSibling) start.nextSibling.remove();
+  start.remove();
+  group = undefined;
+  draft = undefined;
+  thinking = undefined;
+  asks.clear();
+}
+
+$("editing-cancel").addEventListener("click", () => {
+  setEditing(false);
+  promptBox.value = "";
+  autosize();
+});
+
+// ---------- session settings ----------
+
+const settings = $<HTMLDialogElement>("settings");
+let workspaceRoot = "/workspace";
+let connectors: { name: string; status: string }[] = [];
+
+const shortFolder = (cwd: string) => (cwd.startsWith(workspaceRoot + "/") ? cwd.slice(workspaceRoot.length + 1) : cwd);
+
+async function showGit(): Promise<void> {
+  if (!current) return;
+  const line = $("set-git");
+  line.textContent = "Checking…";
+  try {
+    const g = await api("GET", `/sessions/${current.id}/git`);
+    line.textContent = g.repo
+      ? `On branch ${g.branch}${g.changed ? `, ${g.changed} changed file${g.changed === 1 ? "" : "s"}` : ", no changes"}${g.remote ? ` · ${g.remote}` : ""}`
+      : "The working folder is not a git repository. Clone one into it:";
+  } catch (err) { line.textContent = (err as Error).message; }
+}
+
+function openSettings(): void {
+  if (!current) return;
+  const s = current;
+  $<HTMLInputElement>("set-title").value = s.title;
+  $<HTMLTextAreaElement>("set-prompt").value = s.systemPrompt ?? "";
+  const cwd = $<HTMLInputElement>("set-cwd");
+  cwd.value = shortFolder(s.cwd);
+  cwd.disabled = s.turns > 0;
+  $("set-cwd-hint").textContent = s.turns > 0
+    ? "Fixed after the first message, because Claude Code keeps the conversation with the folder."
+    : `A folder inside ${workspaceRoot}. Give two sessions the same folder to let them share files.`;
+  const off = new Set(s.disabledConnectors ?? []);
+  const names = [...new Set([...connectors.map((c) => c.name), ...off])].sort();
+  const box = $("set-connectors");
+  box.replaceChildren();
+  if (!names.length) box.append(el("span", "hint", "None known yet. Connectors of the Claude account are listed here after any session has run once."));
+  for (const name of names) {
+    const label = el("label", "check");
+    const input = el("input");
+    input.type = "checkbox";
+    input.value = name;
+    input.checked = !off.has(name);
+    const status = connectors.find((c) => c.name === name)?.status;
+    label.append(input, ` ${name}`, el("span", "hint", status && status !== "connected" ? ` (${status})` : ""));
+    box.append(label);
+  }
+  $("set-error").hidden = true;
+  $<HTMLInputElement>("set-git-url").value = "";
+  $<HTMLInputElement>("set-git-branch").value = "";
+  settings.showModal();
+  void showGit();
+}
+
+function settingsError(err: unknown): void {
+  $("set-error").textContent = (err as Error).message;
+  $("set-error").hidden = false;
+}
+
+$("settings-open").addEventListener("click", openSettings);
+$("set-cancel").addEventListener("click", () => settings.close());
+$("settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!current) return;
+  const disabledConnectors = [...$("set-connectors").querySelectorAll<HTMLInputElement>("input")].filter((i) => !i.checked).map((i) => i.value);
+  const body: Record<string, unknown> = {
+    title: $<HTMLInputElement>("set-title").value.trim() || current.title,
+    systemPrompt: $<HTMLTextAreaElement>("set-prompt").value,
+    disabledConnectors,
+  };
+  const cwd = $<HTMLInputElement>("set-cwd").value.trim();
+  if (current.turns === 0 && cwd && cwd !== shortFolder(current.cwd)) body.cwd = cwd;
+  try {
+    const { session } = await api("PATCH", `/sessions/${current.id}`, body);
+    current = session;
+    // New sessions start with the same connectors switched off.
+    localStorage.setItem("ccaas.connectorsOff", JSON.stringify(disabledConnectors));
+    settings.close();
+    await refreshList();
+    renderHeader();
+    if (sideOpen()) void refreshFiles();
+  } catch (err) { settingsError(err); }
+});
+
+$("set-git-clone").addEventListener("click", async () => {
+  if (!current) return;
+  const btn = $<HTMLButtonElement>("set-git-clone");
+  const url = $<HTMLInputElement>("set-git-url").value.trim();
+  if (!url) return;
+  btn.disabled = true;
+  btn.textContent = "Cloning…";
+  $("set-error").hidden = true;
+  try {
+    const { session, path } = await api("POST", `/sessions/${current.id}/git/clone`, {
+      url, branch: $<HTMLInputElement>("set-git-branch").value.trim() || undefined,
+    });
+    current = session;
+    toast(`Cloned into ${shortFolder(path)}`);
+    openSettings();
+    renderHeader();
+    if (sideOpen()) void refreshFiles();
+  } catch (err) { settingsError(err); }
+  btn.disabled = false;
+  btn.textContent = "Clone";
+});
+
+// ---------- usage by day ----------
+
+const fmtTokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+$("usage-open").addEventListener("click", async () => {
+  const body = $("usage-body");
+  body.replaceChildren(el("div", "info", "Loading…"));
+  $<HTMLDialogElement>("usage").showModal();
+  try {
+    const { days } = await api("GET", `/usage?days=30&tz=${new Date().getTimezoneOffset()}`);
+    if (!days.length) return body.replaceChildren(el("div", "info", "No finished turns yet."));
+    const table = el("table", "usage-table");
+    const head = el("tr");
+    for (const h of ["Day", "Cost", "", "Turns", "Sessions", "Input", "Output", "Cache read", "Models"]) head.append(el("th", undefined, h));
+    table.append(head);
+    const max = Math.max(...days.map((d: any) => d.costUsd), 0.000001);
+    const total = { cost: 0, turns: 0 };
+    for (const d of days) {
+      total.cost += d.costUsd;
+      total.turns += d.turns;
+      const tr = el("tr");
+      const bar = el("td", "usage-bar");
+      const fill = el("span");
+      fill.style.width = `${Math.round((d.costUsd / max) * 100)}%`;
+      bar.append(fill);
+      const models = Object.entries<number>(d.models).sort((a, b) => b[1] - a[1])
+        .map(([name, cost]) => `${name.replace(/^claude-/, "")} $${cost.toFixed(2)}`).join(", ");
+      tr.append(el("td", undefined, d.day), el("td", "num", `$${d.costUsd.toFixed(2)}`), bar, el("td", "num", String(d.turns)),
+        el("td", "num", String(d.sessions)), el("td", "num", fmtTokens(d.inputTokens + d.cacheWriteTokens)), el("td", "num", fmtTokens(d.outputTokens)),
+        el("td", "num", fmtTokens(d.cacheReadTokens)), el("td", "hint", models));
+      table.append(tr);
+    }
+    body.replaceChildren(el("p", undefined, `Last ${days.length} day${days.length === 1 ? "" : "s"} with activity: $${total.cost.toFixed(2)} over ${total.turns} turns.`), table);
+  } catch (err) { body.replaceChildren(el("div", "error", (err as Error).message)); }
+});
+$("usage-close").addEventListener("click", () => $<HTMLDialogElement>("usage").close());
+
+// ---------- theme ----------
+
+const THEMES = ["auto", "light", "dark"] as const;
+function applyTheme(): void {
+  const theme = localStorage.getItem("ccaas.theme") ?? "auto";
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  $("theme").textContent = `Theme: ${theme}`;
+}
+$("theme").addEventListener("click", () => {
+  const now = localStorage.getItem("ccaas.theme") ?? "auto";
+  localStorage.setItem("ccaas.theme", THEMES[(THEMES.indexOf(now as any) + 1) % THEMES.length]!);
+  applyTheme();
+});
+// Other tabs and the side-by-side columns follow.
+window.addEventListener("storage", (e) => { if (e.key === "ccaas.theme") applyTheme(); });
+applyTheme();
+
+// ---------- side by side ----------
+// Up to four sessions next to each other. Each column is this same page in a frame
+// (opened with ?embed=1, which hides the session list), so a column can do everything
+// the normal view can: follow the stream, send messages, answer approvals.
+
+const embedded = new URLSearchParams(location.search).has("embed");
+if (embedded) document.body.classList.add("embed");
+const boardEl = $("board");
+const boardCols = $("board-cols");
+$("board-menu").addEventListener("click", () => $("app").classList.toggle("sidebar-open"));
+const BOARD_MAX = 4;
+let boardOn = false;
+let boardIds: string[] = [];
+try { boardIds = JSON.parse(localStorage.getItem("ccaas.board") ?? "[]"); } catch { /* start empty */ }
+const columns = new Map<string, HTMLElement>();
+
+function renderBoard(): void {
+  boardIds = boardIds.filter((id) => sessions.some((s) => s.id === id)).slice(0, BOARD_MAX);
+  localStorage.setItem("ccaas.board", JSON.stringify(boardIds));
+  for (const [id, col] of columns) {
+    if (!boardIds.includes(id) || !boardOn) { col.remove(); columns.delete(id); }
+  }
+  if (!boardOn) return;
+  boardCols.querySelector(".board-empty")?.remove();
+  if (!boardIds.length) boardCols.append(el("div", "board-empty", "Click sessions in the list on the left to show them here, up to four."));
+  for (const id of boardIds) {
+    const s = sessions.find((x) => x.id === id)!;
+    let col = columns.get(id);
+    if (!col) {
+      col = el("div", "board-col");
+      const head = el("div", "board-head");
+      const open = el("button", "ghost", "Open");
+      open.title = "Open this session alone";
+      open.addEventListener("click", () => { setBoard(false); void openSession(id); });
+      const close = el("button", "ghost", "✕");
+      close.title = "Remove from this view";
+      close.addEventListener("click", () => toggleBoardSession(id));
+      head.append(el("span", "dot"), el("strong", "board-title"), el("span", "spacer"), open, close);
+      const frame = el("iframe");
+      frame.src = `/?embed=1#${id}`;
+      frame.title = s.title;
+      col.append(head, frame);
+      columns.set(id, col);
+    }
+    col.querySelector(".board-title")!.textContent = s.title;
+    col.querySelector(".dot")!.className = `dot${s.status === "running" ? (s.waiting ? " waiting" : " running") : ""}`;
+    boardCols.append(col); // keeps the columns in the chosen order
+  }
+}
+
+function toggleBoardSession(id: string): void {
+  if (boardIds.includes(id)) boardIds = boardIds.filter((x) => x !== id);
+  else if (boardIds.length >= BOARD_MAX) return toast(`At most ${BOARD_MAX} sessions fit side by side`);
+  else boardIds.push(id);
+  renderBoard();
+  renderList();
+}
+
+function setBoard(on: boolean): void {
+  boardOn = on;
+  $("app").classList.toggle("board-on", on);
+  $("app").classList.remove("sidebar-open");
+  boardEl.hidden = !on;
+  $("main").hidden = on;
+  $("toggle-board").classList.toggle("active", on);
+  if (on) {
+    // The columns hold the live streams; this page lets go of its own.
+    stream?.close();
+    showSide(undefined);
+    history.replaceState(null, "", "#board");
+  } else if (current) void openSession(current.id);
+  else history.replaceState(null, "", "#");
+  renderBoard();
+  renderList();
+}
+$("toggle-board").addEventListener("click", () => setBoard(!boardOn));
+
 // ---------- start ----------
 
 async function start(): Promise<void> {
+  await redeemLoginLink();
   try {
     await refreshList();
   } catch (err) {
@@ -1246,12 +1625,16 @@ async function start(): Promise<void> {
   renderHeader();
   void refreshStatus();
   const wanted = location.hash.slice(1);
+  if (wanted === "board" && !embedded) return setBoard(true);
   if (wanted && sessions.some((s) => s.id === wanted)) await openSession(wanted);
-  if (localStorage.getItem("ccaas.files") === "1") setFilesOpen(true);
+  if (localStorage.getItem("ccaas.files") === "1" && !embedded) setFilesOpen(true);
 }
 
 setInterval(() => {
   if (!$("app").hidden) { void refreshList().catch(() => {}); void refreshStatus(); }
 }, 15_000);
+
+// A login link opened in a tab that already shows the login page.
+window.addEventListener("hashchange", () => { if (location.hash.startsWith("#login=")) void start(); });
 
 void start();

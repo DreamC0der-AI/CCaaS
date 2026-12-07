@@ -1,18 +1,25 @@
 // CCaaS server: a small HTTP API over Claude Code sessions, plus the web client.
 // See docs/API.md for the API. The web client uses exactly this API.
 import { createReadStream, existsSync, statSync } from "node:fs";
+import { mkdir, realpath } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import {
-  initToken, isAuthorized, loginCookie, recordLoginFailure, tokenMatches,
+  initToken, isAuthorized, ISSUED_TTL_SEC, issueToken, loginCookie, recordLoginFailure, requestToken, revokeToken,
+  tokenMatches,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { checkAttachments, FileError, listFiles, receiveFile, removeFile, sendFile } from "./files.js";
-import { answerPermission, claudeStatus, interruptTurn, isRunning, startTurn, stopAll, TurnError } from "./runner.js";
+import { GitError, gitClone, gitInfo } from "./git.js";
+import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
+import {
+  answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, startTurn, stopAll, TurnError,
+} from "./runner.js";
 import {
   createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, readEvents,
-  subscribe, updateMeta, type LiveMessage, type StoredEvent,
+  subscribe, updateMeta, type LiveMessage, type SessionMeta, type StoredEvent,
 } from "./store.js";
+import { backfillUsage, usageByDay } from "./usage.js";
 
 const VERSION = "0.1.0";
 const MAX_BODY = 1024 * 1024;
@@ -66,6 +73,36 @@ const checkedModel = (v: unknown): string | undefined => {
   return model;
 };
 
+const checkedPrompt = (v: unknown): string | undefined => {
+  const text = optString(v, "systemPrompt")?.trim();
+  if (text && text.length > 20_000) throw new HttpError(400, "systemPrompt is longer than 20000 characters");
+  return text || undefined;
+};
+
+const checkedConnectors = (v: unknown): string[] | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v) || v.length > 100 || v.some((n) => typeof n !== "string" || !n || n.length > 200)) {
+    throw new HttpError(400, "disabledConnectors must be a list of connector names");
+  }
+  return v.length ? [...new Set(v as string[])] : undefined;
+};
+
+/**
+ * A working folder chosen for a session: a path inside the workspace (relative paths
+ * count from the workspace root). It is created if missing. Sessions may share one.
+ */
+async function checkedFolder(v: unknown): Promise<string | undefined> {
+  const given = optString(v, "cwd")?.trim();
+  if (!given) return undefined;
+  if (given.length > 500 || given.includes("\0")) throw new HttpError(400, "cwd is not a usable path");
+  const path = resolve(config.workspaceRoot, given);
+  if (!path.startsWith(config.workspaceRoot + sep)) throw new HttpError(400, `cwd must be inside ${config.workspaceRoot}`);
+  await mkdir(path, { recursive: true });
+  const [root, real] = await Promise.all([realpath(config.workspaceRoot), realpath(path)]);
+  if (!real.startsWith(root + sep)) throw new HttpError(400, `cwd must be inside ${config.workspaceRoot}`);
+  return path;
+}
+
 // ---------- static files (the web client) ----------
 
 const MIME: Record<string, string> = {
@@ -77,7 +114,7 @@ const MIME: Record<string, string> = {
 };
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
 };
@@ -156,7 +193,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   const route = `${method} /${parts.slice(1).join("/")}`;
   const ip = req.socket.remoteAddress ?? "?";
 
-  if (route === "GET /health") return json(res, 200, { ok: true, version: VERSION });
+  const https = req.headers["x-forwarded-proto"] === "https";
+  if (route === "GET /health") return json(res, 200, { ok: true, version: VERSION, emailLogin: emailLoginEnabled() });
 
   if (route === "POST /login") {
     const body = await readJson(req);
@@ -167,9 +205,29 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       }
       throw new HttpError(401, "wrong token");
     }
-    return json(res, 200, { ok: true }, { "Set-Cookie": loginCookie(String(body.token), 60 * 60 * 24 * 30) });
+    return json(res, 200, { ok: true }, { "Set-Cookie": loginCookie(String(body.token), 60 * 60 * 24 * 30, https) });
   }
-  if (route === "POST /logout") return json(res, 200, { ok: true }, { "Set-Cookie": loginCookie("", 0) });
+  if (route === "POST /login/email") {
+    // The answer is the same whether or not the address is the owner's.
+    const email = optString((await readJson(req)).email, "email");
+    if (emailLoginEnabled() && email) {
+      await requestLoginLink(email).catch((err) => console.error("could not send the login mail:", err));
+    }
+    return json(res, 200, { ok: true });
+  }
+  if (route === "POST /login/code") {
+    const body = await readJson(req);
+    if (!redeemLoginCode(body.code)) {
+      if (recordLoginFailure(ip)) await new Promise((r) => setTimeout(r, 1000));
+      throw new HttpError(401, "this login link is wrong, used already, or older than 15 minutes");
+    }
+    const login = issueToken();
+    return json(res, 200, { ok: true, ...login }, { "Set-Cookie": loginCookie(login.token, ISSUED_TTL_SEC, https) });
+  }
+  if (route === "POST /logout") {
+    revokeToken(requestToken(req));
+    return json(res, 200, { ok: true }, { "Set-Cookie": loginCookie("", 0, https) });
+  }
 
   if (!isAuthorized(req)) throw new HttpError(401, "login required");
 
@@ -180,7 +238,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       defaults: { permissionMode: config.permissionMode, model: config.model ?? null },
       permissionModes: PERMISSION_MODES,
       models: MODELS,
+      connectors: knownConnectors(),
+      workspaceRoot: config.workspaceRoot,
     });
+  }
+
+  if (route === "GET /usage") {
+    const tz = Number(url.searchParams.get("tz")) || 0;
+    const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 30, 1), 366);
+    return json(res, 200, { days: usageByDay(Math.max(-900, Math.min(900, tz)), days) });
   }
 
   if (route === "GET /sessions") return json(res, 200, { sessions: listSessions() });
@@ -192,6 +258,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         title: optString(body.title, "title"),
         model: checkedModel(body.model),
         permissionMode: checkedMode(body.permissionMode),
+        systemPrompt: checkedPrompt(body.systemPrompt),
+        disabledConnectors: checkedConnectors(body.disabledConnectors),
+        cwd: await checkedFolder(body.cwd),
       }),
     });
   }
@@ -205,9 +274,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (sub === "GET ") return json(res, 200, { session });
 
     if (sub === "PATCH ") {
-      // Any of title, model and permissionMode. Model and mode apply from the next turn.
+      // Any of the settings below. They apply from the next turn.
       const body = await readJson(req);
-      const patch: { title?: string; model?: string; permissionMode?: string } = {};
+      const patch: Partial<SessionMeta> = {};
       if ("title" in body) {
         const title = optString(body.title, "title")?.trim();
         if (!title) throw new HttpError(400, "title cannot be empty");
@@ -218,7 +287,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         patch.permissionMode = checkedMode(body.permissionMode);
         if (!patch.permissionMode) throw new HttpError(400, "permissionMode cannot be empty");
       }
-      if (Object.keys(patch).length === 0) throw new HttpError(400, "send title, model or permissionMode");
+      if ("systemPrompt" in body) patch.systemPrompt = checkedPrompt(body.systemPrompt);
+      if ("disabledConnectors" in body) patch.disabledConnectors = checkedConnectors(body.disabledConnectors);
+      if ("cwd" in body) {
+        // Claude Code keeps a conversation per folder, so the folder is fixed once the conversation exists.
+        if (session.turns > 0) throw new HttpError(409, "the working folder can only be changed before the first message");
+        patch.cwd = await checkedFolder(body.cwd);
+        if (!patch.cwd) throw new HttpError(400, "cwd cannot be empty");
+      }
+      if (Object.keys(patch).length === 0) throw new HttpError(400, "nothing to change");
       return json(res, 200, { session: updateMeta(id, patch) });
     }
 
@@ -237,7 +314,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (sub === "POST messages") {
       const body = await readJson(req);
       const attachments = await checkAttachments(session.cwd, body.attachments);
-      const text = optString(body.text, "text")?.trim() || (attachments.length ? "See the attached files." : "");
+      // retry: replace the session's last prompt. Without text, the same prompt is sent again.
+      const retry = body.retry === true;
+      const old = retry ? lastPrompt(id) : undefined;
+      if (retry && !old) throw new HttpError(409, "there is no prompt to retry yet");
+      if (old && body.attachments === undefined) attachments.push(...await checkAttachments(session.cwd, old.attachments.map((a) => a.path)).catch(() => []));
+      const text = optString(body.text, "text")?.trim() || old?.text || (attachments.length ? "See the attached files." : "");
       if (!text) throw new HttpError(400, "text is required");
       const wait = url.searchParams.get("wait") === "1" || body.wait === true;
       const abort = new AbortController();
@@ -246,7 +328,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const waiting = wait ? waitForTurn(id, fromSeq, abort.signal) : undefined;
       let seq: number;
       try {
-        seq = startTurn(id, text, attachments);
+        seq = startTurn(id, text, attachments, retry);
       } catch (err) {
         abort.abort();
         throw err;
@@ -292,6 +374,19 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, 200, { ok: true });
     }
 
+    if (sub === "GET git") return json(res, 200, await gitInfo(session.cwd));
+
+    if (sub === "POST git/clone") {
+      const body = await readJson(req);
+      const repoUrl = optString(body.url, "url")?.trim();
+      if (!repoUrl) throw new HttpError(400, "url is required");
+      if (isRunning(id)) throw new HttpError(409, "wait for the running turn to end");
+      const dest = await gitClone(session.cwd, repoUrl, optString(body.branch, "branch")?.trim());
+      // Before the first message the session moves into the repository, so Claude works in it.
+      if (session.turns === 0) updateMeta(id, { cwd: dest });
+      return json(res, 201, { path: dest, session: getSession(id) });
+    }
+
     if (sub === "POST interrupt") return json(res, 200, { ok: true, interrupted: interruptTurn(id) });
   }
 
@@ -308,7 +403,7 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     json(res, status, { error: status === 500 ? "internal error" : (err as Error).message });
@@ -317,6 +412,7 @@ const server = createServer((req, res) => {
 
 const { source } = initToken();
 loadStore();
+backfillUsage(listSessions().map((s) => ({ sessionId: s.id, events: readEvents(s.id) })));
 server.listen(config.port, config.host, () => {
   console.log(`CCaaS ${VERSION} listening on http://${config.host}:${config.port}`);
   // The token itself is never logged. `./ccaas token` prints it.

@@ -11,8 +11,14 @@
     <form id="login-form" class="login-card">
       <h1>CCaaS</h1>
       <p>Claude Code as a Service. Enter the login token to continue.</p>
+      <div id="login-email-box" class="login-part" hidden>
+        <input id="login-email" type="email" autocomplete="email" placeholder="Your email address">
+        <button id="login-email-send" type="button" class="primary">Email me a login link</button>
+        <p id="login-email-note" class="hint" hidden></p>
+        <p class="hint or">or use the login token</p>
+      </div>
       <input id="login-token" type="password" autocomplete="current-password" placeholder="Login token" required>
-      <button type="submit" class="primary">Log in</button>
+      <button type="submit" id="login-submit" class="primary">Log in</button>
       <p id="login-error" class="error" hidden></p>
       <p class="hint">Find the token with <code>./ccaas token</code> on the machine that runs the container.</p>
     </form>
@@ -23,10 +29,15 @@
       <div class="brand">CCaaS</div>
       <button id="new-session" class="primary">+ New session</button>
       <input id="session-search" class="search" type="search" placeholder="Search sessions">
+      <button id="toggle-board" class="ghost side-btn" title="Show up to four sessions next to each other. Click sessions in the list to add or remove them.">▥ Side by side</button>
       <nav id="session-list" class="session-list"></nav>
       <div class="sidebar-foot">
         <div id="claude-status" class="status"></div>
-        <button id="logout" class="link">Log out</button>
+        <div class="foot-row">
+          <button id="usage-open" class="link">Usage</button>
+          <button id="theme" class="link" title="Light, dark, or follow the system"></button>
+          <button id="logout" class="link">Log out</button>
+        </div>
       </div>
     </aside>
 
@@ -36,6 +47,7 @@
         <div id="session-title" class="title" title="Double-click to rename">No session selected</div>
         <span id="session-info" class="info"></span>
         <label class="raw-toggle" title="Show every event exactly as Claude Code emitted it"><input id="raw" type="checkbox"> Raw</label>
+        <button id="settings-open" class="ghost" title="System prompt, working folder, git, connectors" hidden>Settings</button>
         <button id="toggle-files" class="ghost" hidden>Files</button>
       </header>
       <div id="banner" class="banner" hidden></div>
@@ -43,6 +55,10 @@
       <div id="working" class="working" hidden><span class="spinner"></span><span id="working-text">Working…</span></div>
       <form id="composer" class="composer">
         <div class="composer-box">
+          <div id="editing" class="editing" hidden>
+            <span>Editing your last message. Sending replaces it and Claude's reply; files Claude changed stay as they are.</span>
+            <button id="editing-cancel" type="button" class="ghost">Cancel</button>
+          </div>
           <div id="attachments" class="chips" hidden></div>
           <textarea id="prompt" rows="1" placeholder="Message Claude Code…"></textarea>
           <div class="composer-row">
@@ -58,6 +74,11 @@
       </form>
       <div id="drop" class="drop" hidden><div>Drop files to attach them</div></div>
     </main>
+
+    <section id="board" class="board" hidden>
+      <div class="board-bar"><button id="board-menu" class="icon" title="Sessions">☰</button><strong>Side by side</strong></div>
+      <div id="board-cols" class="board-cols"></div>
+    </section>
 
     <aside id="side" class="side" hidden>
       <div id="side-resize" class="side-resize" title="Drag to resize"></div>
@@ -88,6 +109,47 @@
       </div>
     </aside>
   </div>
+  <div id="backdrop" class="backdrop"></div>
+
+  <dialog id="settings" class="dialog">
+    <form id="settings-form" method="dialog">
+      <h2>Session settings</h2>
+      <label>Title <input id="set-title" type="text" maxlength="120"></label>
+      <label>Instructions for Claude (added to its system prompt on every turn)
+        <textarea id="set-prompt" rows="5" placeholder="For example: Answer in Chinese. Keep changes small and explain them."></textarea>
+      </label>
+      <label>Working folder
+        <input id="set-cwd" type="text" spellcheck="false">
+        <span id="set-cwd-hint" class="hint"></span>
+      </label>
+      <div class="field">
+        <div>Git repository</div>
+        <div id="set-git" class="hint"></div>
+        <div class="row">
+          <input id="set-git-url" type="text" spellcheck="false" placeholder="https://github.com/owner/repo.git">
+          <input id="set-git-branch" type="text" spellcheck="false" placeholder="branch (optional)">
+          <button id="set-git-clone" type="button">Clone</button>
+        </div>
+      </div>
+      <div class="field">
+        <div>Connectors this session may use</div>
+        <div id="set-connectors" class="checks"></div>
+      </div>
+      <p id="set-error" class="error" hidden></p>
+      <div class="dialog-foot">
+        <button type="button" id="set-cancel">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="usage" class="dialog wide">
+    <h2>Usage by day</h2>
+    <p class="hint">What Claude Code reports for each finished turn, at API prices. With a Claude subscription this is not what you are billed; it shows how much was used. Deleted sessions stay counted.</p>
+    <div id="usage-body"></div>
+    <div class="dialog-foot"><button type="button" id="usage-close">Close</button></div>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>

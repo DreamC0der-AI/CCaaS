@@ -8,12 +8,21 @@ import { join } from "node:path";
 import { config } from "./config.js";
 
 export interface SessionMeta {
-  /** Also the Claude Code session id, so `claude --resume <id>` works inside the container. */
   id: string;
+  /**
+   * The Claude Code conversation behind this session; `claude --resume <it>` opens it in
+   * the container. Unset means it is the same as `id`. It changes when a prompt is edited
+   * or retried, because that continues from a copy of the conversation.
+   */
+  claudeSessionId?: string;
   title: string;
   cwd: string;
   model?: string;
   permissionMode: string;
+  /** Extra instructions for Claude, added to its system prompt on every turn. */
+  systemPrompt?: string;
+  /** Names of connectors (MCP servers) whose tools this session may not use. */
+  disabledConnectors?: string[];
   status: "idle" | "running";
   /** True while the running turn is waiting for the user to allow or deny a tool call. */
   waiting?: boolean;
@@ -28,7 +37,7 @@ export interface SessionMeta {
 export interface StoredEvent {
   seq: number;
   ts: string;
-  type: "prompt" | "claude" | "stderr" | "turn_end" | "permission_request" | "permission_response";
+  type: "prompt" | "claude" | "stderr" | "turn_end" | "permission_request" | "permission_response" | "rewind";
   [key: string]: unknown;
 }
 
@@ -87,10 +96,19 @@ export function listSessions(): SessionMeta[] {
 
 export const getSession = (id: string) => sessions.get(id);
 
-export function createSession(opts: { title?: string; model?: string; permissionMode?: string }): SessionMeta {
+export interface SessionOptions {
+  title?: string; model?: string; permissionMode?: string; systemPrompt?: string; disabledConnectors?: string[];
+  /** A folder that already exists, instead of a new one of the session's own. */
+  cwd?: string;
+}
+
+/** The folder a session gets when none is chosen. It is deleted together with the session. */
+export const ownFolder = (id: string) => join(config.workspaceRoot, id);
+
+export function createSession(opts: SessionOptions): SessionMeta {
   const id = randomUUID();
   const now = new Date().toISOString();
-  const cwd = join(config.workspaceRoot, id);
+  const cwd = opts.cwd ?? ownFolder(id);
   mkdirSync(cwd, { recursive: true });
   mkdirSync(dirOf(id), { recursive: true });
   const meta: SessionMeta = {
@@ -99,6 +117,8 @@ export function createSession(opts: { title?: string; model?: string; permission
     cwd,
     model: opts.model || config.model,
     permissionMode: opts.permissionMode || config.permissionMode,
+    systemPrompt: opts.systemPrompt || undefined,
+    disabledConnectors: opts.disabledConnectors?.length ? opts.disabledConnectors : undefined,
     status: "idle",
     createdAt: now,
     updatedAt: now,
@@ -127,7 +147,8 @@ export function deleteSession(id: string, removeWorkspace: boolean): void {
   emit(id, { kind: "deleted" });
   listeners.delete(id);
   rmSync(dirOf(id), { recursive: true, force: true });
-  if (removeWorkspace) rmSync(meta.cwd, { recursive: true, force: true });
+  // Only the session's own folder goes. A folder that was chosen for it may be shared.
+  if (removeWorkspace) rmSync(ownFolder(id), { recursive: true, force: true });
 }
 
 export function appendEvent(id: string, type: StoredEvent["type"], fields: Record<string, unknown>): StoredEvent {
@@ -156,6 +177,19 @@ export function readEvents(id: string, afterSeq = 0): StoredEvent[] {
     } catch { /* a torn last line after a crash */ }
   }
   return out;
+}
+
+/**
+ * The events that are still part of the conversation: a `rewind` event (written when a
+ * prompt is edited or retried) drops the prompt it names and everything after it.
+ */
+export function liveEvents(id: string): StoredEvent[] {
+  let live: StoredEvent[] = [];
+  for (const ev of readEvents(id)) {
+    if (ev.type === "rewind") live = live.filter((e) => e.seq < (ev.promptSeq as number));
+    else live.push(ev);
+  }
+  return live;
 }
 
 export function subscribe(id: string, listener: Listener): () => void {

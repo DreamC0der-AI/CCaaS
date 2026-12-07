@@ -9,11 +9,15 @@ Every call except `/health` and `/login` needs the login token, either way:
 - `Authorization: Bearer <token>` (agents, scripts)
 - the `ccaas_token` cookie that `POST /login` sets (browsers)
 
+`<token>` is the login token (`./ccaas token`) or a token from an email-link login.
+
 | Call | Body | Result |
 | --- | --- | --- |
-| `GET /health` | | `{ ok, version }` |
+| `GET /health` | | `{ ok, version, emailLogin }` |
 | `POST /login` | `{ token }` | sets the cookie; `401` if wrong; after 10 wrong tokens in a minute, further wrong ones get a slow `429`; a correct token always works |
-| `POST /logout` | `{}` | clears the cookie |
+| `POST /login/email` | `{ email }` | if email-link login is on and this is the owner's address, mails a login link. Always answers `{ ok }` |
+| `POST /login/code` | `{ code }` | the code from the link (`…/#login=<code>`). `{ ok, token, expiresAt }` and the cookie; the token is valid for 30 days. `401` if wrong, used, or older than 15 minutes |
+| `POST /logout` | `{}` | clears the cookie, and ends the login if it came from an email link |
 | `GET /status` | | Claude Code version and login state, defaults, the models the web client offers |
 
 ## Sessions
@@ -24,9 +28,9 @@ A session is one Claude Code conversation with its own working folder
 | Call | Body | Result |
 | --- | --- | --- |
 | `GET /sessions` | | `{ sessions: [Session] }`, newest first |
-| `POST /sessions` | `{ title?, model?, permissionMode? }` | `201 { session }` |
+| `POST /sessions` | `{ title?, model?, permissionMode?, systemPrompt?, cwd?, disabledConnectors? }` | `201 { session }` |
 | `GET /sessions/:id` | | `{ session }` |
-| `PATCH /sessions/:id` | any of `{ title, model, permissionMode }` | `{ session }`. Model and mode apply from the next prompt; `model: null` goes back to the default |
+| `PATCH /sessions/:id` | any of `{ title, model, permissionMode, systemPrompt, disabledConnectors, cwd }` | `{ session }`. Changes apply from the next prompt; `model: null` goes back to the default. `cwd` only before the first prompt (`409` after) |
 | `DELETE /sessions/:id` | | deletes the log and the working folder (`?keepWorkspace=1` keeps the folder) |
 
 ```jsonc
@@ -34,8 +38,22 @@ A session is one Claude Code conversation with its own working folder
 { "id": "uuid", "title": "…", "cwd": "/workspace/uuid", "model": null,
   "permissionMode": "bypassPermissions", "status": "idle" | "running",
   "waiting": false,   // true while the running turn waits for a tool approval
+  "systemPrompt": "…",            // optional: added to Claude's system prompt on every turn
+  "disabledConnectors": ["…"],    // optional: connectors (MCP servers) whose tools the session may not use
+  "claudeSessionId": "uuid",      // optional: the Claude Code conversation, once it differs from id (after a retry)
   "createdAt": "…", "updatedAt": "…", "lastSeq": 17, "turns": 1, "totalCostUsd": 0.01 }
 ```
+
+`cwd` is a folder inside the workspace, absolute or relative to it; it is created if
+missing, and several sessions may share one. A session's own folder is deleted with
+the session, a chosen one is not. Connector names are listed by `GET /status`
+(`connectors`), as Claude Code last reported them.
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /sessions/:id/git` | | `{ repo, branch?, remote?, changed? }` for the working folder |
+| `POST /sessions/:id/git/clone` | `{ url, branch? }` | clones into a new folder inside the working folder, `201 { path, session }`. Before the first prompt the session moves into the clone. Private repositories need git credentials stored in the container |
+| `GET /usage?days=30&tz=<minutes>` | | `{ days: [{ day, turns, sessions, costUsd, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, models }] }`, newest first. `tz` is the caller's offset from UTC as JavaScript's `getTimezoneOffset()` gives it |
 
 ## Sending a prompt
 
@@ -52,6 +70,12 @@ To attach files, upload them first (see Files) and pass their paths:
 `{ "text": "…", "attachments": ["uploads/data.csv"] }`. Claude Code is told where they are.
 
 `POST /sessions/:id/interrupt` stops the running turn.
+
+To replace the session's last prompt, add `"retry": true`. With `text` the prompt is
+replaced by the new text (an edit); without, the same prompt is sent again (a retry).
+The old prompt and everything after it leave the conversation: Claude continues from
+a copy that ends just before it. The log keeps the old events and gets a `rewind`
+event. Files changed in the working folder are not put back.
 
 ## Tool approvals
 
@@ -96,6 +120,7 @@ Every session has an append-only event log. Each event has `seq` (1, 2, 3, …),
 | `stderr` | `text` | Anything Claude Code wrote to stderr, or a non-JSON line |
 | `permission_request` | `requestId`, `toolUseId`, `toolName`, `input`, `alwaysRule?` | Claude Code asks whether it may run this tool call. Answer with `POST …/permissions/:requestId` |
 | `permission_response` | `requestId`, `behavior` (`allow`, `deny`, `cancelled`), `always?` | The answer that was given; `cancelled` when Claude Code withdrew the question |
+| `rewind` | `promptSeq` | The prompt with this `seq`, and every event after it, are no longer part of the conversation (it was edited or retried) |
 | `turn_end` | `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` | The turn's process ended. `files` lists what the turn created or changed in the working folder |
 
 `GET /sessions/:id/events?after=<seq>` returns `{ session, events }` as JSON.

@@ -1,12 +1,14 @@
 // Runs one turn of a session: a headless `claude -p` process whose stream-json
 // output is copied into the session's event log and pushed to live subscribers.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { config } from "./config.js";
 import { changedFiles, listFiles } from "./files.js";
-import { appendEvent, emitDelta, getSession, updateMeta } from "./store.js";
+import { appendEvent, emitDelta, getSession, liveEvents, updateMeta } from "./store.js";
+import { recordUsage } from "./usage.js";
 
 /** A tool call that Claude Code asked permission for and that nobody has answered yet. */
 interface Ask { input: unknown; suggestions: any[] }
@@ -42,7 +44,45 @@ const UI_NOTE = [
   "So to show a chart, picture or page, write it to a file in the working folder and mention its name; do not ask the user to open a path themselves.",
   "An .html file is rendered on its own: inline scripts and styles and scripts from public CDNs work, but it cannot load other files from the working folder, so keep it self-contained (embed data and images in the file).",
   "Files the user attaches arrive in the uploads/ folder.",
+  // The Docker image has a headless browser; a development run on a laptop may not.
+  ...(existsSync("/usr/bin/chromium") ? [
+    "A headless Chromium is installed at /usr/bin/chromium. Use it to turn a page or chart into a PNG or PDF, or to look at a page you wrote before you call it done.",
+    "It needs --headless --no-sandbox, for example: chromium --headless --no-sandbox --hide-scrollbars --window-size=1200,800 --screenshot=out.png page.html.",
+    "Puppeteer finds it through PUPPETEER_EXECUTABLE_PATH; give Playwright executable_path=/usr/bin/chromium.",
+  ] : []),
 ].join(" ");
+
+// --- connectors (MCP servers) ---
+// Claude Code reports its connectors when a turn starts. The last report is kept, so
+// the web client can offer them as switches before a session has run.
+
+export interface Connector { name: string; status: string }
+const connectorsFile = () => join(config.dataDir, "connectors.json");
+let connectors: Connector[] | undefined;
+
+export function knownConnectors(): Connector[] {
+  if (!connectors) {
+    try { connectors = JSON.parse(readFileSync(connectorsFile(), "utf8")); } catch { connectors = []; }
+  }
+  return connectors!;
+}
+
+function rememberConnectors(reported: unknown): void {
+  if (!Array.isArray(reported)) return;
+  // Claude Code sometimes reports none, or only some, while they are still connecting:
+  // names seen before are kept, and only what is reported now is updated.
+  const byName = new Map(knownConnectors().map((c) => [c.name, c]));
+  for (const c of reported) {
+    if (typeof c?.name === "string") byName.set(c.name, { name: c.name, status: String(c.status ?? "") });
+  }
+  const list = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  if (JSON.stringify(list) === JSON.stringify(knownConnectors())) return;
+  connectors = list;
+  try { writeFileSync(connectorsFile(), JSON.stringify(list, null, 2)); } catch { /* only a cache */ }
+}
+
+/** A connector's tools are named mcp__<name>__<tool>, with the name written like this. */
+const toolPrefix = (connector: string) => `mcp__${connector.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
 export const isRunning = (id: string) => running.has(id);
 
@@ -55,13 +95,36 @@ function promptWithAttachments(text: string, attachments: Attachment[]): string 
   return `${text}\n\n[Files attached to this message, relative to the working folder. Read them as needed:\n${list}]`;
 }
 
-export function startTurn(id: string, text: string, attachments: Attachment[] = []): number {
+/** The last prompt of a session and where the conversation stood just before it. */
+export function lastPrompt(id: string): { seq: number; text: string; attachments: Attachment[]; resumeAt?: string } | undefined {
+  const live = liveEvents(id);
+  const prompt = live.findLast((e) => e.type === "prompt");
+  if (!prompt) return undefined;
+  // Claude Code names each message by a uuid; the last reply before the prompt is where a retry continues from.
+  const before = live.findLast((e) => e.seq < prompt.seq && e.type === "claude"
+    && (e.message as any)?.type === "assistant" && !(e.message as any).parent_tool_use_id);
+  return {
+    seq: prompt.seq,
+    text: String(prompt.text ?? ""),
+    attachments: (prompt.attachments as Attachment[] | undefined) ?? [],
+    resumeAt: (before?.message as any)?.uuid,
+  };
+}
+
+/**
+ * Starts a turn. With `retry`, the session's last prompt and everything after it are
+ * taken out of the conversation first, and this prompt takes its place.
+ */
+export function startTurn(id: string, text: string, attachments: Attachment[] = [], retry = false): number {
   const session = getSession(id);
   if (!session) throw new TurnError(404, "no such session");
   if (running.has(id)) throw new TurnError(409, "this session is already running a turn");
   if (running.size >= config.maxConcurrentTurns) {
     throw new TurnError(429, `too many turns running (limit ${config.maxConcurrentTurns})`);
   }
+  const replaced = retry ? lastPrompt(id) : undefined;
+  if (retry && !replaced) throw new TurnError(409, "there is no prompt to retry yet");
+  const claudeId = session.claudeSessionId ?? id;
 
   const args = [
     "-p",
@@ -74,12 +137,28 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
     "--include-partial-messages",
     "--permission-mode", session.permissionMode,
   ];
-  args.push("--append-system-prompt", UI_NOTE);
+  // "snapshot off": the system prompt is built on every turn, so a change in the session's settings applies.
+  args.push("--system-prompt-snapshot", "off");
+  args.push("--append-system-prompt", session.systemPrompt ? `${UI_NOTE}\n\n${session.systemPrompt}` : UI_NOTE);
   const model = session.model || config.model;
   if (model) args.push("--model", model);
-  // First turn creates the Claude session under our id; later turns resume it.
-  args.push(claudeSessionExists(id) ? "--resume" : "--session-id", id);
+  if (replaced?.resumeAt) {
+    // Continue from a copy of the conversation that ends just before the replaced prompt.
+    // The copy gets an id of its own, which the "init" message below reports.
+    args.push("--resume", claudeId, "--resume-session-at", replaced.resumeAt, "--fork-session");
+  } else if (replaced) {
+    // The first prompt is being replaced: start a new conversation.
+    const fresh = randomUUID();
+    updateMeta(id, { claudeSessionId: fresh });
+    args.push("--session-id", fresh);
+  } else {
+    // First turn creates the Claude Code conversation; later turns resume it.
+    args.push(claudeSessionExists(claudeId) ? "--resume" : "--session-id", claudeId);
+  }
+  // Last, because the option takes a list.
+  if (session.disabledConnectors?.length) args.push("--disallowedTools", ...session.disabledConnectors.map(toolPrefix));
 
+  if (replaced) appendEvent(id, "rewind", { promptSeq: replaced.seq });
   const prompt = appendEvent(id, "prompt", {
     text,
     attachments: attachments.length ? attachments.map(({ path, size }) => ({ path, size })) : undefined,
@@ -87,7 +166,7 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
   if (session.turns === 0 && session.title === "New session") {
     updateMeta(id, { title: text.replace(/\s+/g, " ").trim().slice(0, 60) || "New session" });
   }
-  updateMeta(id, { status: "running", turns: session.turns + 1 });
+  updateMeta(id, { status: "running", turns: session.turns + (replaced ? 0 : 1) });
 
   const child = spawn(config.claudeBin, args, {
     cwd: session.cwd,
@@ -169,9 +248,17 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
     }
     if (msg?.type === "control_response") return;
     appendEvent(id, "claude", { message: msg });
+    if (msg?.type === "system" && msg.subtype === "init") {
+      rememberConnectors(msg.mcp_servers);
+      const s = getSession(id);
+      if (s && typeof msg.session_id === "string" && msg.session_id !== (s.claudeSessionId ?? id)) {
+        updateMeta(id, { claudeSessionId: msg.session_id });
+      }
+    }
     if (msg?.type === "result") {
       // With stream-json input Claude Code waits for another prompt. One turn per process: close stdin.
       child.stdin!.end();
+      try { recordUsage(id, msg); } catch (err) { console.error("could not record usage:", err); }
       if (typeof msg.total_cost_usd === "number") {
         const s = getSession(id);
         if (s) updateMeta(id, { totalCostUsd: s.totalCostUsd + msg.total_cost_usd });

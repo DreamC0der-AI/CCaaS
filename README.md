@@ -80,6 +80,17 @@ On a server with direct internet access none of this is needed.
 - **Model and permission mode per session**, next to the Attach button. A change applies
   from the next message. "Bypass permissions" lets Claude Code run tools without asking;
   "Ask first" shows Allow, Always allow and Deny buttons on each tool call that needs permission.
+- **Edit and retry**: under your last message, Edit changes it and Retry asks for a new
+  reply. Either one takes that message and Claude's reply out of the conversation and
+  continues from just before it. Files Claude changed in the meantime stay as they are.
+- **Session settings** (the Settings button): instructions that are added to Claude's
+  system prompt, the working folder (a folder inside `/workspace`; give two sessions the
+  same one to let them share files), cloning a git repository into the session, and
+  which of the Claude account's connectors the session may use.
+- **Side by side**: up to four sessions next to each other, each one fully usable. Made
+  for watching agents that work together.
+- **Usage by day**: turns, tokens and cost per day and model, from the sidebar.
+- **Light and dark**, following the system or set with the Theme button, and a layout for phones.
 - **Files**: attach files to a message with the Attach button, by dropping them on the
   page, or by pasting. They land in the session's `uploads/` folder and Claude Code is
   told where they are. Whatever a turn creates is shown under it: pictures inline, HTML
@@ -93,6 +104,9 @@ On a server with direct internet access none of this is needed.
 - **Resume**: each session is a real Claude Code session with its own working folder.
   Sending another message resumes it, also after a container restart. You can open
   the same session in a terminal with `./ccaas claude --resume <session id>`.
+- **Headless browser**: the image has Chromium with Latin, CJK and emoji fonts, and
+  sessions are told about it, so Claude can render a page or chart to a PNG or PDF and
+  check its own pages.
 - **Sandbox**: the container runs as a non-root user with a read-only root
   filesystem, all Linux capabilities dropped, no privilege escalation, and memory,
   CPU and process limits. Only three volumes are writable.
@@ -102,6 +116,8 @@ On a server with direct internet access none of this is needed.
 | Command | What it does |
 | --- | --- |
 | `./ccaas up` | Build and start the container |
+| `./ccaas https` | The same, with HTTPS (Caddy) in front |
+| `./ccaas mail` | Print the newest login mail, when no mail server is set |
 | `./ccaas down` | Stop it. Logins and sessions are kept in volumes |
 | `./ccaas login` / `logout` | Log Claude Code in or out, inside the container |
 | `./ccaas status` | Container state and Claude Code login state |
@@ -129,23 +145,62 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
 | `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |
 | `CCAAS_MEMORY` / `CCAAS_CPUS` | `4g` / `2` | Container limits |
-| `CCAAS_SECURE_COOKIE` | unset | Set to `1` once the site is served over HTTPS |
+| `CCAAS_LOGIN_EMAIL` | unset | Turns on email-link login for this one address |
+| `CCAAS_SMTP_URL` | unset | Mail server for login mails, e.g. `smtps://user:password@smtp.example.com`. Unset: mails are written to `/data/outbox` |
+| `CCAAS_MAIL_FROM` | `CCaaS <ccaas@localhost>` | Sender of login mails |
+| `CCAAS_PUBLIC_URL` | `http://localhost:8787` | The address people open; used in login links |
+| `CCAAS_SITE` | `localhost` | Host name Caddy serves with `./ccaas https` |
+| `CCAAS_HTTPS_PORT` / `CCAAS_HTTP_PORT` | `443` / `80` | Host ports of Caddy |
+| `CCAAS_HTTPS_BIND` | `127.0.0.1` | Host address Caddy listens on; `0.0.0.0` on a server |
+| `CCAAS_SECURE_COOKIE` | unset | `1` marks the login cookie HTTPS-only. Behind Caddy this happens by itself |
 | `CLAUDE_CODE_VERSION` | `latest` | Claude Code version baked into the image |
+
+## HTTPS and email login
+
+Both are off until you turn them on, and each works without the other.
+
+**HTTPS.** `./ccaas https` starts Caddy in front of CCaaS. With no settings it serves
+`https://localhost` with a certificate Caddy makes itself, so the browser warns once.
+On a server, set these in `.env` and Caddy gets a real certificate by itself (the
+domain must point at the machine, with ports 80 and 443 open):
+
+```
+CCAAS_SITE=ccaas.example.com
+CCAAS_HTTPS_BIND=0.0.0.0
+CCAAS_PUBLIC_URL=https://ccaas.example.com
+```
+
+Port 8787 stays bound to this machine only, so from outside everything goes through Caddy.
+
+**Email login.** Set `CCAAS_LOGIN_EMAIL=you@example.com` in `.env`. The login page then
+offers "Email me a login link". The link works once, for 15 minutes, and logs the
+browser in for 30 days. Only that one address can get a link. The login token keeps working.
+
+- To send real mail, also set `CCAAS_SMTP_URL` (and `CCAAS_MAIL_FROM` if the mail
+  server insists on a sender).
+- Without it nothing is sent: the mail is written to `/data/outbox` in the container,
+  and `./ccaas mail` prints it. That is enough to try it on one machine.
+- A program can log in the same way: `POST /api/login/email`, read the mail, then
+  `POST /api/login/code` with the code from the link. The answer contains a token for
+  `Authorization: Bearer`. See [docs/API.md](docs/API.md).
 
 ## Where things are stored
 
 | Volume | Mounted at | Holds |
 | --- | --- | --- |
 | `ccaas_home` | `/home/node` | Claude Code login, settings, conversation history |
-| `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token |
+| `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token, the usage ledger, unsent login mails |
+| `ccaas_caddy` | Caddy's `/data` | HTTPS certificates |
 | `ccaas_workspace` | `/workspace` | One working folder per session |
 
 `./ccaas down` keeps them. `docker compose down -v` deletes them.
 
 ## Security notes for v1
 
-- The port is bound to `127.0.0.1`. The token travels in plain HTTP, so do not expose
-  the port to a network until HTTPS is in front of it (planned: Caddy).
+- The port is bound to `127.0.0.1`. The token travels in plain HTTP there, so to reach
+  CCaaS from another machine use `./ccaas https`, not the plain port.
+- A session can read `/data`, and so the login-mail outbox. With `CCAAS_SMTP_URL` set,
+  nothing is written there.
 - Sessions run with `bypassPermissions` unless you pick "Ask first": Claude Code can run
   any command *inside the container* without asking. The container is the boundary. It
   has outbound internet. "Ask first" is a convenience for watching a session step by
@@ -176,6 +231,5 @@ client in `web/`.
 
 ## Roadmap
 
-Next: email-link login and HTTPS through Caddy (drafts in `docs/next-stage-drafts`).
-Later: per-agent identities and keys, task dispatch with dependencies, git-backed
+Later (old drafts in `docs/next-stage-drafts`): per-agent identities and keys, task dispatch with dependencies, git-backed
 shared context, message envelopes and encryption, multiple users.
