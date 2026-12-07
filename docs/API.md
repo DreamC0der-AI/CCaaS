@@ -14,7 +14,7 @@ Every call except `/health` and `/login` needs the login token, either way:
 | `GET /health` | | `{ ok, version }` |
 | `POST /login` | `{ token }` | sets the cookie; `401` if wrong; after 10 wrong tokens in a minute, further wrong ones get a slow `429`; a correct token always works |
 | `POST /logout` | `{}` | clears the cookie |
-| `GET /status` | | Claude Code version and login state, defaults |
+| `GET /status` | | Claude Code version and login state, defaults, the models the web client offers |
 
 ## Sessions
 
@@ -26,13 +26,14 @@ A session is one Claude Code conversation with its own working folder
 | `GET /sessions` | | `{ sessions: [Session] }`, newest first |
 | `POST /sessions` | `{ title?, model?, permissionMode? }` | `201 { session }` |
 | `GET /sessions/:id` | | `{ session }` |
-| `PATCH /sessions/:id` | `{ title }` | `{ session }` |
+| `PATCH /sessions/:id` | any of `{ title, model, permissionMode }` | `{ session }`. Model and mode apply from the next prompt; `model: null` goes back to the default |
 | `DELETE /sessions/:id` | | deletes the log and the working folder (`?keepWorkspace=1` keeps the folder) |
 
 ```jsonc
 // Session
 { "id": "uuid", "title": "…", "cwd": "/workspace/uuid", "model": null,
   "permissionMode": "bypassPermissions", "status": "idle" | "running",
+  "waiting": false,   // true while the running turn waits for a tool approval
   "createdAt": "…", "updatedAt": "…", "lastSeq": 17, "turns": 1, "totalCostUsd": 0.01 }
 ```
 
@@ -51,6 +52,24 @@ To attach files, upload them first (see Files) and pass their paths:
 `{ "text": "…", "attachments": ["uploads/data.csv"] }`. Claude Code is told where they are.
 
 `POST /sessions/:id/interrupt` stops the running turn.
+
+## Tool approvals
+
+With `permissionMode: "bypassPermissions"` Claude Code runs every tool without asking.
+With `"default"` ("Ask first" in the web client) it asks before tool calls that need
+permission, such as shell commands and edits. Each question is a `permission_request`
+event; the turn waits until it is answered:
+
+`POST /sessions/:id/permissions/:requestId` with `{ "behavior": "allow" | "deny", "always"?: true, "message"?: "…" }`.
+
+- `always` (with `allow`) also stores the rule named in the event's `alwaysRule`, for
+  example `Bash(npm test *)`, in the working folder's `.claude/settings.local.json`,
+  so the session is not asked about that kind of call again.
+- `message` (with `deny`) is given to Claude as the reason.
+- `404` if the request was already answered or its turn ended.
+
+A program that uses `?wait=1` on a session in `"default"` mode has to answer these
+from a second connection, or the turn waits until it times out.
 
 ## Files
 
@@ -75,6 +94,8 @@ Every session has an append-only event log. Each event has `seq` (1, 2, 3, …),
 | `prompt` | `text`, `attachments?` | A prompt that was sent |
 | `claude` | `message` | One message from Claude Code's `stream-json` output, unchanged: `system` (init), `assistant` (text, thinking, tool_use), `user` (tool_result), `result` |
 | `stderr` | `text` | Anything Claude Code wrote to stderr, or a non-JSON line |
+| `permission_request` | `requestId`, `toolUseId`, `toolName`, `input`, `alwaysRule?` | Claude Code asks whether it may run this tool call. Answer with `POST …/permissions/:requestId` |
+| `permission_response` | `requestId`, `behavior` (`allow`, `deny`, `cancelled`), `always?` | The answer that was given; `cancelled` when Claude Code withdrew the question |
 | `turn_end` | `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` | The turn's process ended. `files` lists what the turn created or changed in the working folder |
 
 `GET /sessions/:id/events?after=<seq>` returns `{ session, events }` as JSON.

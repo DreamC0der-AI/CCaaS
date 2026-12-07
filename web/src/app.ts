@@ -41,7 +41,7 @@ const langOfPath = (path: string) =>
 
 interface Session {
   id: string; title: string; cwd: string; model?: string; permissionMode: string;
-  status: "idle" | "running"; updatedAt: string; lastSeq: number; turns: number; totalCostUsd: number;
+  status: "idle" | "running"; waiting?: boolean; updatedAt: string; lastSeq: number; turns: number; totalCostUsd: number;
 }
 interface Ev { seq: number; ts: string; type: string; [k: string]: any }
 interface FileEntry { path: string; size: number; mtime: string }
@@ -62,7 +62,8 @@ let draft: HTMLElement | undefined;
 let replaying = false;
 let pending: Pending[] = [];
 let files: FileEntry[] = [];
-let previewPath: string | undefined;
+/** The file shown in the viewer beside the chat, if any. */
+let viewing: { path: string; source: boolean } | undefined;
 let runningSince = 0;
 const tools = new Map<string, HTMLDetailsElement>();
 
@@ -189,6 +190,9 @@ async function refreshStatus(): Promise<void> {
   try {
     const s = await api("GET", "/status");
     const c = s.claude;
+    models = s.models ?? [];
+    defaults = s.defaults;
+    renderPickers();
     const status = $("claude-status");
     const banner = $("banner");
     if (c.loggedIn) {
@@ -234,7 +238,7 @@ function renderList(): void {
     del.title = "Delete";
     del.addEventListener("click", (e) => { e.stopPropagation(); void deleteSession(s); });
     acts.append(rename, del);
-    item.append(el("span", `dot${s.status === "running" ? " running" : ""}`), el("span", "name", s.title), acts);
+    item.append(el("span", `dot${s.status === "running" ? (s.waiting ? " waiting" : " running") : ""}`), el("span", "name", s.title), acts);
     item.title = s.title;
     item.addEventListener("click", () => void openSession(s.id));
     list.append(item);
@@ -263,7 +267,7 @@ async function deleteSession(s: Session): Promise<void> {
     current = undefined;
     history.replaceState(null, "", "#");
     showWelcome();
-    setFilesOpen(false);
+    showSide(undefined);
   }
   await api("DELETE", `/sessions/${s.id}`);
   await refreshList();
@@ -273,9 +277,8 @@ async function deleteSession(s: Session): Promise<void> {
 function renderHeader(): void {
   $("session-title").textContent = current?.title ?? "New session";
   $("toggle-files").hidden = !current;
-  $("session-info").textContent = current
-    ? [current.model, current.permissionMode, current.totalCostUsd ? `$${current.totalCostUsd.toFixed(2)}` : ""].filter(Boolean).join(" · ")
-    : "";
+  $("session-info").textContent = current?.totalCostUsd ? `$${current.totalCostUsd.toFixed(2)}` : "";
+  renderPickers();
   const running = current?.status === "running";
   if (running && !runningSince) runningSince = Date.now();
   if (!running) runningSince = 0;
@@ -291,7 +294,8 @@ let workingNote = "";
 function updateWorking(): void {
   if (!runningSince) return;
   const sec = Math.floor((Date.now() - runningSince) / 1000);
-  $("working-text").textContent = `${workingNote || "Working"}… ${sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`}`;
+  $("working").classList.toggle("waiting", Boolean(current?.waiting));
+  $("working-text").textContent = `${current?.waiting ? "Waiting for your approval" : workingNote || "Working"}… ${sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`}`;
 }
 setInterval(updateWorking, 1000);
 
@@ -299,9 +303,8 @@ setInterval(updateWorking, 1000);
 
 const messages = $("messages");
 const nearBottom = () => messages.scrollHeight - messages.scrollTop - messages.clientHeight < 140;
-function add(node: HTMLElement, sub = false): void {
+function add(node: HTMLElement): void {
   const stick = nearBottom();
-  if (sub) node.classList.add("sub");
   messages.querySelector(".welcome")?.remove();
   // Keep the streaming draft last.
   if (draft && draft.parentElement === messages && node !== draft) messages.insertBefore(node, draft);
@@ -368,12 +371,35 @@ function localRef(ref: string | null): string | undefined {
   return rel && !rel.split("/").includes("..") ? rel : undefined;
 }
 
-/** What a turn produced: pictures shown inline, HTML pages rendered, other files as chips. */
+/** A page a turn wrote: a compact card that opens the page beside the chat. */
+function artifactCard(f: { path: string; size: number }): HTMLElement {
+  const card = el("div", "artifact");
+  const head = el("div", "artifact-head");
+  const open = el("button", "ghost", "Open beside chat");
+  const inline = el("button", "ghost", "Show here");
+  const tab = el("a", "ghost-link", "New tab");
+  tab.href = fileUrl(f.path, "render");
+  tab.target = "_blank";
+  tab.rel = "noopener noreferrer";
+  const name = el("strong", "artifact-name", f.path);
+  head.append(el("span", "artifact-icon", "◧"), name, el("span", "chip-size", fmtSize(f.size)), el("span", "spacer"), open, inline, tab);
+  card.append(head);
+  open.addEventListener("click", () => void openPreview(f.path));
+  name.addEventListener("click", () => void openPreview(f.path));
+  inline.addEventListener("click", () => {
+    const frame = card.querySelector(".html-frame");
+    if (frame) frame.remove();
+    else card.append(htmlFrame(f.path));
+    inline.textContent = frame ? "Show here" : "Hide";
+  });
+  return card;
+}
+
+/** What a turn produced: pictures inline, pages as cards that open beside the chat, other files as chips. */
 function outputFiles(list: { path: string; size: number }[]): HTMLElement {
   const box = el("div", "outputs");
   box.append(el("div", "label", `Files from this turn (${list.length})`));
   const chips = el("div", "chips");
-  let frames = 0;
   for (const f of list) {
     if (IMAGE.test(f.path)) {
       const img = el("img", "thumb");
@@ -383,31 +409,12 @@ function outputFiles(list: { path: string; size: number }[]): HTMLElement {
       img.addEventListener("click", () => void openPreview(f.path));
       img.addEventListener("error", () => img.remove());
       box.append(img);
-    } else if (HTML.test(f.path) && frames < 2) {
-      frames++;
-      const card = el("div", "html-card");
-      const head = el("div", "html-head");
-      const open = el("a", "ghost-link", "Open in new tab");
-      open.href = fileUrl(f.path, "render");
-      open.target = "_blank";
-      open.rel = "noopener noreferrer";
-      const dl = el("a", "ghost-link", "Download");
-      dl.href = fileUrl(f.path, "download");
-      head.append(el("strong", undefined, f.path), el("span", "spacer"), open, dl);
-      card.append(head, htmlFrame(f.path));
-      box.append(card);
-    }
-    chips.append(attachmentChip(f));
+      chips.append(attachmentChip(f));
+    } else if (HTML.test(f.path)) box.append(artifactCard(f));
+    else chips.append(attachmentChip(f));
   }
-  box.append(chips);
+  if (chips.children.length) box.append(chips);
   return box;
-}
-
-function note(summary: string, body?: string): HTMLDetailsElement {
-  const d = el("details", "note");
-  d.append(el("summary", undefined, summary));
-  if (body) d.append(el("pre", undefined, body));
-  return d;
 }
 
 function attachmentChip(a: { path: string; size?: number }): HTMLElement {
@@ -440,7 +447,107 @@ function userMessage(ev: Ev): HTMLElement {
   return div;
 }
 
-// --- tool cards ---
+// --- activity blocks ---
+// Everything Claude does between two pieces of text (tool calls, thinking) is one block:
+// a summary line ("4 actions · Read, Write ×2") that unfolds into one slim row per step,
+// and each row unfolds into the step's input and output. A block is open while Claude is
+// working in it and folds when Claude moves on, unless you opened or closed it yourself.
+
+let group: HTMLElement | undefined;
+
+function openGroup(): HTMLElement {
+  if (group) return group;
+  const box = el("div", `activity${replaying ? "" : " open"}`);
+  const head = el("button", "activity-head");
+  head.type = "button";
+  head.append(el("span", "activity-label"), el("span", "activity-state"));
+  head.addEventListener("click", () => {
+    box.dataset.userSet = "1";
+    box.classList.toggle("open");
+  });
+  box.append(head, el("div", "activity-body"));
+  add(box);
+  return (group = box);
+}
+
+function closeGroup(): void {
+  if (group && !group.dataset.userSet && !group.classList.contains("asking")) group.classList.remove("open");
+  group = undefined;
+}
+
+/** Rewrites a block's summary line from the rows it holds. */
+function summarize(box: HTMLElement): void {
+  const rows = [...box.querySelectorAll<HTMLElement>(":scope > .activity-body > .row")];
+  const toolRows = rows.filter((r) => r.classList.contains("tool"));
+  const counts = new Map<string, number>();
+  for (const r of toolRows.length ? toolRows : rows) counts.set(r.dataset.name!, (counts.get(r.dataset.name!) ?? 0) + 1);
+  const names = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(", ");
+  box.querySelector(".activity-label")!.textContent = toolRows.length
+    ? `${toolRows.length} action${toolRows.length === 1 ? "" : "s"} · ${names}`
+    : names;
+  // Rows of a subagent are nested inside its row, so look at all of them for the state.
+  const all = [...box.querySelectorAll<HTMLElement>(".row.tool")];
+  const count = (cls: string) => all.filter((r) => r.classList.contains(cls)).length;
+  const asking = count("asking") > 0;
+  const busy = all.some((r) => !r.matches(".done, .failed, .stopped, .denied, .asking"));
+  box.classList.toggle("asking", asking);
+  box.classList.toggle("busy", busy && !asking);
+  box.classList.toggle("has-failed", count("failed") > 0);
+  box.querySelector(".activity-state")!.textContent = asking ? "needs your approval"
+    : busy ? "running…"
+    : count("failed") ? `${count("failed")} failed`
+    : count("denied") ? `${count("denied")} denied`
+    : count("stopped") ? "stopped"
+    : toolRows.length ? "done" : "";
+}
+
+/** One step of a block. `parentId` is set for steps of a subagent: they go inside its row. */
+function addRow(row: HTMLElement, parentId?: string | null): void {
+  const stick = nearBottom();
+  const parent = parentId ? tools.get(parentId) : undefined;
+  if (parent) subItems(parent).append(row);
+  else openGroup().querySelector(".activity-body")!.append(row);
+  const box = row.closest<HTMLElement>(".activity");
+  if (box) summarize(box);
+  if (stick && !replaying) messages.scrollTop = messages.scrollHeight;
+}
+
+function subItems(parent: HTMLElement): HTMLElement {
+  const body = parent.querySelector(":scope > .tool-body")!;
+  let box = body.querySelector<HTMLElement>(":scope > .sub-items");
+  if (!box) {
+    box = el("div", "sub-items");
+    body.append(el("div", "label", "Subagent"), box);
+  }
+  return box;
+}
+
+function makeRow(cls: string, name: string, brief: string, state = ""): HTMLDetailsElement {
+  const d = el("details", `row ${cls}`);
+  const summary = el("summary");
+  summary.append(el("span", "tool-name", name), el("span", "tool-brief", brief), el("span", "tool-state", state));
+  d.append(summary, el("div", "tool-body"));
+  d.dataset.name = name;
+  return d;
+}
+
+/** A step that is not a tool call: thinking, or the note that Claude Code started. */
+function noteRow(name: string, brief: string, text: string): HTMLDetailsElement {
+  const d = makeRow("note", name, brief.replace(/\s+/g, " ").slice(0, 200));
+  d.querySelector(".tool-body")!.append(el("pre", undefined, text));
+  return d;
+}
+
+const STATES = ["done", "failed", "stopped", "asking", "denied"];
+function setState(card: HTMLElement, state: string, text: string): void {
+  card.classList.remove(...STATES);
+  if (state) card.classList.add(state);
+  card.querySelector(":scope > summary > .tool-state")!.textContent = text;
+  const box = card.closest<HTMLElement>(".activity");
+  if (box) summarize(box);
+}
+
+// --- tool rows ---
 
 function toolBrief(name: string, input: any): string {
   if (!input || typeof input !== "object") return "";
@@ -465,7 +572,7 @@ function pathLine(path: string): HTMLElement {
   const line = el("div");
   if (rel) {
     const link = el("span", "path-link", rel);
-    link.title = "Open in the Files panel";
+    link.title = "Open beside the chat";
     link.addEventListener("click", () => void openPreview(rel));
     line.append(link);
   } else line.append(el("code", undefined, path));
@@ -502,14 +609,8 @@ function toolInput(name: string, input: any): HTMLElement[] {
 }
 
 function toolCard(block: any): HTMLDetailsElement {
-  const d = el("details", "tool");
-  const summary = el("summary");
-  summary.append(el("span", "tool-name", block.name), el("span", "tool-brief", toolBrief(block.name, block.input)), el("span", "tool-state", "running…"));
-  const body = el("div", "tool-body");
-  body.append(...toolInput(block.name, block.input));
-  d.append(summary, body);
-  if (block.name === "TodoWrite") d.open = true;
-  d.dataset.name = block.name;
+  const d = makeRow("tool", block.name, toolBrief(block.name, block.input), "running…");
+  d.querySelector(".tool-body")!.append(...toolInput(block.name, block.input));
   tools.set(block.id, d);
   return d;
 }
@@ -519,13 +620,69 @@ function toolResult(block: any): void {
   const content = Array.isArray(block.content)
     ? block.content.map((c: any) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n")
     : pretty(block.content ?? "");
-  if (!card) return add(note(`Tool result ${block.tool_use_id}`, content));
-  card.classList.add(block.is_error ? "failed" : "done");
-  card.querySelector(".tool-state")!.textContent = block.is_error ? "failed" : "done";
+  if (!card) return addRow(noteRow("Tool result", block.tool_use_id, content));
+  if (card.classList.contains("denied")) return; // the row already says so
+  setState(card, block.is_error ? "failed" : "done", block.is_error ? "failed" : "done");
   if (card.dataset.name === "TodoWrite" && !block.is_error) return;
-  const body = card.querySelector(".tool-body")!;
-  body.append(el("div", "label", block.is_error ? "Error" : "Output"), el("pre", undefined, content || "(no output)"));
-  if (block.is_error) card.open = true;
+  card.querySelector(":scope > .tool-body")!
+    .append(el("div", "label", block.is_error ? "Error" : "Output"), el("pre", undefined, content || "(no output)"));
+}
+
+// --- approvals (sessions in "Ask first" mode) ---
+
+/** requestId → the Allow / Deny bar that is waiting for an answer. */
+const asks = new Map<string, HTMLElement>();
+
+function permissionRequest(ev: Ev): void {
+  let card = tools.get(ev.toolUseId);
+  if (!card) {
+    card = toolCard({ id: ev.toolUseId ?? ev.requestId, name: ev.toolName, input: ev.input });
+    addRow(card);
+  }
+  const bar = el("div", "ask");
+  const answer = async (behavior: "allow" | "deny", always = false) => {
+    const buttons = [...bar.querySelectorAll("button")];
+    for (const b of buttons) b.disabled = true;
+    try {
+      await api("POST", `/sessions/${current!.id}/permissions/${ev.requestId}`, { behavior, always });
+    } catch (err) {
+      toast((err as Error).message);
+      for (const b of buttons) b.disabled = false;
+    }
+  };
+  const allow = el("button", "primary", "Allow");
+  allow.addEventListener("click", () => void answer("allow"));
+  const deny = el("button", undefined, "Deny");
+  deny.addEventListener("click", () => void answer("deny"));
+  bar.append(el("span", "ask-text", `Claude wants to use ${ev.toolName}.`), allow);
+  if (ev.alwaysRule) {
+    const always = el("button", undefined, "Always allow");
+    always.title = `Allow, and do not ask again in this session for: ${ev.alwaysRule}`;
+    always.addEventListener("click", () => void answer("allow", true));
+    bar.append(always);
+  }
+  bar.append(deny);
+  card.querySelector(":scope > .tool-body")!.prepend(bar);
+  asks.set(ev.requestId, bar);
+  setState(card, "asking", "needs approval");
+  // Make the question visible: open the row, the rows around it, and the block.
+  for (let d: Element | null | undefined = card; d; d = d.parentElement?.closest("details")) (d as HTMLDetailsElement).open = true;
+  card.closest(".activity")?.classList.add("open");
+  if (!replaying) card.scrollIntoView({ block: "nearest" });
+}
+
+function permissionResponse(ev: Ev): void {
+  const bar = asks.get(ev.requestId);
+  if (!bar) return;
+  asks.delete(ev.requestId);
+  const card = bar.closest<HTMLDetailsElement>(".row")!;
+  const allowed = ev.behavior === "allow";
+  bar.replaceWith(el("div", "ask-done",
+    allowed ? (ev.always ? "You allowed this, and will not be asked again for this kind of call." : "You allowed this.")
+      : ev.behavior === "deny" ? "You denied this." : "Claude Code withdrew this question."));
+  card.open = false;
+  if (allowed) setState(card, "", "running…");
+  else setState(card, "denied", ev.behavior === "deny" ? "denied" : "stopped");
 }
 
 function clearDraft(): void {
@@ -534,26 +691,33 @@ function clearDraft(): void {
 }
 
 function renderClaude(m: any): void {
-  const sub = Boolean(m.parent_tool_use_id);
+  const parent: string | null = m.parent_tool_use_id ?? null;
   if (m.type === "system") {
     if (m.subtype === "init") {
       const servers = (m.mcp_servers ?? []).map((s: any) => `${s.name} (${s.status})`).join(", ");
-      add(note(`Claude Code started · ${m.model ?? "default model"} · ${m.permissionMode ?? ""} · ${(m.tools ?? []).length} tools`,
+      addRow(noteRow("Claude Code started", `${m.model ?? "default model"} · ${m.permissionMode ?? ""} · ${(m.tools ?? []).length} tools`,
         `cwd: ${m.cwd}\nsession: ${m.session_id}\nversion: ${m.claude_code_version ?? "?"}\nconnectors: ${servers || "none"}\ntools: ${(m.tools ?? []).join(", ")}`));
     }
     return;
   }
   if (m.type === "assistant") {
-    if (!sub) clearDraft();
+    if (!parent) clearDraft();
     for (const block of m.message?.content ?? []) {
-      if (block.type === "text" && block.text?.trim()) add(markdown(block.text), sub);
-      else if (block.type === "thinking" && block.thinking?.trim()) add(note("Thinking", block.thinking), sub);
+      if (block.type === "text" && block.text?.trim()) {
+        const text = markdown(block.text);
+        const card = parent ? tools.get(parent) : undefined;
+        if (card) subItems(card).append(text);
+        else { closeGroup(); add(text); }
+      } else if (block.type === "thinking" && block.thinking?.trim()) addRow(noteRow("Thinking", block.thinking, block.thinking), parent);
       else if (block.type === "tool_use") {
-        add(toolCard(block), sub);
+        addRow(toolCard(block), parent);
         workingNote = `Running ${block.name}`;
       }
     }
-    if (m.error) add(el("div", "result error", `Claude Code reported: ${m.error}`));
+    if (m.error) {
+      closeGroup();
+      add(el("div", "result error", `Claude Code reported: ${m.error}`));
+    }
     return;
   }
   if (m.type === "user") {
@@ -567,6 +731,7 @@ function renderClaude(m: any): void {
   }
   if (m.type === "result") {
     clearDraft();
+    closeGroup();
     const bits = [
       m.is_error ? `Failed (${m.subtype})` : "Done",
       typeof m.duration_ms === "number" ? `${(m.duration_ms / 1000).toFixed(1)}s` : "",
@@ -579,29 +744,55 @@ function renderClaude(m: any): void {
   }
 }
 
+/** True for events that are shown inside the current activity block, not after it. */
+function insideGroup(ev: Ev): boolean {
+  if (ev.type === "permission_request" || ev.type === "permission_response") return true;
+  if (ev.type !== "claude" || ev.message?.type === "result") return false;
+  if (ev.message?.type !== "assistant" || ev.message.parent_tool_use_id) return true;
+  return !(ev.message.message?.content ?? []).some((b: any) => b.type === "text" && b.text?.trim());
+}
+
 function renderEvent(ev: Ev): void {
-  add(el("div", "raw", `#${ev.seq} ${ev.ts} ${JSON.stringify(ev.type === "claude" ? ev.message : ev)}`));
+  // The raw line goes where the event is shown, so "Raw" reads in order.
+  const raw = el("div", "raw", `#${ev.seq} ${ev.ts} ${JSON.stringify(ev.type === "claude" ? ev.message : ev)}`);
+  if (group && insideGroup(ev)) group.querySelector(".activity-body")!.append(raw);
+  else add(raw);
   if (ev.type === "prompt") {
+    closeGroup();
     add(userMessage(ev));
     workingNote = "";
   } else if (ev.type === "claude") renderClaude(ev.message);
+  else if (ev.type === "permission_request") permissionRequest(ev);
+  else if (ev.type === "permission_response") permissionResponse(ev);
   else if (ev.type === "stderr") {
+    closeGroup();
     const d = el("div", "stderr");
     d.append(el("pre", undefined, ev.text));
     add(d);
   } else if (ev.type === "turn_end") {
     clearDraft();
     workingNote = "";
+    for (const bar of asks.values()) bar.replaceWith(el("div", "ask-done", "The turn ended before this was answered."));
+    asks.clear();
     for (const card of tools.values()) {
-      const state = card.querySelector(".tool-state")!;
-      if (state.textContent === "running…") state.textContent = "stopped";
+      if (!card.matches(".done, .failed, .denied, .stopped")) setState(card, "stopped", "stopped");
     }
+    closeGroup();
     if (ev.interrupted) add(el("div", "result", "Stopped."));
     else if (ev.error) add(el("div", "result error", ev.error));
     else if (ev.exitCode !== 0) add(el("div", "result error", `Claude Code exited with code ${ev.exitCode}${ev.signal ? ` (${ev.signal})` : ""}.`));
-    if (Array.isArray(ev.files) && ev.files.length) add(outputFiles(ev.files));
+    const made: { path: string; size: number }[] = Array.isArray(ev.files) ? ev.files : [];
+    if (made.length) add(outputFiles(made));
     scheduleFilesRefresh();
+    if (!replaying) showTurnOutput(made);
   }
+}
+
+/** After a live turn: open the page it wrote beside the chat, or reload the file being viewed. */
+function showTurnOutput(made: { path: string }[]): void {
+  if (viewing && made.some((f) => f.path === viewing!.path)) return void openPreview(viewing.path, viewing.source);
+  const page = made.find((f) => HTML.test(f.path));
+  if (page && !viewing && window.innerWidth >= 1100) void openPreview(page.path);
 }
 
 function renderDelta(d: any): void {
@@ -611,6 +802,7 @@ function renderDelta(d: any): void {
   if (e?.type === "content_block_delta" && e.delta?.type === "text_delta") {
     workingNote = "Writing";
     if (!draft) {
+      closeGroup();
       draft = el("div", "msg assistant draft");
       add(draft);
     }
@@ -630,14 +822,15 @@ async function openSession(id: string): Promise<void> {
   $("app").classList.remove("sidebar-open");
   messages.replaceChildren();
   tools.clear();
+  asks.clear();
+  group = undefined;
   draft = undefined;
   runningSince = 0;
   workingNote = "";
   clearPending();
-  closePreview();
   renderList();
   renderHeader();
-  if (filesOpen()) void refreshFiles();
+  showSide(localStorage.getItem("ccaas.files") === "1" ? "files" : undefined);
 
   // One stream replays the stored log and then stays open for live events.
   // EventSource reconnects by itself and sends Last-Event-ID, so nothing is repeated.
@@ -656,7 +849,9 @@ async function openSession(id: string): Promise<void> {
   });
   es.addEventListener("ready", () => {
     replaying = false;
-    if (!messages.querySelector(".msg, .tool")) showWelcome();
+    if (!messages.querySelector(".msg, .activity")) showWelcome();
+    // A turn that is still running (or waiting for an approval) shows its steps.
+    if (group && current?.status === "running") group.classList.add("open");
     messages.scrollTop = messages.scrollHeight;
   });
   es.addEventListener("deleted", () => { es.close(); void refreshList(); });
@@ -669,7 +864,7 @@ async function openSession(id: string): Promise<void> {
 
 async function ensureSession(): Promise<Session> {
   if (current) return current;
-  const { session } = await api("POST", "/sessions", {});
+  const { session } = await api("POST", "/sessions", { model: modelPick.value || undefined, permissionMode: modePick.value });
   sessions.unshift(session);
   await openSession(session.id);
   return current!;
@@ -774,19 +969,34 @@ main.addEventListener("drop", (e) => {
   if (e.dataTransfer?.files.length) void attachFiles(e.dataTransfer.files);
 });
 
-// ---------- files panel ----------
+// ---------- side panel: the file list, and a viewer that shows one file beside the chat ----------
 
-const filesOpen = () => !$("files").hidden;
+const side = $("side");
+const MD = /\.(md|markdown)$/i;
+const sideOpen = () => !side.hidden;
 
+function showSide(view: "files" | "viewer" | undefined): void {
+  if (!current) view = undefined;
+  side.hidden = !view;
+  side.classList.toggle("viewing", view === "viewer");
+  $("files-view").hidden = view !== "files";
+  $("viewer").hidden = view !== "viewer";
+  if (view !== "viewer") {
+    viewing = undefined;
+    $("viewer-body").replaceChildren();
+  }
+  if (view === "files") void refreshFiles();
+}
+
+/** The file list is remembered as open or closed; the viewer opens on demand. */
 function setFilesOpen(open: boolean): void {
-  $("files").hidden = !open || !current;
   localStorage.setItem("ccaas.files", open ? "1" : "0");
-  if (open && current) void refreshFiles();
+  showSide(open ? "files" : undefined);
 }
 
 let filesTimer = 0;
 function scheduleFilesRefresh(): void {
-  if (!filesOpen() || replaying) return;
+  if (!sideOpen() || replaying) return;
   clearTimeout(filesTimer);
   filesTimer = window.setTimeout(() => void refreshFiles(), 700);
 }
@@ -815,7 +1025,7 @@ function renderFiles(): void {
     const i = f.path.lastIndexOf("/");
     const d = i < 0 ? "" : f.path.slice(0, i);
     if (d !== dir) { dir = d; if (d) list.append(el("div", "dir", `${d}/`)); }
-    const row = el("div", `file${f.path === previewPath ? " active" : ""}`);
+    const row = el("div", "file");
     const acts = el("span", "acts");
     const dl = el("a", undefined, "⬇");
     dl.href = fileUrl(f.path, "download");
@@ -827,7 +1037,6 @@ function renderFiles(): void {
       e.stopPropagation();
       if (!confirm(`Delete ${f.path}?`)) return;
       await fetch(fileUrl(f.path), { method: "DELETE" });
-      if (previewPath === f.path) closePreview();
       void refreshFiles();
     });
     acts.append(dl, del);
@@ -838,69 +1047,54 @@ function renderFiles(): void {
   }
 }
 
-function closePreview(): void {
-  previewPath = undefined;
-  $("preview").hidden = true;
-  $("preview-body").replaceChildren();
-  for (const r of document.querySelectorAll(".file.active")) r.classList.remove("active");
-}
-
+/** Opens a file from the working folder in the viewer. `source` shows the text of a page instead of rendering it. */
 async function openPreview(path: string, source = false): Promise<void> {
   if (!current) return;
-  setFilesOpen(true);
-  previewPath = path;
-  const body = $("preview-body");
-  $("preview-name").textContent = path;
-  $<HTMLAnchorElement>("preview-download").href = fileUrl(path, "download");
-  $("preview").hidden = false;
+  showSide("viewer");
+  viewing = { path, source };
+  const body = $("viewer-body");
+  const isPage = HTML.test(path);
+  const rendered = isPage || MD.test(path) || /\.svg$/i.test(path);
+  $("viewer-name").textContent = $("viewer-name").title = path;
+  $<HTMLAnchorElement>("viewer-download").href = fileUrl(path, "download");
+  $<HTMLAnchorElement>("viewer-tab").href = fileUrl(path, "render");
+  $("viewer-tab").hidden = !isPage;
+  $("viewer-mode").hidden = !rendered;
+  $("viewer-mode").textContent = source ? "Preview" : "Source";
+  body.classList.toggle("flush", isPage && !source);
   body.replaceChildren(el("div", "info", "Loading…"));
-  renderFiles();
-  if (IMAGE.test(path)) {
+  const stale = () => viewing?.path !== path || viewing.source !== source;
+
+  if (isPage && !source) return body.replaceChildren(htmlFrame(path));
+  if (IMAGE.test(path) && !source) {
     const img = el("img");
     img.src = `${fileUrl(path)}?t=${Date.now()}`;
     img.alt = path;
-    img.addEventListener("error", () => body.replaceChildren(el("div", "info", "This file no longer exists.")));
-    body.replaceChildren(img);
-    return;
-  }
-  if (HTML.test(path) && !source) {
-    const bar = el("div", "preview-bar");
-    const src = el("button", "ghost", "View source");
-    src.addEventListener("click", () => void openPreview(path, true));
-    const open = el("a", "ghost-link", "Open in new tab");
-    open.href = fileUrl(path, "render");
-    open.target = "_blank";
-    open.rel = "noopener noreferrer";
-    bar.append(src, open);
-    body.replaceChildren(bar, htmlFrame(path));
-    return;
+    img.addEventListener("error", () => { if (!stale()) body.replaceChildren(el("div", "info", "This file no longer exists.")); });
+    return body.replaceChildren(img);
   }
   try {
     const res = await fetch(fileUrl(path));
-    if (previewPath !== path) return;
+    if (stale()) return;
     if (!res.ok) throw new Error(res.status === 404 ? "This file no longer exists." : `HTTP ${res.status}`);
     const size = Number(res.headers.get("Content-Length") ?? 0);
     if (size > 1024 * 1024) throw new Error(`Too large to preview (${fmtSize(size)}). Use Download.`);
     const text = await res.text();
-    if (previewPath !== path) return;
+    if (stale()) return;
     if (text.includes("\u0000")) throw new Error("This looks like a binary file. Use Download.");
-    const block = codeBlock(text, langOfPath(path));
-    if (HTML.test(path)) {
-      const bar = el("div", "preview-bar");
-      const back = el("button", "ghost", "View rendered");
-      back.addEventListener("click", () => void openPreview(path));
-      bar.append(back);
-      body.replaceChildren(bar, block);
-    } else body.replaceChildren(block);
+    body.replaceChildren(MD.test(path) && !source ? markdown(text) : codeBlock(text, langOfPath(path)));
   } catch (err) {
-    if (previewPath === path) body.replaceChildren(el("div", "info", (err as Error).message));
+    if (!stale()) body.replaceChildren(el("div", "info", (err as Error).message));
   }
 }
 
-$("toggle-files").addEventListener("click", () => setFilesOpen(!filesOpen()));
+$("toggle-files").addEventListener("click", () => setFilesOpen(!sideOpen() || Boolean(viewing)));
 $("files-close").addEventListener("click", () => setFilesOpen(false));
 $("files-refresh").addEventListener("click", () => void refreshFiles());
-$("preview-close").addEventListener("click", closePreview);
+$("viewer-back").addEventListener("click", () => showSide("files"));
+$("viewer-close").addEventListener("click", () => showSide(localStorage.getItem("ccaas.files") === "1" ? "files" : undefined));
+$("viewer-refresh").addEventListener("click", () => { if (viewing) void openPreview(viewing.path, viewing.source); });
+$("viewer-mode").addEventListener("click", () => { if (viewing) void openPreview(viewing.path, !viewing.source); });
 $("files-upload").addEventListener("click", () => $<HTMLInputElement>("files-input").click());
 $<HTMLInputElement>("files-input").addEventListener("change", async (e) => {
   const input = e.target as HTMLInputElement;
@@ -916,6 +1110,66 @@ $<HTMLInputElement>("files-input").addEventListener("change", async (e) => {
   if (done) toast(`Uploaded ${done} file${done === 1 ? "" : "s"} to the working folder`);
   void refreshFiles();
 });
+
+// The viewer's width: drag its left edge. The pointer is captured, so the drag keeps
+// working while the pointer is over the page shown in the viewer.
+const resizer = $("side-resize");
+const savedWidth = localStorage.getItem("ccaas.sideWidth");
+if (savedWidth) side.style.setProperty("--side-w", savedWidth);
+resizer.addEventListener("pointerdown", (e) => {
+  resizer.setPointerCapture(e.pointerId);
+  side.classList.add("resizing");
+  e.preventDefault();
+});
+resizer.addEventListener("pointermove", (e) => {
+  if (!resizer.hasPointerCapture(e.pointerId)) return;
+  const width = Math.max(320, Math.min(window.innerWidth - e.clientX, window.innerWidth * 0.8));
+  side.style.setProperty("--side-w", `${Math.round(width)}px`);
+});
+resizer.addEventListener("pointerup", () => {
+  side.classList.remove("resizing");
+  localStorage.setItem("ccaas.sideWidth", side.style.getPropertyValue("--side-w"));
+});
+
+// ---------- model and permission mode ----------
+// Both belong to the session and can be changed at any time; a change applies from the
+// next message. The last choice is remembered and used for new sessions.
+
+const modelPick = $<HTMLSelectElement>("model");
+const modePick = $<HTMLSelectElement>("mode");
+let models: { id: string; label: string }[] = [];
+let defaults: { permissionMode: string; model: string | null } = { permissionMode: "bypassPermissions", model: null };
+
+function setOptions(select: HTMLSelectElement, options: [string, string][], value: string): void {
+  if (!options.some(([v]) => v === value)) options = [...options, [value, value]];
+  const signature = JSON.stringify([options, value]);
+  if (select.dataset.signature === signature) return; // do not rebuild a list that may be open
+  select.dataset.signature = signature;
+  select.replaceChildren(...options.map(([v, label]) => new Option(label, v)));
+  select.value = value;
+}
+
+function renderPickers(): void {
+  const model = current ? current.model ?? "" : localStorage.getItem("ccaas.model") ?? defaults.model ?? "";
+  const mode = current ? current.permissionMode : localStorage.getItem("ccaas.mode") ?? defaults.permissionMode;
+  setOptions(modelPick, [["", "Default model"], ...models.map((m): [string, string] => [m.id, m.label])], model);
+  setOptions(modePick, [["bypassPermissions", "Bypass permissions"], ["default", "Ask first"]], mode);
+}
+
+async function pick(field: "model" | "permissionMode", value: string): Promise<void> {
+  localStorage.setItem(field === "model" ? "ccaas.model" : "ccaas.mode", value);
+  if (!current) return;
+  try {
+    const { session } = await api("PATCH", `/sessions/${current.id}`, { [field]: value });
+    if (current?.id === session.id) current = session;
+    if (session.status === "running") toast("Applies from the next message");
+  } catch (err) {
+    toast((err as Error).message);
+  }
+  renderHeader();
+}
+modelPick.addEventListener("change", () => void pick("model", modelPick.value));
+modePick.addEventListener("change", () => void pick("permissionMode", modePick.value));
 
 // ---------- actions ----------
 

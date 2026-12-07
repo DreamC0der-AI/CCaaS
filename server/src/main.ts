@@ -6,9 +6,9 @@ import { extname, join, normalize } from "node:path";
 import {
   initToken, isAuthorized, loginCookie, recordLoginFailure, tokenMatches,
 } from "./auth.js";
-import { config, PERMISSION_MODES } from "./config.js";
+import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { checkAttachments, FileError, listFiles, receiveFile, removeFile, sendFile } from "./files.js";
-import { claudeStatus, interruptTurn, isRunning, startTurn, stopAll, TurnError } from "./runner.js";
+import { answerPermission, claudeStatus, interruptTurn, isRunning, startTurn, stopAll, TurnError } from "./runner.js";
 import {
   createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, readEvents,
   subscribe, updateMeta, type LiveMessage, type StoredEvent,
@@ -50,6 +50,20 @@ const optString = (v: unknown, name: string): string | undefined => {
   if (v === undefined || v === null || v === "") return undefined;
   if (typeof v !== "string") throw new HttpError(400, `${name} must be a string`);
   return v;
+};
+
+const checkedMode = (v: unknown): string | undefined => {
+  const mode = optString(v, "permissionMode");
+  if (mode && !(PERMISSION_MODES as readonly string[]).includes(mode)) {
+    throw new HttpError(400, `permissionMode must be one of ${PERMISSION_MODES.join(", ")}`);
+  }
+  return mode;
+};
+
+const checkedModel = (v: unknown): string | undefined => {
+  const model = optString(v, "model");
+  if (model && !/^[\w.\-\[\]:]{1,100}$/.test(model)) throw new HttpError(400, "model has unexpected characters");
+  return model;
 };
 
 // ---------- static files (the web client) ----------
@@ -165,6 +179,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       claude: await claudeStatus(),
       defaults: { permissionMode: config.permissionMode, model: config.model ?? null },
       permissionModes: PERMISSION_MODES,
+      models: MODELS,
     });
   }
 
@@ -172,13 +187,13 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   if (route === "POST /sessions") {
     const body = await readJson(req);
-    const permissionMode = optString(body.permissionMode, "permissionMode");
-    if (permissionMode && !(PERMISSION_MODES as readonly string[]).includes(permissionMode)) {
-      throw new HttpError(400, `permissionMode must be one of ${PERMISSION_MODES.join(", ")}`);
-    }
-    const model = optString(body.model, "model");
-    if (model && !/^[\w.\-\[\]:]{1,100}$/.test(model)) throw new HttpError(400, "model has unexpected characters");
-    return json(res, 201, { session: createSession({ title: optString(body.title, "title"), model, permissionMode }) });
+    return json(res, 201, {
+      session: createSession({
+        title: optString(body.title, "title"),
+        model: checkedModel(body.model),
+        permissionMode: checkedMode(body.permissionMode),
+      }),
+    });
   }
 
   if (parts[1] === "sessions" && parts[2]) {
@@ -190,9 +205,21 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (sub === "GET ") return json(res, 200, { session });
 
     if (sub === "PATCH ") {
-      const title = optString((await readJson(req)).title, "title");
-      if (!title?.trim()) throw new HttpError(400, "title is required");
-      return json(res, 200, { session: updateMeta(id, { title: title.trim().slice(0, 120) }) });
+      // Any of title, model and permissionMode. Model and mode apply from the next turn.
+      const body = await readJson(req);
+      const patch: { title?: string; model?: string; permissionMode?: string } = {};
+      if ("title" in body) {
+        const title = optString(body.title, "title")?.trim();
+        if (!title) throw new HttpError(400, "title cannot be empty");
+        patch.title = title.slice(0, 120);
+      }
+      if ("model" in body) patch.model = checkedModel(body.model); // null or "" means Claude Code's default
+      if ("permissionMode" in body) {
+        patch.permissionMode = checkedMode(body.permissionMode);
+        if (!patch.permissionMode) throw new HttpError(400, "permissionMode cannot be empty");
+      }
+      if (Object.keys(patch).length === 0) throw new HttpError(400, "send title, model or permissionMode");
+      return json(res, 200, { session: updateMeta(id, patch) });
     }
 
     if (sub === "DELETE ") {
@@ -253,6 +280,16 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         await removeFile(session.cwd, segments);
         return json(res, 200, { ok: true });
       }
+    }
+
+    if (method === "POST" && parts[3] === "permissions" && parts[4] && parts.length === 5) {
+      const body = await readJson(req);
+      if (body.behavior !== "allow" && body.behavior !== "deny") throw new HttpError(400, 'behavior must be "allow" or "deny"');
+      answerPermission(id, parts[4], body.behavior === "allow", {
+        always: body.always === true,
+        message: optString(body.message, "message"),
+      });
+      return json(res, 200, { ok: true });
     }
 
     if (sub === "POST interrupt") return json(res, 200, { ok: true, interrupted: interruptTurn(id) });

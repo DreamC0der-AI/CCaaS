@@ -15,6 +15,8 @@ export interface SessionMeta {
   model?: string;
   permissionMode: string;
   status: "idle" | "running";
+  /** True while the running turn is waiting for the user to allow or deny a tool call. */
+  waiting?: boolean;
   createdAt: string;
   updatedAt: string;
   lastSeq: number;
@@ -22,11 +24,11 @@ export interface SessionMeta {
   totalCostUsd: number;
 }
 
-/** A stored event. `type` is one of: prompt, claude, stderr, turn_end. */
+/** A stored event. See docs/API.md for what each type carries. */
 export interface StoredEvent {
   seq: number;
   ts: string;
-  type: "prompt" | "claude" | "stderr" | "turn_end";
+  type: "prompt" | "claude" | "stderr" | "turn_end" | "permission_request" | "permission_response";
   [key: string]: unknown;
 }
 
@@ -71,7 +73,7 @@ export function loadStore(): void {
       if (meta.status === "running") {
         // The server stopped in the middle of a turn. Close it in the log so clients see why.
         appendEvent(id, "turn_end", { exitCode: null, error: "The server restarted while this turn was running." });
-        updateMeta(id, { status: "idle" });
+        updateMeta(id, { status: "idle", waiting: false });
       }
     } catch (err) {
       console.error(`skipping unreadable session ${id}:`, err);

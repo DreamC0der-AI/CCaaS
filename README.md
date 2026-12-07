@@ -72,14 +72,22 @@ On a server with direct internet access none of this is needed.
 
 ## What you get
 
-- **Web client** at `/`: session list, streaming replies, every tool call with its
-  input and output (diffs for edits), thinking blocks, cost and timing per turn, a Stop
-  button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
+- **Web client** at `/`: session list, streaming replies, cost and timing per turn, a
+  Stop button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
+- **Tool calls, folded**: what Claude does between two pieces of text is one line
+  ("4 actions · Read, Write ×2"). Click it for one row per step, and a row for that
+  step's input and output (diffs for edits). It is open while Claude works and folds after.
+- **Model and permission mode per session**, next to the Attach button. A change applies
+  from the next message. "Bypass permissions" lets Claude Code run tools without asking;
+  "Ask first" shows Allow, Always allow and Deny buttons on each tool call that needs permission.
 - **Files**: attach files to a message with the Attach button, by dropping them on the
   page, or by pasting. They land in the session's `uploads/` folder and Claude Code is
   told where they are. Whatever a turn creates is shown under it: pictures inline, HTML
-  pages rendered in a sandboxed frame, everything else as a chip. The Files panel lists
-  the whole working folder with preview, download, upload and delete.
+  pages as a card, everything else as a chip.
+- **Side panel**: pages and files open beside the chat, in a panel you can resize by
+  dragging its edge. HTML is rendered in a sandboxed frame, Markdown is formatted, and
+  both have a Source switch. A page written by a turn opens there by itself. The same
+  panel lists the whole working folder with download, upload and delete.
 - **HTTP API** under `/api`: create sessions, send prompts, stream events (SSE),
   resume. The web client uses only this API. See [docs/API.md](docs/API.md).
 - **Resume**: each session is a real Claude Code session with its own working folder.
@@ -116,7 +124,7 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_PORT` | `8787` | Port on the host |
 | `CCAAS_BIND` | `127.0.0.1` | Host address to listen on |
 | `CCAAS_MODEL` | Claude Code's default | Model for new sessions |
-| `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Also `acceptEdits`, `dontAsk`, `plan`, `default` |
+| `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Mode for new sessions. `default` asks before tool calls. Also `acceptEdits`, `dontAsk`, `plan` |
 | `CCAAS_MAX_CONCURRENT_TURNS` | `4` | Turns that may run at once |
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
 | `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |
@@ -138,8 +146,10 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 
 - The port is bound to `127.0.0.1`. The token travels in plain HTTP, so do not expose
   the port to a network until HTTPS is in front of it (planned: Caddy).
-- Sessions run with `bypassPermissions`: Claude Code can run any command *inside the
-  container* without asking. The container is the boundary. It has outbound internet.
+- Sessions run with `bypassPermissions` unless you pick "Ask first": Claude Code can run
+  any command *inside the container* without asking. The container is the boundary. It
+  has outbound internet. "Ask first" is a convenience for watching a session step by
+  step, not a second sandbox.
 - Claude Code runs as the same Linux user as the CCaaS server, so a session can read
   the container's own data, including the login token and the Claude login. Treat
   whoever holds the token, and anything a session is told to do, as having full
