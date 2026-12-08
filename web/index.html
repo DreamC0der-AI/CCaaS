@@ -29,15 +29,24 @@
       <div class="brand"><span class="mark" data-icon="sparkle"></span>CCaaS</div>
       <button id="new-session" class="nav-btn" data-icon="plus">New session</button>
       <button id="toggle-board" class="nav-btn" data-icon="columns" title="Show up to four sessions next to each other. Click sessions in the list to add or remove them.">Side by side</button>
+      <button id="nav-artifacts" class="nav-btn" data-icon="grid" title="What Claude made in the open session, and its working folder">Artifacts</button>
       <input id="session-search" class="search" type="search" placeholder="Search sessions">
       <nav id="session-list" class="session-list"></nav>
-      <div class="sidebar-foot">
-        <div id="claude-status" class="status"></div>
-        <div class="foot-row">
-          <button id="usage-open" class="link">Usage</button>
-          <button id="theme" class="link" title="Light, dark, or follow the system"></button>
-          <button id="logout" class="link">Log out</button>
+      <div class="account">
+        <div id="account-menu" class="menu" hidden>
+          <div id="claude-status" class="menu-head status"></div>
+          <button id="menu-settings" class="menu-item" data-icon="sliders" title="Instructions, working folder, git and connectors of the open session">Session settings</button>
+          <button id="raw" class="menu-item" data-icon="braces" title="Show every event exactly as Claude Code emitted it" aria-pressed="false">Raw events</button>
+          <button id="usage-open" class="menu-item" data-icon="barChart">Usage</button>
+          <button id="theme" class="menu-item" data-icon="sun" title="Light, dark, or follow the system"><span id="theme-label"></span></button>
+          <div class="menu-sep"></div>
+          <button id="logout" class="menu-item" data-icon="logout">Log out</button>
         </div>
+        <button id="account-btn" class="account-btn" title="Account and settings" aria-haspopup="menu" aria-expanded="false">
+          <span class="avatar" data-icon="user"></span>
+          <span class="account-text"><span class="account-name">Account &amp; settings</span><span id="account-sub" class="account-sub"></span></span>
+          <span class="account-chev" data-icon="chevronsUpDown"></span>
+        </button>
       </div>
     </aside>
 
@@ -47,9 +56,8 @@
         <div id="session-title" class="title" title="Double-click to rename">New session</div>
         <span id="session-info" class="info"></span>
         <span class="spacer"></span>
-        <button id="raw" class="iconbtn" data-icon="braces" title="Show every event exactly as Claude Code emitted it" aria-pressed="false"></button>
-        <button id="settings-open" class="iconbtn" data-icon="sliders" title="Session settings: instructions, working folder, git, connectors" hidden></button>
-        <button id="toggle-files" class="iconbtn" data-icon="panel" title="Artifacts and files" hidden></button>
+        <button id="settings-open" class="iconbtn embed-only" data-icon="sliders" title="Session settings: instructions, working folder, git, connectors"></button>
+        <button id="toggle-files" class="iconbtn embed-only" data-icon="grid" title="Artifacts and files"></button>
         <button id="embed-open" class="iconbtn embed-only" data-icon="external" title="Open this session alone"></button>
         <button id="embed-close" class="iconbtn embed-only" data-icon="x" title="Remove from this view"></button>
       </header>
@@ -89,7 +97,6 @@
     </section>
 
     <aside id="side" class="side" hidden>
-      <div id="side-resize" class="side-resize" title="Drag to resize"></div>
       <div id="files-view" class="side-view">
         <header class="side-head">
           <div class="tabs">
@@ -98,20 +105,20 @@
           </div>
           <span class="spacer"></span>
           <button id="files-refresh" class="iconbtn" data-icon="refresh" title="Refresh"></button>
-          <button id="files-close" class="iconbtn" data-icon="x" title="Close"></button>
+          <button id="files-close" class="iconbtn" data-icon="x" title="Back to the chat"></button>
         </header>
         <div id="files-list" class="files-list"></div>
       </div>
       <div id="viewer" class="side-view" hidden>
         <header class="side-head">
-          <button id="viewer-back" class="iconbtn" data-icon="chevronLeft" title="Back to the list"></button>
+          <button id="viewer-back" class="iconbtn" data-icon="chevronLeft" title="Back"></button>
           <strong id="viewer-name"></strong>
           <span class="spacer"></span>
           <button id="viewer-mode" class="textbtn" hidden>Source</button>
           <button id="viewer-refresh" class="iconbtn" data-icon="refresh" title="Reload"></button>
           <a id="viewer-tab" class="iconbtn" data-icon="external" title="Open in a new tab" target="_blank" rel="noopener noreferrer" hidden></a>
           <a id="viewer-download" class="iconbtn" data-icon="download" title="Download"></a>
-          <button id="viewer-close" class="iconbtn" data-icon="x" title="Close"></button>
+          <button id="viewer-close" class="iconbtn" data-icon="x" title="Back to the chat"></button>
         </header>
         <div id="viewer-body" class="viewer-body"></div>
       </div>

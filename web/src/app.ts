@@ -82,6 +82,12 @@ const ICONS: Record<string, string> = {
   image: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM21 15l-3.09-3.09a2 2 0 0 0-2.82 0L6 21",
   page: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM2 9h20M6 6.5h.01M9.5 6.5h.01",
   code: "m16 18 6-6-6-6M8 6l-6 6 6 6",
+  grid: "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z",
+  user: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41",
+  barChart: "M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3",
+  logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
+  chevronsUpDown: "m7 15 5 5 5-5M7 9l5-5 5 5",
   table: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 9h18M3 15h18M9 3v18",
 };
 function icon(name: string, cls = "ic"): SVGSVGElement {
@@ -279,12 +285,14 @@ async function refreshStatus(): Promise<void> {
     const status = $("claude-status");
     const banner = $("banner");
     if (c.loggedIn) {
-      status.className = "status ok";
+      status.className = "menu-head status ok";
       status.textContent = `Claude Code ${String(c.version ?? "").split(" ")[0]} · logged in`;
+      $("account-sub").textContent = "Claude Code logged in";
       banner.hidden = true;
     } else {
-      status.className = "status bad";
+      status.className = "menu-head status bad";
       status.textContent = c.installed ? "Claude Code is not logged in" : "Claude Code not found";
+      $("account-sub").textContent = status.textContent;
       banner.innerHTML = c.installed
         ? "Claude Code in the container is not logged in yet. On the machine that runs it, run <code>./ccaas login</code> and follow the link, or set <code>ANTHROPIC_API_KEY</code> in <code>.env</code> and restart."
         : "The <code>claude</code> command is missing in the container.";
@@ -359,8 +367,7 @@ async function deleteSession(s: Session): Promise<void> {
 
 function renderHeader(): void {
   $("session-title").textContent = current?.title ?? "New session";
-  $("toggle-files").hidden = !current;
-  $("settings-open").hidden = !current;
+  $<HTMLButtonElement>("menu-settings").disabled = !current;
   messages.classList.toggle("busy", current?.status === "running");
   $("session-info").textContent = current?.totalCostUsd ? `$${current.totalCostUsd.toFixed(2)}` : "";
   renderPickers();
@@ -948,11 +955,9 @@ function renderEvent(ev: Ev): void {
   }
 }
 
-/** After a live turn: open the page it wrote beside the chat, or reload the file being viewed. */
+/** After a live turn: reload the artifact being viewed, if the turn changed it. */
 function showTurnOutput(made: { path: string }[]): void {
-  if (viewing && made.some((f) => f.path === viewing!.path)) return void openPreview(viewing.path, viewing.source);
-  const page = made.find((f) => HTML.test(f.path));
-  if (page && !viewing && window.innerWidth >= 1100) void openPreview(page.path);
+  if (viewing && made.some((f) => f.path === viewing!.path)) void openPreview(viewing.path, viewing.source);
 }
 
 // --- thinking ---
@@ -1033,7 +1038,7 @@ async function openSession(id: string): Promise<void> {
   clearPending();
   renderList();
   renderHeader();
-  showSide(localStorage.getItem("ccaas.files") === "1" && !embedded ? "files" : undefined);
+  showSide(undefined);
 
   // One stream replays the stored log and then stays open for live events.
   // EventSource reconnects by itself and sends Last-Event-ID, so nothing is repeated.
@@ -1176,7 +1181,8 @@ main.addEventListener("drop", (e) => {
   if (e.dataTransfer?.files.length) void attachFiles(e.dataTransfer.files);
 });
 
-// ---------- side panel: the file list, and a viewer that shows one file beside the chat ----------
+// ---------- artifacts page: the list of what Claude made, and a viewer for one artifact ----------
+// Both take the place of the chat (there is no pane beside it) and lead back to it.
 
 const side = $("side");
 const MD = /\.(md|markdown)$/i;
@@ -1185,8 +1191,9 @@ const sideOpen = () => !side.hidden;
 function showSide(view: "files" | "viewer" | undefined): void {
   if (!current) view = undefined;
   side.hidden = !view;
-  $("toggle-files").classList.toggle("active", Boolean(view));
-  side.classList.toggle("viewing", view === "viewer");
+  $("app").classList.toggle("side-on", Boolean(view));
+  $("app").classList.remove("sidebar-open");
+  $("nav-artifacts").classList.toggle("active", Boolean(view));
   $("files-view").hidden = view !== "files";
   $("viewer").hidden = view !== "viewer";
   if (view !== "viewer") {
@@ -1196,9 +1203,8 @@ function showSide(view: "files" | "viewer" | undefined): void {
   if (view === "files") { renderFiles(); void refreshFiles(); }
 }
 
-/** The list is remembered as open or closed; the viewer opens on demand. */
 function setFilesOpen(open: boolean): void {
-  localStorage.setItem("ccaas.files", open ? "1" : "0");
+  if (open && !current) return toast("Open a session first: artifacts belong to a session");
   showSide(open ? "files" : undefined);
 }
 
@@ -1236,6 +1242,7 @@ $("tab-files").addEventListener("click", () => setSideTab("files"));
 function renderFiles(): void {
   const list = $("files-list");
   list.replaceChildren();
+  list.classList.toggle("cards", sideTab === "artifacts");
   $("tab-artifacts").classList.toggle("active", sideTab === "artifacts");
   $("tab-files").classList.toggle("active", sideTab === "files");
   if (sideTab === "artifacts") {
@@ -1279,9 +1286,13 @@ function renderFiles(): void {
   }
 }
 
+/** Where the viewer was opened from, which is where its back arrow leads. */
+let viewFrom: "chat" | "list" = "chat";
+
 /** Opens a file from the working folder in the viewer. `source` shows the text of a page instead of rendering it. */
 async function openPreview(path: string, source = false): Promise<void> {
   if (!current) return;
+  if (!viewing) viewFrom = sideOpen() ? "list" : "chat";
   showSide("viewer");
   viewing = { path, source };
   const body = $("viewer-body");
@@ -1320,33 +1331,18 @@ async function openPreview(path: string, source = false): Promise<void> {
   }
 }
 
-$("toggle-files").addEventListener("click", () => setFilesOpen(!sideOpen() || Boolean(viewing)));
+const toggleArtifacts = () => setFilesOpen(!sideOpen() || Boolean(viewing));
+$("toggle-files").addEventListener("click", toggleArtifacts);
+$("nav-artifacts").addEventListener("click", () => {
+  if (boardOn) return toast("Leave Side by side first, or use the Artifacts button in a column");
+  toggleArtifacts();
+});
 $("files-close").addEventListener("click", () => setFilesOpen(false));
 $("files-refresh").addEventListener("click", () => void refreshFiles());
-$("viewer-back").addEventListener("click", () => showSide("files"));
-$("viewer-close").addEventListener("click", () => showSide(localStorage.getItem("ccaas.files") === "1" ? "files" : undefined));
+$("viewer-back").addEventListener("click", () => showSide(viewFrom === "list" ? "files" : undefined));
+$("viewer-close").addEventListener("click", () => showSide(undefined));
 $("viewer-refresh").addEventListener("click", () => { if (viewing) void openPreview(viewing.path, viewing.source); });
 $("viewer-mode").addEventListener("click", () => { if (viewing) void openPreview(viewing.path, !viewing.source); });
-// The viewer's width: drag its left edge. The pointer is captured, so the drag keeps
-// working while the pointer is over the page shown in the viewer.
-const resizer = $("side-resize");
-const savedWidth = localStorage.getItem("ccaas.sideWidth");
-if (savedWidth) side.style.setProperty("--side-w", savedWidth);
-resizer.addEventListener("pointerdown", (e) => {
-  resizer.setPointerCapture(e.pointerId);
-  side.classList.add("resizing");
-  e.preventDefault();
-});
-resizer.addEventListener("pointermove", (e) => {
-  if (!resizer.hasPointerCapture(e.pointerId)) return;
-  const width = Math.max(320, Math.min(window.innerWidth - e.clientX, window.innerWidth * 0.8));
-  side.style.setProperty("--side-w", `${Math.round(width)}px`);
-});
-resizer.addEventListener("pointerup", () => {
-  side.classList.remove("resizing");
-  localStorage.setItem("ccaas.sideWidth", side.style.getPropertyValue("--side-w"));
-});
-
 // ---------- model and permission mode ----------
 // Both belong to the session and can be changed at any time; a change applies from the
 // next message. The last choice is remembered and used for new sessions.
@@ -1462,6 +1458,22 @@ $("composer").addEventListener("submit", async (e) => {
 $("stop").addEventListener("click", () => {
   if (current) void api("POST", `/sessions/${current.id}/interrupt`, {});
 });
+
+$("menu-settings").addEventListener("click", () => openSettings());
+
+// The account button at the foot of the session list opens a menu above it.
+const accountMenu = $("account-menu");
+function setMenu(open: boolean): void {
+  accountMenu.hidden = !open;
+  $("account-btn").setAttribute("aria-expanded", String(open));
+}
+$("account-btn").addEventListener("click", (e) => { e.stopPropagation(); setMenu(accountMenu.hidden); });
+accountMenu.addEventListener("click", (e) => {
+  // Theme steps through its choices, so the menu stays open for it.
+  if ((e.target as HTMLElement).closest(".menu-item") && !(e.target as HTMLElement).closest("#theme")) setMenu(false);
+});
+document.addEventListener("click", (e) => { if (!accountMenu.contains(e.target as Node)) setMenu(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(false); });
 
 $("raw").addEventListener("click", () => {
   const on = document.body.classList.toggle("show-raw");
@@ -1653,7 +1665,7 @@ function applyTheme(): void {
   const theme = localStorage.getItem("ccaas.theme") ?? "auto";
   if (theme === "auto") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  $("theme").textContent = `Theme: ${theme}`;
+  $("theme-label").textContent = `Theme: ${theme === "auto" ? "follow the system" : theme}`;
 }
 $("theme").addEventListener("click", () => {
   const now = localStorage.getItem("ccaas.theme") ?? "auto";
@@ -1762,7 +1774,6 @@ async function start(): Promise<void> {
   const wanted = location.hash.slice(1);
   if (wanted === "board" && !embedded) return setBoard(true);
   if (wanted && sessions.some((s) => s.id === wanted)) await openSession(wanted);
-  if (localStorage.getItem("ccaas.files") === "1" && !embedded) setFilesOpen(true);
 }
 
 setInterval(() => {

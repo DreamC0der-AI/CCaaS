@@ -89,17 +89,19 @@ On a server with direct internet access none of this is needed.
   which of the Claude account's connectors the session may use.
 - **Side by side**: up to four sessions next to each other, each one fully usable. Made
   for watching agents that work together.
-- **Usage by day**: turns, tokens and cost per day and model, from the sidebar.
-- **Light and dark**, following the system or set with the Theme button, and a layout for phones.
+- **Usage by day**: turns, tokens and cost per day and model, from the account menu.
+- **Light and dark**, following the system or set in the account menu, and a layout for phones.
 - **Attachments**: attach files to a message with the + button in the message box, by
   dropping them on the page, or by pasting. They land in the session's `uploads/` folder
   and Claude Code is told where they are.
 - **Artifacts**: whatever a turn makes is shown under it, pictures inline and everything
-  else as a card (page, document, data, code). A card opens the artifact beside the chat,
-  in a panel you can resize by dragging its edge. HTML is rendered in a sandboxed frame,
-  Markdown is formatted, and both have a Source switch. A page written by a turn opens
-  there by itself. The panel's list has two tabs: Artifacts (what Claude made in this
-  session) and All files (the whole working folder, with download and delete).
+  else as a card (page, document, data, code). A card opens the artifact in place of the
+  chat, with a back arrow. HTML is rendered in a sandboxed frame, Markdown is formatted,
+  and both have a Source switch. "Artifacts" in the list on the left shows everything
+  Claude made in the open session, and under "All files" its whole working folder with
+  download and delete.
+- **Account and settings**: the button at the bottom left opens a menu with the session's
+  settings, raw events, usage by day, the theme and Log out.
 - **Layout**: the page follows the Claude-style thread of
   [assistant-ui](https://github.com/assistant-ui/assistant-ui): one centred column, a
   rounded message box, quiet one-line steps for tool calls. It is imitated in plain

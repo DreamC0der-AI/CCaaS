@@ -98,11 +98,22 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .dot.waiting { background: none; border: 2px solid var(--accent); }
 .session-item .dot:not(.running):not(.waiting) { display: none; }
 @keyframes pulse { 50% { opacity: .3; } }
-.sidebar-foot { display: grid; gap: 2px; font-size: 12.5px; color: var(--faint); padding: 8px 8px 0; border-top: 1px solid var(--border); }
+/* The account button at the foot of the rail, and the menu it opens. */
+.account { position: relative; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.account-btn { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
+.avatar { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--text); color: var(--rail); }
+.account-text { display: grid; flex: 1; min-width: 0; line-height: 1.3; }
+.account-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-sub { font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-chev { display: inline-flex; color: var(--faint); }
+.menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 7; padding: 6px; background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, .14); }
+.menu-head { padding: 6px 8px 8px; font-size: 12.5px; color: var(--faint); }
+.menu-item { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 8px; padding: 7px 8px; text-align: left; font-size: 14px; }
+.menu-item .ic { color: var(--muted); }
+.menu-item.active::after { content: "✓"; margin-left: auto; color: var(--accent); }
+.menu-sep { height: 1px; margin: 6px 0; background: var(--card-border); }
 .status.ok::before { content: "● "; color: var(--ok); }
 .status.bad::before { content: "● "; color: var(--danger); }
-.foot-row { display: flex; flex-wrap: wrap; margin-left: -8px; }
-.foot-row .link { font-size: 12.5px; }
 
 /* ---------- top bar ---------- */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
@@ -288,21 +299,22 @@ details.row > summary:hover { color: var(--text); }
 .artifact.more { width: auto; color: var(--muted); font-size: 13.5px; }
 .html-frame { display: block; width: 100%; height: 520px; border: 0; background: #fff; }
 
-/* ---------- side panel: the list of artifacts and files, and the viewer ---------- */
-.side { width: 340px; flex: none; border-left: 1px solid var(--border); background: var(--bg); display: flex; min-height: 0; position: relative; }
-.side.viewing { width: var(--side-w, 46%); min-width: 320px; max-width: 80%; }
+/* ---------- artifacts page: the list of artifacts and files, and the viewer ----------
+   It takes the place of the chat; there is no pane beside it. */
+.side { flex: 1; min-width: 0; background: var(--bg); display: flex; min-height: 0; }
+.app.side-on .main { display: none; }
 .side-view { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
-.side-resize { display: none; position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 2; touch-action: none; }
-.side.viewing .side-resize { display: block; }
-.side-resize:hover, .side.resizing .side-resize { background: color-mix(in srgb, var(--accent) 40%, transparent); }
-.side.resizing iframe { pointer-events: none; }
-.side-head { display: flex; align-items: center; gap: 2px; height: 48px; flex: none; padding: 0 8px 0 10px; border-bottom: 1px solid var(--border); min-width: 0; white-space: nowrap; }
+.side-head { display: flex; align-items: center; gap: 2px; height: 48px; flex: none; padding: 0 12px 0 16px; border-bottom: 1px solid var(--border); min-width: 0; white-space: nowrap; }
 .side-head strong { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 6px; }
 .tabs { display: flex; gap: 2px; background: var(--hover); border-radius: 8px; padding: 2px; }
 .tab { border: 0; border-radius: 6px; padding: 3px 10px; font-size: 13px; color: var(--muted); }
 .tab:hover { background: none; color: var(--text); }
 .tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-.files-list { flex: 1; overflow-y: auto; padding: 8px; font-size: 13.5px; min-height: 80px; }
+.files-list { flex: 1; overflow-y: auto; padding: 20px 16px; font-size: 14px; min-height: 80px; }
+.files-list > * { max-width: var(--thread); margin-left: auto; margin-right: auto; }
+.files-list.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; align-content: start; padding-left: max(16px, calc((100% - 900px) / 2)); padding-right: max(16px, calc((100% - 900px) / 2)); }
+.files-list.cards > * { max-width: none; margin: 0; width: auto; }
+.files-list.cards > .files-empty { grid-column: 1 / -1; }
 .files-list .dir { color: var(--faint); padding: 8px 8px 2px; font-family: var(--mono); font-size: 12px; }
 .file { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 8px; min-height: 34px; border-radius: 8px; cursor: pointer; }
 .file:hover { background: var(--hover); }
@@ -312,8 +324,6 @@ details.row > summary:hover { color: var(--text); }
 .file .acts { display: none; }
 .file:hover .acts { display: flex; }
 .file:hover .fsize { display: none; }
-.files-list .artifact { width: 100%; border: 0; background: none; padding: 7px 8px; border-radius: 8px; }
-.files-list .artifact:hover { background: var(--hover); }
 .files-empty { color: var(--faint); padding: 28px 16px; text-align: center; }
 .viewer-body { flex: 1; overflow: auto; padding: 16px; min-height: 0; }
 .viewer-body.flush { padding: 0; overflow: hidden; }
@@ -367,11 +377,6 @@ details.row > summary:hover { color: var(--text); }
 .embed .welcome h1 { font-size: 24px; }
 
 /* ---------- small screens ---------- */
-@media (max-width: 1100px) {
-  .side, .side.viewing { position: fixed; inset: 0 0 0 auto; z-index: 6; width: min(380px, 100%); max-width: 100%; box-shadow: 0 0 40px rgba(0, 0, 0, .3); }
-  .side.viewing { width: min(760px, 100%); }
-  .side.viewing .side-resize { display: none; }
-}
 @media (hover: none) {
   .msg-actions, .codeblock .copy, .att button { opacity: 1; }
   .session-item .acts, .file .acts { display: flex; }
@@ -385,7 +390,6 @@ details.row > summary:hover { color: var(--text); }
   .session-item { min-height: 42px; }
   .topbar { padding: 0 6px; }
   .topbar .iconbtn { width: 38px; height: 38px; }
-  #raw { display: none; }
   .messages { padding: 12px 12px 8px; }
   .msg.user { max-width: 90%; }
   .dock { padding: 0 8px max(8px, env(safe-area-inset-bottom)); }
@@ -394,7 +398,6 @@ details.row > summary:hover { color: var(--text); }
   .pick { max-width: 130px; padding-left: 6px; }
   .welcome h1 { font-size: 25px; }
   .welcome .mark .ic { width: 22px; height: 22px; }
-  .side, .side.viewing { width: 100%; }
   .tool-body { margin-left: 12px; }
   .artifact { width: 100%; }
   .board-bar { display: flex; }
