@@ -5,9 +5,12 @@ cd "$(dirname "$0")"
 
 # "--profile https" makes down, logs and ps also cover Caddy when it is running.
 dc() { docker compose --profile https "$@"; }
-# Inside the container: the server is the user "ccaas", Claude Code the user "node".
+# Inside the container: the server is the user "ccaas", Claude Code (for the owner's
+# sessions) the user "node". The Claude Code login is kept by a third user, out of reach
+# of every turn: claude_login runs a `claude` command there.
 as_server() { dc exec -u ccaas "$@"; }
 as_claude() { dc exec -u node "$@"; }
+claude_login() { dc exec -u 0 ccaas /opt/ccaas/claude-login.sh "$@"; }
 port() { ( [ -f .env ] && grep -E '^CCAAS_PORT=' .env | tail -1 | cut -d= -f2 ) || true; }
 url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
 
@@ -58,14 +61,14 @@ case "${1:-help}" in
     # Interactive Claude Code login inside the container. It prints a link:
     # open it in your browser, approve, and paste the code back here.
     need_docker; shift
-    as_claude ccaas claude auth login "$@"
-    as_claude ccaas claude auth status --text || true
+    claude_login auth login "$@"
+    claude_login auth status --text || true
     ;;
-  logout)  need_docker; as_claude ccaas claude auth logout ;;
+  logout)  need_docker; claude_login auth logout ;;
   status)
     need_docker
     dc ps
-    as_claude ccaas claude auth status --text || true
+    claude_login auth status --text || true
     ;;
   token)
     need_docker
@@ -104,8 +107,13 @@ case "${1:-help}" in
     ;;
   claude)
     # An interactive Claude Code in the container, e.g. ./ccaas claude --resume <session id>
+    # It has no login of its own: like a turn, it reaches Claude through the server's
+    # gateway, with a key the server gives out for 12 hours.
     need_docker; shift
-    as_claude ccaas claude "$@"
+    gw=$(as_server -T ccaas sh -c 'curl -sS -X POST -H "Authorization: Bearer ${CCAAS_TOKEN:-$(cat /data/token)}" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8787/api/v1/gateway/keys | jq -r "(.env // {}) | to_entries[] | \"-e\\n\(.key)=\(.value)\""')
+    args=()
+    while IFS= read -r line; do [ -n "$line" ] && args+=("$line"); done <<<"$gw"
+    as_claude ${args[@]+"${args[@]}"} ccaas claude "$@"
     ;;
   shell)   need_docker; as_claude ccaas bash ;;
   build-multiarch)

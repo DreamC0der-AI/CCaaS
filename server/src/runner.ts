@@ -9,7 +9,9 @@ import { config } from "./config.js";
 import { changedFiles } from "./files.js";
 import { appendEvent, emitDelta, getSession, liveEvents, updateMeta } from "./store.js";
 import { recordUsage } from "./usage.js";
-import { asClaude, claudeEnv, listFiles } from "./workspace.js";
+import { gatewayEnv, hasCredential, issueKey, loginEnv, loginMode, loginPlace, revokeKey, usesGateway } from "./gateway.js";
+import { launch, spaceEnv, spaceOfSession } from "./spaces.js";
+import { listFiles, savePrompt } from "./workspace.js";
 
 /** A tool call that Claude Code asked permission for and that nobody has answered yet. */
 interface Ask { input: unknown; suggestions: any[]; open: OpenPermission }
@@ -119,7 +121,7 @@ export function lastPrompt(id: string): { seq: number; text: string; attachments
  * `resume` says whether Claude Code already has the session's conversation
  * (conversationExists); the first turn creates it, later turns resume it.
  */
-export function startTurn(id: string, text: string, attachments: Attachment[], retry: boolean, resume: boolean, by?: Actor): number {
+export async function startTurn(id: string, text: string, attachments: Attachment[], retry: boolean, resume: boolean, by?: Actor): Promise<number> {
   const session = getSession(id);
   if (!session) throw new TurnError(404, "no such session", "session_not_found");
   if (running.has(id)) throw new TurnError(409, "this session is already running a turn", "session_busy");
@@ -129,6 +131,17 @@ export function startTurn(id: string, text: string, attachments: Attachment[], r
   const replaced = retry ? lastPrompt(id) : undefined;
   if (retry && !replaced) throw new TurnError(409, "there is no prompt to retry yet", "nothing_to_retry");
   const claudeId = session.claudeSessionId ?? id;
+  const space = spaceOfSession(session);
+  // The text added to the system prompt goes in a file of the space, not on the command
+  // line, which every user of the machine can read. Nothing else is awaited after this,
+  // so the checks above still hold when the turn is registered below.
+  const appended = appendedPrompt(session);
+  const promptFile = appended && space.user ? await savePrompt(space, id, appended) : undefined;
+  if (!getSession(id)) throw new TurnError(404, "no such session", "session_not_found");
+  if (running.has(id)) throw new TurnError(409, "this session is already running a turn", "session_busy");
+  if (running.size >= config.maxConcurrentTurns) {
+    throw new TurnError(429, `too many turns running (limit ${config.maxConcurrentTurns})`, "server_busy");
+  }
 
   const args = [
     "-p",
@@ -143,8 +156,8 @@ export function startTurn(id: string, text: string, attachments: Attachment[], r
   ];
   // "snapshot off": the system prompt is built on every turn, so a change in the session's settings applies.
   args.push("--system-prompt-snapshot", "off");
-  const appended = appendedPrompt(session);
-  if (appended) args.push("--append-system-prompt", appended);
+  if (promptFile) args.push("--append-system-prompt-file", promptFile);
+  else if (appended) args.push("--append-system-prompt", appended);
   const model = session.model || config.model;
   if (model) args.push("--model", model);
   if (replaced?.resumeAt) {
@@ -174,9 +187,12 @@ export function startTurn(id: string, text: string, attachments: Attachment[], r
   }
   updateMeta(id, { status: "running", turns: session.turns + (replaced ? 0 : 1) });
 
-  const child = spawn(...asClaude(config.claudeBin, args), {
-    cwd: session.cwd,
-    env: claudeEnv(),
+  // Through the gateway, Claude Code gets a key that is good for this turn instead of a credential.
+  const gatewayKey = usesGateway(space) ? issueKey({ space: space.id, session: id }) : undefined;
+  const how = launch(space.user, session.cwd, config.claudeBin, args);
+  const child = spawn(how.file, how.args, {
+    cwd: how.cwd,
+    env: { ...spaceEnv(space), ...(gatewayKey ? gatewayEnv(gatewayKey) : {}) },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const state: Turn = { child, interrupted: false, asks: new Map() };
@@ -187,15 +203,16 @@ export function startTurn(id: string, text: string, attachments: Attachment[], r
   const send = (msg: unknown) => { if (child.stdin!.writable) child.stdin!.write(JSON.stringify(msg) + "\n"); };
 
   // Listing the working folder before and after shows which files the turn produced.
-  const before = listFiles(session.cwd).then((r) => r.files, () => []);
+  const before = listFiles(space, session.cwd).then((r) => r.files, () => []);
   let finished = false;
   const finish = (fields: Record<string, unknown>) => {
     if (finished) return;
     finished = true;
     clearTimeout(timer);
+    revokeKey(gatewayKey);
     void (async () => {
       let files: { path: string; size: number }[] = [];
-      try { files = changedFiles(await before, (await listFiles(session.cwd)).files); } catch { /* folder gone */ }
+      try { files = changedFiles(await before, (await listFiles(space, session.cwd)).files); } catch { /* folder gone */ }
       running.delete(id);
       if (!getSession(id)) return; // deleted while running
       appendEvent(id, "turn_end", {
@@ -262,7 +279,8 @@ export function startTurn(id: string, text: string, attachments: Attachment[], r
     if (msg?.type === "control_response") return;
     appendEvent(id, "claude", { message: msg });
     if (msg?.type === "system" && msg.subtype === "init") {
-      rememberConnectors(msg.mcp_servers);
+      // Connectors come with the owner's account: a client's turn has none, and is not asked.
+      if (space.id === "owner") rememberConnectors(msg.mcp_servers);
       const s = getSession(id);
       if (s && typeof msg.session_id === "string" && msg.session_id !== (s.claudeSessionId ?? id)) {
         updateMeta(id, { claudeSessionId: msg.session_id });
@@ -272,7 +290,7 @@ export function startTurn(id: string, text: string, attachments: Attachment[], r
       result = msg;
       // With stream-json input Claude Code waits for another prompt. One turn per process: close stdin.
       child.stdin!.end();
-      try { recordUsage(id, msg); } catch (err) { console.error("could not record usage:", err); }
+      try { recordUsage(id, msg, session.space); } catch (err) { console.error("could not record usage:", err); }
       if (typeof msg.total_cost_usd === "number") {
         const s = getSession(id);
         if (s) updateMeta(id, { totalCostUsd: s.totalCostUsd + msg.total_cost_usd });
@@ -345,9 +363,13 @@ export function stopAll(): void {
 
 // --- Claude Code status (version and whether it is logged in), cached briefly ---
 
+/** Runs a `claude` command where the login is kept. Not a turn: it gets no prompt. */
 function run(args: string[], timeoutMs: number): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  const place = loginPlace();
+  const user = loginMode() === "none" ? config.claudeUser : place.user;
   return new Promise((resolve) => {
-    execFile(...asClaude(config.claudeBin, args), { env: claudeEnv(), timeout: timeoutMs }, (err, stdout, stderr) => {
+    const how = launch(user, place.home, config.claudeBin, args);
+    execFile(how.file, how.args, { env: loginEnv(), timeout: timeoutMs, cwd: how.cwd }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: String(stdout), stderr: String(stderr) });
     });
   });
@@ -359,6 +381,12 @@ export interface ClaudeStatus {
   loggedIn: boolean;
   authMethod?: string;
   apiKeyInEnv: boolean;
+  /**
+   * Where the credential is: "shielded" (the server keeps it and adds it in the gateway; no turn
+   * can read it), "direct" (the owner's sessions hold the login; clients go through the gateway),
+   * "none" (no gateway: Claude Code holds the credential in every turn).
+   */
+  credential: "shielded" | "direct" | "none";
   detail?: string;
 }
 
@@ -367,12 +395,15 @@ let cached: { at: number; value: ClaudeStatus } | undefined;
 export async function claudeStatus(): Promise<ClaudeStatus> {
   if (cached && Date.now() - cached.at < 5000) return cached.value;
   const apiKeyInEnv = Boolean(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN);
-  const value: ClaudeStatus = { installed: false, loggedIn: false, apiKeyInEnv };
+  const value: ClaudeStatus = { installed: false, loggedIn: false, apiKeyInEnv, credential: loginMode() };
   const version = await run(["--version"], 15_000);
   if (version.ok) {
     value.installed = true;
     value.version = version.stdout.trim();
-    const auth = await run(["auth", "status", "--json"], 15_000);
+    const auth = config.credential && loginMode() !== "none"
+      // Claude Code is not asked: the credential is the server's, and Claude Code never has it.
+      ? { stdout: JSON.stringify({ loggedIn: await hasCredential(), authMethod: config.credential.kind === "api-key" ? "api key" : "token" }), stderr: "" }
+      : await run(["auth", "status", "--json"], 15_000);
     try {
       const parsed = JSON.parse(auth.stdout);
       value.loggedIn = Boolean(parsed.loggedIn);

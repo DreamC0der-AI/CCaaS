@@ -106,13 +106,15 @@ token can be ended alone), and that only the owner can manage tokens.
 Give each client of the API (another front end, a CLI, an agent) a token of its own,
 so that clients can be told apart and one can be shut out without touching the rest.
 Only the owner (the login token or an email-link login) can call these; a client
-token gets `403 owner_required`.
+token gets `403 owner_required`. What a client token reaches is described
+[below](#what-a-client-token-reaches).
 
 | Call | Body | Result |
 | --- | --- | --- |
 | `GET /tokens` | | `{ tokens: [{ id, name, createdAt, lastUsedAt? }] }`. Never the secrets |
 | `POST /tokens` | `{ name }` | `201 { token: { id, name, createdAt }, secret }`. `secret` is the token to send as `Authorization: Bearer`; it is shown this once and only its hash is stored. `name`: up to 60 characters, unique (`409 name_taken`). At most 200 tokens |
 | `DELETE /tokens/:id` | | `{ ok: true }`. The token stops working at once. `404 token_not_found` if there is none |
+| `POST /gateway/keys` | | Owner only. `201 { env: { ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, NO_PROXY, no_proxy }, expiresAt }`: what a Claude Code started by hand in the container needs to reach Claude through the gateway (`./ccaas claude` uses it). The key lasts 12 hours or until the server restarts. `409 gateway_not_used` when the owner's Claude Code holds its own login |
 
 The same from the machine that runs CCaaS: `./ccaas add-token <name>`, `./ccaas tokens`,
 `./ccaas revoke-token <id>`; and in the web page under Account & settings, "API tokens".
@@ -125,29 +127,66 @@ the token's id and `name` as it was at that time:
 - `by` on a `permission_response` event for an approval it answered.
 
 `lastUsedAt` is the time of the token's last call, written to disk at most once a
-minute. The token routes refuse a client token, and otherwise it can do what the owner
-can, including reading and deleting sessions of other clients. There are no scopes or
-per-client sessions yet, and requests are not signed.
+minute. Requests are not signed.
 
-**A client token cannot become the owner.** In the Docker image the server and Claude
-Code run as two operating-system users. The server's data folder (the login token, the
-token list, the session logs, login mails) belongs to the server's user alone, so a
-turn, whoever started it, cannot read or change it, and the server hands a turn none
-of its own settings. Everything the server does inside the workspace (files, folders,
-git) it does as Claude's user, so a link planted in a working folder leads nowhere
-Claude could not go itself. The `403 owner_required` on the token routes is therefore a
-real limit, and revoking a token ends that client's access.
-`node scripts/isolation-test.mjs` checks all of this against a running container.
-`GET /status` reports it as `isolation.separateUser`; it is `false` when the server
-runs outside the image (`npm run dev`) or the container was not started the way
-`compose.yaml` starts it, and then a turn can read the login token, and a client token
-is as powerful as the owner.
+### What a client token reaches
 
-What a client token can still do is a lot: open, change and delete every session, of
-any client, and run turns. All turns run as the same user, so a turn can read and
-change every session's working folder, Claude Code's own conversation history, and
-the Claude Code login the container uses. Give a token only to a client you would let
-do that. Scopes per token and a workspace per client are not built.
+**Its own sessions, and nothing else.** A client token lists, reads, changes, prompts
+and deletes only the sessions it created. Any other session, the owner's or another
+client's, is answered `404 session_not_found`, as if it did not exist. `GET /sessions`,
+`GET /permissions` and `GET /usage` show a client its own sessions, approvals and turns.
+The owner sees and reaches everything, and can prompt a client's session; that turn
+still runs in the client's space. A session carries `space`: the id of the client token
+it belongs to, absent for the owner's.
+
+**A space of its own on the machine.** In the Docker image each client token has an
+operating-system user of its own (`c20001`, `c20002`, ...), with a home folder (Claude
+Code's settings and conversation history) and a workspace under
+`/spaces/<user>/`, closed to every other user. A client's sessions run as that user.
+So a turn of one client cannot read or change another client's working folders,
+uploads or conversations, nor the owner's (`/workspace`, `/home/node`). Working
+folders (`cwd`) count from the client's own workspace, which `GET /status` names as
+`workspaceRoot`. The user is given to one token only and is not reused after the token
+is revoked; the revoked client's sessions stay, visible to the owner, until deleted.
+
+**Not the Claude credential.** Claude Code is not given the Claude Code login or API
+key. The server keeps it, and Claude Code sends its model calls through a gateway
+inside the server, with a key that is good for that one turn; the gateway puts the
+credential on the call on its way out, and passes model calls only
+(`/v1/messages`, `/v1/messages/count_tokens`). A turn can use Claude, but cannot read
+or copy the login. By default this holds for the owner's turns too. With
+`CCAAS_OWNER_LOGIN=direct` the owner's own sessions keep the login in their home (and
+with it the connectors of the owner's claude.ai account); client turns never do.
+`GET /status` reports which as `isolation.credential`.
+
+**Not the server's data, and it cannot become the owner.** The server's data folder
+(the login token, the token list, the session logs, login mails) belongs to the
+server's user alone, so a turn, whoever started it, cannot read or change it, and the
+server hands a turn none of its own settings. Everything the server does inside a
+workspace (files, folders, git) it does as that space's user, so a link planted in a
+working folder leads nowhere its client could not go itself. The `403 owner_required`
+on the token routes is therefore a real limit, and revoking a token ends that client's
+access.
+
+`node scripts/isolation-test.mjs` checks all of this against a running container, with
+real turns, and `node scripts/gateway-test.mjs` checks what the gateway sends out.
+`GET /status` reports it as `isolation`; `separateUser` and `clientSpaces` are `false`
+and `credential` is `"none"` when the server runs outside the image (`npm run dev`) or
+the container was not started the way `compose.yaml` starts it. Then all clients share
+one user, a turn can read the login token, and a client token is as powerful as the
+owner, apart from which sessions the API shows it.
+
+What clients still share: the Claude account behind the server (its usage and rate
+limits; there are no limits per client yet), the machine's CPU, memory and `/tmp`
+(a client's files there are readable by its own user only), the network, and the list
+of running processes: one client can see that another's Claude Code is running, with
+its model and session id, but not its prompts or environment. A turn has outbound
+internet. There are no scopes within a token (which tools, which permission mode).
+
+If the Claude account is a subscription (a Claude Code login), mind Anthropic's terms
+before giving tokens to other people: a subscription login is for its owner's own use
+of Claude Code. For clients that act for others, use an API key (`ANTHROPIC_API_KEY`),
+which the gateway handles the same way.
 
 ## Other origins (CORS)
 
@@ -191,6 +230,7 @@ is logged in and what a session may be set to.
     "loggedIn": true,
     "authMethod": "claude.ai",   // optional, as Claude Code reports it
     "apiKeyInEnv": false,        // ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is set
+    "credential": "shielded",    // the same as isolation.credential
     "detail": "…"                // optional, only when something is wrong
   },
   "defaults": { "permissionMode": "bypassPermissions", "model": null },
@@ -199,18 +239,28 @@ is logged in and what a session may be set to.
   "models": [{ "id": "claude-fable-5-2", "label": "Fable 5.2" }, { "id": "claude-opus-5-5", "label": "Opus 5.5" }],
   "connectors": [{ "name": "notion", "status": "connected" }],
   "workspaceRoot": "/workspace",
-  "isolation": { "separateUser": true }
+  "isolation": { "separateUser": true, "clientSpaces": true, "credential": "shielded" }
 }
 ```
 
 - `isolation.separateUser` is true when Claude Code runs as an operating-system user
-  of its own and cannot read the server's data (see [Client tokens](#client-tokens)).
+  of its own and cannot read the server's data. `isolation.clientSpaces` is true when
+  each client token has a user, home and workspace of its own. `isolation.credential`
+  says where the Claude credential is: `"shielded"` (the server keeps it; no turn can
+  read it), `"direct"` (the owner's sessions hold the Claude Code login; client turns
+  do not), `"none"` (every turn holds it). See
+  [What a client token reaches](#what-a-client-token-reaches).
+- `workspaceRoot` is the caller's own: `/workspace` for the owner, `/spaces/<user>/work`
+  for a client token.
 
 - `models` is only the list the web page offers. A session accepts any model id Claude
   Code accepts. `defaults.model: null` means Claude Code's own default.
-- `connectors` are the MCP servers Claude Code reported the last time a turn started,
-  so the list is empty until the first turn has run. Their names are what
-  `disabledConnectors` takes.
+- `connectors` are the MCP servers Claude Code reported the last time one of the
+  owner's turns started, so the list is empty until the first turn has run. Their names
+  are what `disabledConnectors` takes. The connectors of the owner's claude.ai account
+  (named `claude.ai …`) need the Claude Code login within the session's reach: they are
+  listed, and load, only with `CCAAS_OWNER_LOGIN=direct`, and only in the owner's
+  sessions. A client token always gets an empty list.
 - If `claude.loggedIn` is false, turns will fail until someone runs `./ccaas login` or
   sets an API key.
 
@@ -545,7 +595,8 @@ calendar day that had turns.
 
 `days` is 1 to 366 (default 30). `tz` is the caller's offset from UTC in minutes as
 JavaScript's `getTimezoneOffset()` gives it (UTC+8 is `-480`), so days follow the
-caller's clock. Totals survive the deletion of sessions.
+caller's clock. Totals survive the deletion of sessions. The owner gets the totals of
+all turns; a client token those of the turns in its own space.
 
 ## Client flows
 
@@ -646,11 +697,12 @@ Things a client author should know about the current version:
 - **The event stream is not paged.** It replays everything after `after` before it
   goes live. A client that wants a long history in pieces reads it with
   `GET …/events?limit=` first and opens the stream from the last `seq`.
-- **Every token reaches every session.** Any client can read, change and delete any
-  session, and its turns can read every session's working folder and the Claude Code
-  login. What a turn cannot reach is the server's own data folder, so a client cannot
-  read tokens or make itself the owner (see [Client tokens](#client-tokens)). There
-  are no scopes, and requests are not signed or encrypted beyond HTTPS.
+- **A client token has no scopes of its own.** It reaches only its own sessions and
+  its own space on the machine (see [What a client token reaches](#what-a-client-token-reaches)),
+  but within them it may use any model, permission mode and tool, and there are no
+  usage limits per client. Requests are not signed or encrypted beyond HTTPS.
+- **Sessions made by a client token before clients had spaces** stay in the owner's
+  space: the owner sees them, the client no longer does.
 - **A cross-origin front end cannot use the cookie**, so it has to keep its token in
   the page and cannot use `EventSource`, `<img src>` or `<iframe src>` against the API
   directly. See [Other origins](#other-origins-cors).
@@ -661,6 +713,19 @@ Things a client author should know about the current version:
 ## Changes
 
 **Unreleased**
+
+- **A client token reaches only its own sessions.** Other sessions answer
+  `404 session_not_found`; `GET /sessions`, `GET /permissions` and `GET /usage` are
+  limited to the caller's own for a client token. Before, every token reached every
+  session. Sessions have `space`.
+- In the Docker image each client token has an operating-system user, home and
+  workspace of its own; `cwd` and `workspaceRoot` of a client are under
+  `/spaces/<user>/work`. `GET /status` has `isolation.clientSpaces`.
+- The Claude credential is kept by the server and added to model calls by a gateway;
+  Claude Code no longer holds it. `GET /status` has `isolation.credential` and
+  `claude.credential`; `connectors` no longer lists the account's connectors unless
+  `CCAAS_OWNER_LOGIN=direct`. New: `POST /gateway/keys` (owner only). New error code
+  `no_free_space` (`409`): every client user of the installation has been given out.
 
 - Claude Code runs as a user of its own in the Docker image, and the server's data
   folder is closed to it. `GET /status` has `isolation.separateUser`. No route changed.

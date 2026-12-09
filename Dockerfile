@@ -32,18 +32,31 @@ RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache
 COPY --from=build /src/dist /opt/ccaas
 COPY docker/entrypoint.sh /opt/ccaas/entrypoint.sh
 
-# Two unprivileged users. The server runs as "ccaas" and keeps /data to itself.
-# Claude Code runs as "node" (uid 1000) with /home/node and /workspace, and cannot
-# read /data. The entrypoint starts as root only to set this up (see entrypoint.sh).
-# The three directories are the only writable places; compose mounts volumes on them.
+# The users. The server runs as "ccaas" and keeps /data to itself. Claude Code runs as
+# "node" (uid 1000) for the owner's sessions, with /home/node and /workspace, and as a
+# user of its own for each client token (c20001 ... c24999, given out by the server),
+# with a home and a workspace under /spaces. "claude-login" keeps the Claude Code login
+# in /spaces/login, where no turn can read it. The entrypoint starts as root only to set
+# this up (see entrypoint.sh). The four directories are the only writable places;
+# compose mounts volumes on them.
 RUN useradd --system --uid 990 --user-group --home-dir /data --shell /usr/sbin/nologin ccaas \
- && mkdir -p /data /workspace && chown ccaas:ccaas /data && chmod 700 /data && chown node:node /workspace
+ && useradd --system --uid 991 --user-group --home-dir /spaces/login --shell /bin/bash claude-login \
+ && for id in $(seq 20001 24999); do \
+      echo "c$id:x:$id:$id::/spaces/c$id/home:/bin/bash" >> /etc/passwd; \
+      echo "c$id:x:$id:" >> /etc/group; \
+    done \
+ && mkdir -p /data /workspace /spaces/login \
+ && chown ccaas:ccaas /data /spaces && chmod 700 /data && chmod 771 /spaces \
+ && chown claude-login:claude-login /spaces/login && chmod 700 /spaces/login \
+ && chown node:node /workspace && chmod 700 /workspace /home/node
+COPY docker/claude-login.sh /opt/ccaas/claude-login.sh
 ENV HOME=/home/node \
     NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \
     CCAAS_DATA_DIR=/data \
     CCAAS_WORKSPACE_DIR=/workspace \
+    CCAAS_SPACES_DIR=/spaces \
     CCAAS_WEB_DIR=/opt/ccaas/web \
     DISABLE_AUTOUPDATER=1 \
     CHROME_BIN=/usr/bin/chromium \
@@ -53,7 +66,7 @@ ENV HOME=/home/node \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PATH=/home/node/.local/bin:$PATH
 WORKDIR /workspace
-VOLUME ["/home/node", "/data", "/workspace"]
+VOLUME ["/home/node", "/data", "/workspace", "/spaces"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD curl -fsS http://127.0.0.1:8787/api/v1/health || exit 1

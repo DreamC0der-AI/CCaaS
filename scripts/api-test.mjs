@@ -149,6 +149,23 @@ async function run() {
   check("a client token cannot make tokens: 403", r.status === 403, r);
   const mine = await newSession({ title: "api-test: by a client" }, client.secret);
   check("a session made with the client token records who made it", mine.createdBy?.id === client.token.id && mine.createdBy.name === name, mine.createdBy);
+  check("and lives in that client's space", mine.space === client.token.id, mine.space);
+  const owners = await newSession({ title: "api-test: by the owner" });
+  check("a session made by the owner has no space of a client", owners.space === undefined, owners.space);
+  r = await call("GET", "/sessions?limit=500", { token: client.secret });
+  check("the client's session list holds its own sessions only", r.status === 200 && r.body.sessions.length === 1 && r.body.sessions[0].id === mine.id, r.body.sessions?.map((x) => x.id));
+  r = await call("GET", `/sessions/${owners.id}`, { token: client.secret });
+  check("the client asking for the owner's session: 404 session_not_found", r.status === 404 && r.body.code === "session_not_found", r);
+  r = await call("POST", `/sessions/${owners.id}/messages`, { token: client.secret, body: { text: "hi" } });
+  check("the client prompting the owner's session: 404", r.status === 404, r);
+  r = await call("GET", `/sessions/${owners.id}/files`, { token: client.secret });
+  check("the client listing the owner's files: 404", r.status === 404, r);
+  r = await call("DELETE", `/sessions/${owners.id}`, { token: client.secret });
+  check("the client deleting the owner's session: 404, and it is still there", r.status === 404 && (await call("GET", `/sessions/${owners.id}`)).status === 200, r);
+  r = await call("GET", `/sessions/${mine.id}`);
+  check("the owner sees the client's session", r.status === 200 && r.body.session.id === mine.id, r);
+  r = await call("POST", "/gateway/keys", { token: client.secret, body: {} });
+  check("a client token cannot ask for a gateway key: 403 owner_required", r.status === 403 && r.body.code === "owner_required", r);
   r = await call("GET", "/tokens");
   check("lastUsedAt is filled after use", Boolean(r.body.tokens.find((t) => t.id === client.token.id)?.lastUsedAt), r.body);
 
@@ -276,7 +293,7 @@ async function turns(client, mine, web) {
 
   // ---------------------------------------------------------------- an approval, found without the log
   section("A tool approval, found without reading the log");
-  const asking = await newSession({ title: "api-test: approval", permissionMode: "default" });
+  const asking = await newSession({ title: "api-test: approval", permissionMode: "default" }, client.secret);
   r = await call("POST", `/sessions/${asking.id}/messages`, { body: { text: "Use the Bash tool to run exactly this command and nothing else: touch approved-by-test.txt" } });
   check("the prompt is accepted: 202", r.status === 202, r);
   const open = await until("an open approval", async () => {
@@ -290,6 +307,8 @@ async function turns(client, mine, web) {
   check("GET /permissions shows it too, with its session", r.body.permissions.some((p) => p.requestId === open.requestId && p.sessionId === asking.id), r.body);
   r = await call("GET", `/sessions/${asking.id}`);
   check("the session says waiting", r.body.session.waiting === true, r.body.session.waiting);
+  r = await call("GET", "/permissions", { token: client.secret });
+  check("the client sees the open request of its own session", r.body.permissions.some((p) => p.requestId === open.requestId), r.body);
   r = await call("POST", `/sessions/${asking.id}/permissions/${open.requestId}`, { token: client.secret, body: { behavior: "allow" } });
   check("answering it: 200", r.status === 200, r);
   r = await call("GET", `/sessions/${asking.id}/permissions`);

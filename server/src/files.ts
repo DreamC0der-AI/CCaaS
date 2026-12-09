@@ -124,7 +124,8 @@ export async function receiveFile(
     throw new FileError(413, `file is larger than ${config.maxUploadMb} MB`, "file_too_large");
   }
   const dir = dirname(path);
-  await mkdir(dir, { recursive: true });
+  // A link in the path can lead to a folder of another user, where nothing can be made.
+  await mkdir(dir, { recursive: true }).catch(() => { throw new FileError(400, "bad file path"); });
   if (!(await isInside(root, dir))) throw new FileError(400, "bad file path");
 
   const existing = await lstat(path).catch(() => undefined);

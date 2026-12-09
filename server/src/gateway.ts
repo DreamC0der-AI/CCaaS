@@ -1,0 +1,291 @@
+// The gateway: the middleware between Claude Code and the Claude API.
+// The server keeps the Claude credential (a Claude Code login, or an API key from the
+// environment) where no turn can read it. Claude Code is started with the gateway's
+// address and a key that is good for that one turn; it sends its model calls here, and
+// the gateway puts the real credential on them on the way out. So a turn can use Claude
+// but cannot read or copy the credential.
+// The gateway knows which space and session every call belongs to (the turn's key says
+// so), which is where usage records or limits per client can be added later.
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import https from "node:https";
+import { join } from "node:path";
+import { config } from "./config.js";
+import { gatewayOn, launch, runAs, type Space, spaceEnv } from "./spaces.js";
+
+// ---------- where the Claude Code login is kept ----------
+
+interface Place { user?: string; home: string }
+const keeperPlace = (): Place => ({ user: config.loginUser, home: join(config.spacesDir, "login") });
+const ownerPlace = (): Place => ({ user: config.claudeUser, home: config.ownerHome });
+const loginFile = (p: Place) => join(p.home, ".claude", ".credentials.json");
+
+/**
+ * "shielded": the login (or the environment's credential) is out of reach of every turn.
+ * "direct": the owner's own sessions keep the login in their home; clients go through the gateway.
+ * "none": no gateway (a development run, or a cloud provider's credentials).
+ */
+export function loginMode(): "shielded" | "direct" | "none" {
+  if (!gatewayOn()) return "none";
+  if (config.credential) return "shielded";
+  return config.ownerLogin === "shielded" && config.loginUser ? "shielded" : "direct";
+}
+
+/** Where Claude Code's own login lives now, and so where `claude auth` has to run. */
+export const loginPlace = (): Place => (loginMode() === "shielded" ? keeperPlace() : ownerPlace());
+
+/** Whether the turns of this space reach Claude through the gateway. */
+export const usesGateway = (space: Space): boolean => loginMode() !== "none" && (space.id !== "owner" || loginMode() === "shielded");
+
+/** Environment for a `claude` command that runs where the login is kept (never a turn). */
+export function loginEnv(): NodeJS.ProcessEnv {
+  const p = loginPlace();
+  return spaceEnv({ id: "login", user: p.user, home: p.home, workspaceRoot: p.home });
+}
+
+/**
+ * Moves the Claude Code login to where this server's settings want it. Runs once at
+ * start. A login found in the owner's home while the login is to be shielded was made
+ * there (by an earlier version, or by hand) and is taken as the current one.
+ * The file's contents pass through this process and are never logged.
+ */
+export async function settleLogin(): Promise<void> {
+  const mode = loginMode();
+  if (mode === "none" || config.credential || !config.loginUser) return;
+  const [from, to] = mode === "shielded" ? [ownerPlace(), keeperPlace()] : [keeperPlace(), ownerPlace()];
+  const source = await runAs(from.user, "cat", [loginFile(from)]);
+  if (!source.ok || !source.stdout.trim()) return;
+  if (mode === "direct" && (await runAs(to.user, "test", ["-s", loginFile(to)])).ok) {
+    // The owner's home has a login of its own: the shielded copy is the stale one.
+    await runAs(from.user, "rm", ["-f", loginFile(from)]);
+    return;
+  }
+  const write = await runAs(to.user, "sh", ["-c", 'umask 077 && mkdir -p "$(dirname "$1")" && cat > "$1.new" && mv "$1.new" "$1"', "sh", loginFile(to)], source.stdout);
+  const back = await runAs(to.user, "cat", [loginFile(to)]);
+  if (!write.ok || back.stdout !== source.stdout) {
+    console.error(`Could not move the Claude Code login to ${to.home}: ${write.stderr.trim() || "the copy differs"}. It stays in ${from.home}.`);
+    return;
+  }
+  await runAs(from.user, "rm", ["-f", loginFile(from)]);
+  console.log(`The Claude Code login was moved from ${from.home} to ${to.home}`);
+}
+
+// ---------- the credential that goes on outgoing calls ----------
+
+const OAUTH_BETA = "oauth-2025-04-20";
+interface Credential { headers: Record<string, string>; oauth: boolean; token: string; expiresAt?: number; fromLogin: boolean }
+
+function fromEnvironment(): Credential | undefined {
+  const c = config.credential;
+  if (!c) return undefined;
+  return c.kind === "api-key"
+    ? { headers: { "x-api-key": c.value }, oauth: false, token: c.value, fromLogin: false }
+    : { headers: { authorization: `Bearer ${c.value}` }, oauth: c.kind === "oauth", token: c.value, fromLogin: false };
+}
+
+let cached: { at: number; value: Credential | undefined } | undefined;
+
+async function readLogin(): Promise<Credential | undefined> {
+  const p = loginPlace();
+  const r = await runAs(p.user, "cat", [loginFile(p)]);
+  if (!r.ok) return undefined;
+  try {
+    const o = JSON.parse(r.stdout).claudeAiOauth;
+    if (typeof o?.accessToken !== "string" || !o.accessToken) return undefined;
+    return {
+      headers: { authorization: `Bearer ${o.accessToken}` }, oauth: true, token: o.accessToken,
+      expiresAt: typeof o.expiresAt === "number" ? o.expiresAt : undefined, fromLogin: true,
+    };
+  } catch { return undefined; }
+}
+
+let renewing: Promise<void> | undefined;
+let renewedAt = 0;
+
+/**
+ * A login's access token lasts some hours. Claude Code renews it by itself whenever it
+ * talks to the account, so the gateway lets Claude Code do that, where the login is
+ * kept: `claude mcp list` asks the account for its connectors and costs no model usage.
+ */
+function renew(): Promise<void> {
+  if (renewing) return renewing;
+  if (Date.now() - renewedAt < 60_000) return Promise.resolve();
+  const p = loginPlace();
+  renewing = new Promise<void>((resolve) => {
+    const how = launch(p.user, p.home, config.claudeBin, ["mcp", "list"]);
+    const child = execFile(how.file, how.args, { env: loginEnv(), cwd: how.cwd, timeout: 120_000 }, (err, _stdout, stderr) => {
+      if (err) console.error(`gateway: the command that renews the Claude Code login failed: ${(err as { killed?: boolean }).killed ? "timed out" : String(stderr).trim().slice(-300) || err.message}`);
+      renewedAt = Date.now();
+      renewing = undefined;
+      resolve();
+    });
+    child.stdin?.on("error", () => { /* it does not read its input */ });
+    child.stdin?.end();
+  });
+  return renewing;
+}
+
+const EXPIRY_MARGIN_MS = 5 * 60_000;
+
+/** The credential to use now. `failed` is a token the API has just refused: it is not handed out again. */
+async function credential(failed?: string): Promise<Credential | undefined> {
+  const fixed = fromEnvironment();
+  if (fixed) return fixed;
+  const fresh = (c: Credential | undefined) => Boolean(c && c.token !== failed && (c.expiresAt === undefined || c.expiresAt - Date.now() > EXPIRY_MARGIN_MS));
+  if (cached && Date.now() - cached.at < 30_000 && fresh(cached.value)) return cached.value;
+  let value = await readLogin();
+  if (value && !fresh(value)) {
+    await renew();
+    const before = value.token;
+    value = await readLogin();
+    if (value && !fresh(value)) console.error("gateway: the Claude Code login could not be renewed; log in again with ./ccaas login");
+    else if (value && value.token !== before) console.log("gateway: the Claude Code login was renewed");
+  }
+  cached = { at: Date.now(), value };
+  return value && value.token !== failed ? value : undefined;
+}
+
+/** Whether there is a credential at all, for the status page. */
+export async function hasCredential(): Promise<boolean> {
+  return Boolean(fromEnvironment() ?? (cached?.value && Date.now() - cached.at < 30_000 ? cached.value : await readLogin()));
+}
+
+// ---------- keys: what a turn is given instead of the credential ----------
+
+export interface KeyInfo { space: string; session?: string; expiresAt?: number }
+const keys = new Map<string, KeyInfo>();
+
+/** A key for the gateway. A turn's key is revoked when the turn ends. */
+export function issueKey(info: KeyInfo): string {
+  const key = `ccgw_${randomBytes(32).toString("base64url")}`;
+  keys.set(key, info);
+  return key;
+}
+export const revokeKey = (key: string | undefined): void => { if (key) keys.delete(key); };
+
+function keyOf(req: IncomingMessage): KeyInfo | undefined {
+  const auth = req.headers.authorization;
+  const given = auth?.startsWith("Bearer ") ? auth.slice(7).trim() : typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined;
+  const info = given ? keys.get(given) : undefined;
+  if (info?.expiresAt && info.expiresAt < Date.now()) { keys.delete(given!); return undefined; }
+  return info;
+}
+
+/** What Claude Code is given so that its model calls come here. */
+export function gatewayEnv(key: string): Record<string, string> {
+  const env: Record<string, string> = { ANTHROPIC_BASE_URL: `http://127.0.0.1:${config.gatewayPort}`, ANTHROPIC_AUTH_TOKEN: key };
+  // Calls to the gateway must not be sent to the machine's outgoing proxy.
+  for (const name of ["NO_PROXY", "no_proxy"]) {
+    const list = (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (!list.includes("127.0.0.1")) list.push("127.0.0.1");
+    env[name] = list.join(",");
+  }
+  return env;
+}
+
+// ---------- the calls ----------
+
+/** Model calls only. The credential is not lent to anything else of the API. */
+const ALLOWED = new Set(["/v1/messages", "/v1/messages/count_tokens"]);
+const MAX_BODY = 256 * 1024 * 1024;
+const DROPPED = new Set(["host", "connection", "keep-alive", "authorization", "x-api-key", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection", "upgrade"]);
+
+const upstream = new URL(config.gatewayUpstream);
+// `proxyEnv` makes the agent follow HTTPS_PROXY and NO_PROXY (Node 22.21 and later).
+const agent = upstream.protocol === "https:"
+  ? new https.Agent({ keepAlive: true, proxyEnv: process.env } as https.AgentOptions)
+  : new http.Agent({ keepAlive: true });
+
+function fail(res: ServerResponse, status: number, type: string, message: string): void {
+  if (res.headersSent) return void res.destroy();
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ type: "error", error: { type, message } }));
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new Error("too large");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+function send(req: IncomingMessage, path: string, body: Buffer, cred: Credential, onRequest: (r: http.ClientRequest) => void): Promise<IncomingMessage> {
+  const headers: Record<string, string | string[]> = {};
+  for (const [name, value] of Object.entries(req.headers)) if (value !== undefined && !DROPPED.has(name)) headers[name] = value;
+  Object.assign(headers, cred.headers);
+  if (cred.oauth) {
+    const betas = String(headers["anthropic-beta"] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA);
+    headers["anthropic-beta"] = betas.join(",");
+  }
+  headers["content-length"] = String(body.length);
+  return new Promise((resolve, reject) => {
+    const out = (upstream.protocol === "https:" ? https : http).request({
+      protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port || undefined,
+      path: upstream.pathname.replace(/\/+$/, "") + path, method: "POST", headers, agent,
+    }, resolve);
+    out.on("error", reject);
+    onRequest(out);
+    out.end(body);
+  });
+}
+
+const refused = new Set<string>();
+
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (!keyOf(req)) return fail(res, 401, "authentication_error", "this is not a valid key for the CCaaS gateway (a turn's key ends with the turn)");
+  const url = new URL(req.url ?? "/", "http://gateway");
+  if (req.method !== "POST" || !ALLOWED.has(url.pathname)) {
+    const what = `${req.method} ${url.pathname}`;
+    if (!refused.has(what) && refused.size < 100) { refused.add(what); console.log(`gateway: refused ${what} (only model calls pass)`); }
+    return fail(res, 404, "not_found_error", "the CCaaS gateway passes model calls only");
+  }
+  let body: Buffer;
+  try { body = await readBody(req); } catch { return fail(res, 413, "request_too_large", "the request is too large for the CCaaS gateway"); }
+
+  let current: http.ClientRequest | undefined;
+  res.on("close", () => { if (!res.writableFinished) current?.destroy(); });
+  let cred = await credential();
+  if (!cred) return fail(res, 401, "authentication_error", "CCaaS has no Claude credential: log Claude Code in with ./ccaas login, or set ANTHROPIC_API_KEY");
+  let answer = await send(req, url.pathname + url.search, body, cred, (r) => { current = r; });
+  if (answer.statusCode === 401 && cred.fromLogin) {
+    // The login's token was refused: let Claude Code renew it, and try once more.
+    const again = await credential(cred.token);
+    if (again) {
+      answer.resume();
+      answer = await send(req, url.pathname + url.search, body, again, (r) => { current = r; });
+    }
+  }
+  const headers: Record<string, string | string[]> = {};
+  for (const [name, value] of Object.entries(answer.headers)) {
+    if (value !== undefined && !["connection", "keep-alive", "transfer-encoding"].includes(name)) headers[name] = value;
+  }
+  res.writeHead(answer.statusCode ?? 502, headers);
+  answer.on("error", () => res.destroy());
+  answer.pipe(res);
+}
+
+let server: http.Server | undefined;
+
+export function startGateway(): Promise<void> {
+  if (loginMode() === "none") return Promise.resolve();
+  server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      console.error("gateway:", (err as Error).message);
+      fail(res, 502, "api_error", "the CCaaS gateway could not reach the Claude API");
+    });
+  });
+  // Streams of long turns stay open for minutes.
+  server.requestTimeout = 0;
+  return new Promise((resolve, reject) => {
+    server!.once("error", reject);
+    server!.listen(config.gatewayPort, "127.0.0.1", () => resolve());
+  });
+}
+
+export function stopGateway(): void { server?.close(); server?.closeAllConnections(); }
