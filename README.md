@@ -129,6 +129,27 @@ On a server with direct internet access none of this is needed.
   the server keeps and adds to model calls itself. See
   [Security notes](#security-notes-for-v1).
 
+## Tasks for your own programs
+
+A program that wants Claude Code to work on many things at once sends each piece of
+work with a name of its own choosing, a **track-id**, and gets the answer back with the
+same track-id:
+
+```sh
+curl -sS -X POST http://localhost:8787/api/v1/tasks \
+  -H "Authorization: Bearer $(./ccaas token)" -H "Content-Type: application/json" \
+  -d '{"trackId":"reading-0001","text":"What is 19 + 23? Reply with the number only."}'
+# {"ok":true,"trackId":"reading-0001","result":"42", ...}
+```
+
+Different track-ids run in parallel, five at a time by default; more than that wait
+their turn instead of failing. A later request with the same track-id continues that
+conversation. A request can be words (`text`) or a fixed format (`input`, any JSON),
+with a `systemPrompt` that says how to treat it. Give each program a token of its own
+(`./ccaas add-token <name>`): its track-ids and files are then its own. Every task is
+also a session, so you can open it in the web page. See
+[Tasks by track-id](docs/API.md#tasks-by-track-id).
+
 ## Commands
 
 | Command | What it does |
@@ -165,7 +186,8 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_BIND` | `127.0.0.1` | Host address to listen on |
 | `CCAAS_MODEL` | Claude Code's default | Model for new sessions |
 | `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Mode for new sessions. `default` asks before tool calls. Also `acceptEdits`, `dontAsk`, `plan` |
-| `CCAAS_MAX_CONCURRENT_TURNS` | `4` | Turns that may run at once |
+| `CCAAS_MAX_CONCURRENT_TURNS` | `5` | Turns that may run at once, over all sessions and tasks. A running turn takes roughly 200 to 400 MB of the container's memory (`CCAAS_MEMORY`), more when it runs tools |
+| `CCAAS_MAX_QUEUED_TASKS` | `100` | Requests to `POST /tasks` that may wait for a free place |
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
 | `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |
 | `CCAAS_MEMORY` / `CCAAS_CPUS` | `4g` / `2` | Container limits |

@@ -73,7 +73,9 @@ export const config = {
   /** The container is the sandbox, so Claude Code runs without permission prompts by default. */
   permissionMode,
   model: env.CCAAS_MODEL || undefined,
-  maxConcurrentTurns: int(env.CCAAS_MAX_CONCURRENT_TURNS, 4),
+  maxConcurrentTurns: int(env.CCAAS_MAX_CONCURRENT_TURNS, 5),
+  /** How many tasks (POST /tasks) may wait for a free place before new ones are refused. */
+  maxQueuedTasks: int(env.CCAAS_MAX_QUEUED_TASKS, 100),
   turnTimeoutSec: int(env.CCAAS_TURN_TIMEOUT_SEC, 1800),
   maxUploadMb: int(env.CCAAS_MAX_UPLOAD_MB, 200),
   /** Set when the site is served over HTTPS, so the login cookie is marked Secure. */

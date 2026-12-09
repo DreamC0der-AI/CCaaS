@@ -62,7 +62,7 @@ for its status:
 | `410` | `gone` | `session_deleted` |
 | `413` | `too_large` | `file_too_large` |
 | `415` | `unsupported_media_type` | |
-| `429` | `rate_limited` | `server_busy` (too many turns on the server), `too_many_attempts` (wrong login tokens) |
+| `429` | `rate_limited` | `server_busy` (too many turns on the server), `queue_full` (too many tasks waiting), `too_many_attempts` (wrong login tokens) |
 | `502` | `upstream_failed` | `turn_failed`, `git_clone_failed` |
 | `504` | `timeout` | `turn_timed_out` |
 | `500` | `internal` | |
@@ -414,6 +414,97 @@ copy that ends just before it, and `claudeSessionId` changes. The log keeps the 
 events and gets a `rewind` event in front of the new `prompt`. Files changed in the
 working folder are not put back.
 
+## Tasks by track-id
+
+For a program that hands Claude Code pieces of work and wants each answer back with
+the name it gave the work. The program picks a **track-id** for each piece of work and
+sends requests with it; every reply carries the same track-id. Different track-ids
+run in parallel. It is a shorter way to use sessions: a task is a session that is
+found by its track-id, so everything else in this document (events, files, the web
+page) works on it too.
+
+`POST /tasks`
+
+```jsonc
+{
+  "trackId": "bazi-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
+  "text": "…",                      // a question or instruction in words
+  "input": { "birth": "1990-05-17T08:30", "sex": "f" },  // or a request in a fixed format: any JSON
+  "systemPrompt": "…",              // optional: how to treat requests and shape replies
+  "model": "claude-fable-5-2",      // optional
+  "permissionMode": "bypassPermissions", // optional
+  "fresh": false,                   // optional: true starts this track-id over
+  "wait": true                      // optional: false answers at once (202)
+}
+```
+
+`text`, `input` or both are required; `input` is given to Claude as JSON after the
+text. The track-id may also be sent as the `X-Track-Id` header. `systemPrompt`,
+`model` and `permissionMode` are kept with the task and apply to later requests too,
+until sent again.
+
+The answer, when the request has finished:
+
+```jsonc
+{
+  "ok": true,
+  "trackId": "bazi-2026-000123",
+  "result": "…",              // Claude's final text
+  "outcome": "completed",
+  "created": true,            // this request started the task; false: it went on with it
+  "sessionId": "8c1f…",       // the session behind the task
+  "seq": 1,                   // the seq of this request's prompt event
+  "queuedMs": 0,              // how long it waited for a free place
+  "durationMs": 5210,
+  "costUsd": 0.0123,
+  "files": [{ "path": "chart.png", "size": 48211 }]   // files the request wrote, if any
+}
+```
+
+The `X-Track-Id` response header repeats the track-id. `?events=1` adds `events`, this
+request's events; its `prompt` and `turn_end` events carry `trackId`. A request that
+did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
+`504 turn_timed_out` with the same body plus `error` and `code`, as
+[`POST …/messages?wait=1`](#send-a-prompt) does.
+
+- **The same track-id continues.** A later request with a track-id that exists goes on
+  in the same conversation, with what was said before. A new track-id starts with
+  nothing. `fresh: true` starts an existing track-id over; the earlier conversation is
+  kept as an ordinary session without the track-id.
+- **In parallel, up to a limit.** Up to `CCAAS_MAX_CONCURRENT_TURNS` requests (default
+  5) run at once, counted over all sessions and tasks. A request over the limit is not
+  refused: it waits for a free place, roughly in the order of arrival, and `queuedMs`
+  says how long. Two requests for the same track-id run one after the other. When
+  `CCAAS_MAX_QUEUED_TASKS` (default 100) are waiting, a new one gets `429 queue_full`.
+- **Waiting or not.** By default the call answers when the request has finished, so
+  keep the connection open; if the caller goes away while its request is still waiting
+  for a place, the request is dropped, and once it runs it runs to the end. With
+  `wait: false` the call answers `202 { ok, trackId, sessionId, created, status: "accepted" }`
+  at once and the result is read with `GET /tasks/:trackId`.
+- **Whose track-id.** A track-id is the caller's own: the owner and each client token
+  have their own, so the same track-id under two tokens names two tasks.
+
+| Call | Result |
+| --- | --- |
+| `GET /tasks` | `{ tasks: [Task], running, limit, queued }`: the caller's tasks, how many turns run on the server now, the limit, and how many requests wait |
+| `GET /tasks/:trackId` | `{ task: Task }`, or `404 task_not_found` |
+| `DELETE /tasks/:trackId` | `{ ok: true }`. Stops a running request and deletes the task with its working folder |
+
+```jsonc
+// Task
+{ "trackId": "bazi-2026-000123", "sessionId": "8c1f…", "status": "idle",   // or "running"
+  "turns": 2, "model": "claude-fable-5-2", "createdAt": "…", "updatedAt": "…", "totalCostUsd": 0.03,
+  "last": { "outcome": "completed", "result": "…", "endedAt": "…" } }       // the last finished request, or null
+```
+
+```sh
+curl -sS -X POST http://localhost:8787/api/v1/tasks \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"},"systemPrompt":"Each request is a birth time. Reply with the reading as JSON."}'
+```
+
+`node scripts/tasks-test.mjs` checks all of this with real turns.
+
 ## Events
 
 Every session has an append-only log. Each event has `seq` (1, 2, 3, … with no gaps),
@@ -674,7 +765,8 @@ each one you want.
 | Limit | Default | Setting |
 | --- | --- | --- |
 | Turns per session at a time | 1 | |
-| Turns on the server at a time | 4 | `CCAAS_MAX_CONCURRENT_TURNS` |
+| Turns on the server at a time | 5 | `CCAAS_MAX_CONCURRENT_TURNS` |
+| Requests to `POST /tasks` waiting for a place | 100 | `CCAAS_MAX_QUEUED_TASKS` |
 | Length of a turn | 30 minutes, then it is stopped | `CCAAS_TURN_TIMEOUT_SEC` |
 | Upload size | 200 MB | `CCAAS_MAX_UPLOAD_MB` |
 | JSON body | 1 MB | |
@@ -713,6 +805,11 @@ Things a client author should know about the current version:
 ## Changes
 
 **Unreleased**
+
+- Tasks by track-id: `POST /tasks`, `GET /tasks`, `GET/DELETE /tasks/:trackId`. Sessions
+  have `trackId`; `prompt` and `turn_end` events of a task carry it. New error codes
+  `invalid_track_id`, `task_not_found`, `queue_full`.
+- `CCAAS_MAX_CONCURRENT_TURNS` defaults to 5 (was 4).
 
 - **A client token reaches only its own sessions.** Other sessions answer
   `404 session_not_found`; `GET /sessions`, `GET /permissions` and `GET /usage` are
