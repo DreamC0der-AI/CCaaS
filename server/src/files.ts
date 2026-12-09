@@ -1,9 +1,12 @@
 // Files in a session's working folder: list, download, upload, delete.
 // Every path is checked to stay inside that folder, also through symlinks.
+// Apart from fileHeaders and changedFiles, this runs in the workspace worker
+// (worker.ts), as Claude's user; the server reaches it through workspace.ts.
 import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { basename, dirname, extname, join, sep } from "node:path";
+import type { IncomingMessage } from "node:http";
+import type { Readable } from "node:stream";
+import { dirname, extname, join, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { config } from "./config.js";
 
@@ -67,15 +70,13 @@ const INLINE: Record<string, string> = {
 export type SendMode = "inline" | "download" | "render";
 
 /**
+ * The response headers for a file of this name, decided from the name alone.
  * inline: images as images, everything else as plain text. download: as an attachment.
  * render: an .html file as a page, inside a CSP sandbox. The sandbox gives the page an
  * origin of its own, so its scripts can run but cannot use this site's login or API.
  */
-export async function sendFile(res: ServerResponse, root: string, segments: string[], mode: SendMode): Promise<void> {
-  const path = resolveInside(root, segments);
-  const info = await stat(path).catch(() => undefined);
-  if (!info?.isFile() || !(await isInside(root, path))) throw new FileError(404, "no such file", "file_not_found");
-  const ext = extname(path).toLowerCase();
+export function fileHeaders(name: string, size: number, mode: SendMode): Record<string, string | number> {
+  const ext = extname(name).toLowerCase();
   let type = "text/plain; charset=utf-8";
   let csp = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
   if (mode === "download") type = "application/octet-stream";
@@ -84,15 +85,22 @@ export async function sendFile(res: ServerResponse, root: string, segments: stri
     type = "text/html; charset=utf-8";
     csp = "sandbox allow-scripts allow-popups";
   }
-  res.writeHead(200, {
+  return {
     "Content-Type": type,
-    "Content-Length": info.size,
-    "Content-Disposition": `${mode === "download" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(basename(path))}`,
+    "Content-Length": size,
+    "Content-Disposition": `${mode === "download" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(name)}`,
     "Content-Security-Policy": csp,
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
-  });
-  await pipeline(createReadStream(path), res);
+  };
+}
+
+/** Opens a file of the folder for reading. */
+export async function openFile(root: string, segments: string[]): Promise<{ size: number; stream: Readable }> {
+  const path = resolveInside(root, segments);
+  const info = await stat(path).catch(() => undefined);
+  if (!info?.isFile() || !(await isInside(root, path))) throw new FileError(404, "no such file", "file_not_found");
+  return { size: info.size, stream: createReadStream(path) };
 }
 
 /** Files that are new or modified compared with an earlier listing. */

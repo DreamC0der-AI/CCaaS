@@ -277,6 +277,9 @@ $("logout").addEventListener("click", async () => {
 
 // ---------- status ----------
 
+/** Whether Claude Code runs as a user of its own, shut out of the server's files (GET /status). */
+let separateUser = false;
+
 async function refreshStatus(): Promise<void> {
   try {
     const s = await api("GET", "/status");
@@ -284,6 +287,7 @@ async function refreshStatus(): Promise<void> {
     models = s.models ?? [];
     connectors = s.connectors ?? [];
     workspaceRoot = s.workspaceRoot ?? workspaceRoot;
+    separateUser = s.isolation?.separateUser === true;
     defaults = s.defaults;
     renderPickers();
     const status = $("claude-status");
@@ -1721,6 +1725,9 @@ async function renderTokens(fresh?: { name: string; secret: string }): Promise<v
 $("tokens-open").addEventListener("click", () => {
   $("tokens-body").replaceChildren(el("div", "info", "Loading…"));
   $("tokens-error").hidden = true;
+  $("tokens-reach").textContent = separateUser
+    ? "A client token cannot manage tokens or become you: the turns it runs cannot read the server's own files, where the tokens are kept. It can still open, change and delete every session, and its turns can read every session's working folder."
+    : "Give one only to a client you trust as much as yourself: on this server Claude Code runs as the server's own user, so a turn a client runs can read the server's files, your login token included.";
   $<HTMLDialogElement>("tokens").showModal();
   void renderTokens();
 });

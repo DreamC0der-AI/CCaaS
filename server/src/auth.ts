@@ -2,9 +2,10 @@
 // - the login token: one long-lived secret (`./ccaas token`). It belongs to the owner;
 // - tokens issued after an email-link login: random, valid for 30 days, stored hashed. Also the owner;
 // - client tokens: one per named client (a front end, a CLI, an agent), made and revoked
-//   by the owner, stored hashed. The token routes refuse them, but that is not a security
-//   boundary: a turn runs Claude Code as this server's user and can read the data folder,
-//   the login token included. Client tokens give identity and revocation, not confinement.
+//   by the owner, stored hashed. The token routes refuse them. That holds as long as
+//   Claude Code runs as a user of its own (the Docker image; config.claudeUser): a turn
+//   then cannot read the data folder, where all of this is kept. Without that, a turn can
+//   read the login token and the refusal only guards against accidents.
 // Browser: the token is kept in an HttpOnly cookie. Agents: Authorization: Bearer <token>.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

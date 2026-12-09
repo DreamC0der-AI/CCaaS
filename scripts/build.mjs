@@ -15,6 +15,17 @@ await build({
   sourcemap: true,
 });
 
+// The workspace worker: a process of its own, so it can run as Claude's user.
+await build({
+  entryPoints: ["server/src/worker.ts"],
+  outfile: "dist/worker.js",
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  sourcemap: true,
+});
+
 await build({
   entryPoints: ["web/src/app.ts"],
   outfile: "dist/web/app.js",

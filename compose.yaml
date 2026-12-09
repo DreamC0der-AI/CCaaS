@@ -23,10 +23,15 @@ services:
       - "${CCAAS_BIND:-127.0.0.1}:${CCAAS_PORT:-8787}:8787"
     volumes:
       - home:/home/node          # Claude Code login, settings and conversation history
-      - data:/data               # CCaaS sessions, event logs, login token
+      - data:/data               # CCaaS sessions, event logs, tokens: the server's user only
       - workspace:/workspace     # one working folder per session
     # --- sandbox ---
-    user: "1000:1000"
+    # Two users inside: the server ("ccaas") and Claude Code ("node"). The container
+    # starts as root with only the capabilities below, hands /data to the server's user,
+    # and drops to it; the server keeps SETUID, SETGID and KILL to start and stop Claude
+    # Code as "node", which gets none. See docker/entrypoint.sh.
+    user: "0:0"
+    cap_add: [CHOWN, SETUID, SETGID, SETPCAP, KILL]
     read_only: true
     tmpfs:
       - /tmp:size=1g,mode=1777

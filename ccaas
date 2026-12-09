@@ -5,12 +5,15 @@ cd "$(dirname "$0")"
 
 # "--profile https" makes down, logs and ps also cover Caddy when it is running.
 dc() { docker compose --profile https "$@"; }
+# Inside the container: the server is the user "ccaas", Claude Code the user "node".
+as_server() { dc exec -u ccaas "$@"; }
+as_claude() { dc exec -u node "$@"; }
 port() { ( [ -f .env ] && grep -E '^CCAAS_PORT=' .env | tail -1 | cut -d= -f2 ) || true; }
 url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
 
 # Calls the API from inside the container with the owner's login token: api METHOD PATH [JSON]
 api() {
-  dc exec -T ccaas sh -c 'curl -sS -X "$1" -H "Authorization: Bearer ${CCAAS_TOKEN:-$(cat /data/token)}" ${3:+-H "Content-Type: application/json" -d "$3"} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$@"
+  as_server -T ccaas sh -c 'curl -sS -X "$1" -H "Authorization: Bearer ${CCAAS_TOKEN:-$(cat /data/token)}" ${3:+-H "Content-Type: application/json" -d "$3"} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$@"
 }
 
 need_docker() {
@@ -45,7 +48,7 @@ case "${1:-help}" in
   mail)
     # Without CCAAS_SMTP_URL, login mails are written to a folder instead of sent. This prints the newest.
     need_docker
-    dc exec -T ccaas sh -c 'f=$(ls -t /data/outbox/* 2>/dev/null | head -1); [ -n "$f" ] && cat "$f" || echo "No login mail yet. Ask for one on the login page."'
+    as_server -T ccaas sh -c 'f=$(ls -t /data/outbox/* 2>/dev/null | head -1); [ -n "$f" ] && cat "$f" || echo "No login mail yet. Ask for one on the login page."'
     ;;
   down)    need_docker; dc down ;;
   restart) need_docker; dc restart ;;
@@ -55,21 +58,21 @@ case "${1:-help}" in
     # Interactive Claude Code login inside the container. It prints a link:
     # open it in your browser, approve, and paste the code back here.
     need_docker; shift
-    dc exec ccaas claude auth login "$@"
-    dc exec ccaas claude auth status --text || true
+    as_claude ccaas claude auth login "$@"
+    as_claude ccaas claude auth status --text || true
     ;;
-  logout)  need_docker; dc exec ccaas claude auth logout ;;
+  logout)  need_docker; as_claude ccaas claude auth logout ;;
   status)
     need_docker
     dc ps
-    dc exec ccaas claude auth status --text || true
+    as_claude ccaas claude auth status --text || true
     ;;
   token)
     need_docker
     if dc exec -T ccaas sh -c '[ -n "${CCAAS_TOKEN:-}" ]'; then
       echo "The token is set by CCAAS_TOKEN in .env." >&2
     else
-      dc exec -T ccaas cat /data/token
+      as_server -T ccaas cat /data/token
     fi
     ;;
   tokens)
@@ -94,17 +97,17 @@ case "${1:-help}" in
   new-token)
     # Throw away the generated token and make a new one (logs every browser out).
     need_docker
-    dc exec -T ccaas rm -f /data/token
+    as_server -T ccaas rm -f /data/token
     dc restart ccaas >/dev/null
     sleep 2
-    dc exec -T ccaas cat /data/token
+    as_server -T ccaas cat /data/token
     ;;
   claude)
     # An interactive Claude Code in the container, e.g. ./ccaas claude --resume <session id>
     need_docker; shift
-    dc exec ccaas claude "$@"
+    as_claude ccaas claude "$@"
     ;;
-  shell)   need_docker; dc exec ccaas bash ;;
+  shell)   need_docker; as_claude ccaas bash ;;
   build-multiarch)
     # Builds linux/amd64 + linux/arm64. With a registry name it pushes:
     #   ./ccaas build-multiarch ghcr.io/you/ccaas:latest
@@ -135,7 +138,7 @@ Usage: ./ccaas <command>
   add-token <name> make a token for a client; it is printed once
   revoke-token <id>  end a client's token
   claude [args]    run an interactive Claude Code in the container
-  shell            open a shell in the container
+  shell            open a shell in the container, as Claude's user
   build-multiarch [image:tag]   build for amd64 + arm64, pushing if a tag is given
 EOF
     ;;
