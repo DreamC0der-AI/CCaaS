@@ -38,15 +38,26 @@ let allocation: Allocation | undefined;
 
 function load(): Allocation {
   if (!allocation) {
-    try { allocation = JSON.parse(readFileSync(file(), "utf8")); } catch { /* first use */ }
-    if (!allocation || typeof allocation.next !== "number" || typeof allocation.users !== "object") allocation = { next: FIRST_CLIENT_UID, users: {} };
+    let text: string | undefined;
+    try { text = readFileSync(file(), "utf8"); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    if (text === undefined) allocation = { next: FIRST_CLIENT_UID, users: {} };
+    else {
+      // A list that cannot be read must not be started over: users would be given out a second time.
+      let parsed: Allocation | undefined;
+      try { parsed = JSON.parse(text); } catch { /* reported below */ }
+      if (!parsed || typeof parsed.next !== "number" || !parsed.users || typeof parsed.users !== "object") {
+        throw new SpaceError(`${file()} cannot be read: it says which user each client token has. Restore it, or remove it together with the folders in ${config.spacesDir}.`);
+      }
+      allocation = parsed;
+    }
   }
   return allocation;
 }
 
 export class SpaceError extends Error {
-  status = 409;
-  code = "no_free_space";
+  constructor(message: string, public status = 500, public code = "space_unavailable") { super(message); }
 }
 
 function clientSpace(tokenId: string, create: boolean): Space | undefined {
@@ -54,7 +65,7 @@ function clientSpace(tokenId: string, create: boolean): Space | undefined {
   let uid = a.users[tokenId];
   if (uid === undefined) {
     if (!create) return undefined;
-    if (a.next > LAST_CLIENT_UID) throw new SpaceError("every client user of this installation has been given out");
+    if (a.next > LAST_CLIENT_UID) throw new SpaceError("every client user of this installation has been given out", 409, "no_free_space");
     uid = a.users[tokenId] = a.next++;
     writeFileSync(file() + ".tmp", JSON.stringify(a, null, 2), { mode: 0o600 });
     renameSync(file() + ".tmp", file());
@@ -73,7 +84,10 @@ export function spaceOf(who: { kind: "owner" | "client"; id: string }): Space {
 /** The space a session lives in: the one of the client that created it, or the owner's. */
 export function spaceOfSession(session: { space?: string }): Space {
   if (!session.space || !separated()) return ownerSpace();
-  return clientSpace(session.space, false) ?? ownerSpace();
+  // Never the owner's space instead: a client's session must not run as the owner's user.
+  const space = clientSpace(session.space, false);
+  if (!space) throw new SpaceError(`the space of ${session.space} is not known to this server`);
+  return space;
 }
 
 // --- running something as a space's user ---

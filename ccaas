@@ -9,7 +9,8 @@ dc() { docker compose --profile https "$@"; }
 # sessions) the user "node". The Claude Code login is kept by a third user, out of reach
 # of every turn: claude_login runs a `claude` command there.
 as_server() { dc exec -u ccaas "$@"; }
-as_claude() { dc exec -u node "$@"; }
+# as_owner runs a command as "node" without the server's settings or the Claude credential.
+as_owner() { dc exec -u 0 ccaas /opt/ccaas/owner-shell.sh "$@"; }
 claude_login() { dc exec -u 0 ccaas /opt/ccaas/claude-login.sh "$@"; }
 port() { ( [ -f .env ] && grep -E '^CCAAS_PORT=' .env | tail -1 | cut -d= -f2 ) || true; }
 url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
@@ -108,14 +109,11 @@ case "${1:-help}" in
   claude)
     # An interactive Claude Code in the container, e.g. ./ccaas claude --resume <session id>
     # It has no login of its own: like a turn, it reaches Claude through the server's
-    # gateway, with a key the server gives out for 12 hours.
+    # gateway, with a key the server gives out for 12 hours (see docker/owner-shell.sh).
     need_docker; shift
-    gw=$(as_server -T ccaas sh -c 'curl -sS -X POST -H "Authorization: Bearer ${CCAAS_TOKEN:-$(cat /data/token)}" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8787/api/v1/gateway/keys | jq -r "(.env // {}) | to_entries[] | \"-e\\n\(.key)=\(.value)\""')
-    args=()
-    while IFS= read -r line; do [ -n "$line" ] && args+=("$line"); done <<<"$gw"
-    as_claude ${args[@]+"${args[@]}"} ccaas claude "$@"
+    as_owner claude "$@"
     ;;
-  shell)   need_docker; as_claude ccaas bash ;;
+  shell)   need_docker; as_owner bash ;;
   build-multiarch)
     # Builds linux/amd64 + linux/arm64. With a registry name it pushes:
     #   ./ccaas build-multiarch ghcr.io/you/ccaas:latest

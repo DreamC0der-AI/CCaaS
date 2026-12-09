@@ -49,7 +49,7 @@ RUN useradd --system --uid 990 --user-group --home-dir /data --shell /usr/sbin/n
  && chown ccaas:ccaas /data /spaces && chmod 700 /data && chmod 771 /spaces \
  && chown claude-login:claude-login /spaces/login && chmod 700 /spaces/login \
  && chown node:node /workspace && chmod 700 /workspace /home/node
-COPY docker/claude-login.sh /opt/ccaas/claude-login.sh
+COPY docker/claude-login.sh docker/owner-shell.sh /opt/ccaas/
 ENV HOME=/home/node \
     NODE_ENV=production \
     HOST=0.0.0.0 \
