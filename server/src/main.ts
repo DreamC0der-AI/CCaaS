@@ -1,7 +1,6 @@
 // CCaaS server: a small HTTP API over Claude Code sessions, plus the web client.
 // See docs/API.md for the API. The web client uses exactly this API.
-import { createReadStream, existsSync, statSync } from "node:fs";
-import { mkdir, realpath } from "node:fs/promises";
+import { chmodSync, createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import {
@@ -9,18 +8,22 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
-import { checkAttachments, FileError, listFiles, receiveFile, removeFile, sendFile } from "./files.js";
-import { GitError, gitClone, gitInfo } from "./git.js";
+import { FileError } from "./files.js";
+import { GitError } from "./git.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import {
   answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, openPermissions, startTurn,
   stopAll, TurnError,
 } from "./runner.js";
 import {
-  CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, pageSessions, readEvents,
+  CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, ownFolder, pageSessions, readEvents,
   subscribe, updateMeta, type ClientNote, type LiveMessage, type SessionMeta, type StoredEvent,
 } from "./store.js";
 import { backfillUsage, usageByDay } from "./usage.js";
+import {
+  checkAttachments, conversationExists, gitClone, gitInfo, listFiles, makeFolder, receiveFile, removeFile, removeFolder,
+  sendFile, startWorker, stopWorker,
+} from "./workspace.js";
 
 const VERSION = "0.2.0";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
@@ -124,9 +127,7 @@ async function checkedFolder(v: unknown): Promise<string | undefined> {
   if (given.length > 500 || given.includes("\0")) throw new HttpError(400, "cwd is not a usable path");
   const path = resolve(config.workspaceRoot, given);
   if (!path.startsWith(config.workspaceRoot + sep)) throw new HttpError(400, `cwd must be inside ${config.workspaceRoot}`);
-  await mkdir(path, { recursive: true });
-  const [root, real] = await Promise.all([realpath(config.workspaceRoot), realpath(path)]);
-  if (!real.startsWith(root + sep)) throw new HttpError(400, `cwd must be inside ${config.workspaceRoot}`);
+  await makeFolder(path);
   return path;
 }
 
@@ -328,6 +329,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       models: MODELS,
       connectors: knownConnectors(),
       workspaceRoot: config.workspaceRoot,
+      // Whether Claude Code runs as a user of its own, shut out of the server's data (tokens, logs).
+      isolation: { separateUser: Boolean(config.claudeUser) },
     });
   }
 
@@ -348,8 +351,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   if (route === "POST /sessions") {
     const body = await readJson(req);
-    return json(res, 201, {
-      session: createSession({
+    const session = createSession({
         title: optString(body.title, "title"),
         model: checkedModel(body.model),
         permissionMode: checkedMode(body.permissionMode),
@@ -358,8 +360,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         clientNote: checkedNote(body.clientNote),
         cwd: await checkedFolder(body.cwd),
         createdBy: by,
-      }),
     });
+    try { await makeFolder(session.cwd); } catch (err) { deleteSession(session.id); throw err; }
+    return json(res, 201, { session });
   }
 
   if (parts[1] === "sessions" && parts[2]) {
@@ -399,7 +402,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
     if (sub === "DELETE ") {
       if (isRunning(id)) interruptTurn(id);
-      deleteSession(id, url.searchParams.get("keepWorkspace") !== "1");
+      deleteSession(id);
+      // Only the session's own folder goes. A folder that was chosen for it may be shared.
+      if (url.searchParams.get("keepWorkspace") !== "1") await removeFolder(ownFolder(id)).catch((err) => console.error("could not remove the working folder:", err));
       return json(res, 200, { ok: true });
     }
 
@@ -428,10 +433,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const abort = new AbortController();
       req.on("close", () => abort.abort());
       const fromSeq = session.lastSeq;
+      const resume = await conversationExists(session.claudeSessionId ?? id);
       const waiting = wait ? waitForTurn(id, fromSeq, abort.signal) : undefined;
       let seq: number;
       try {
-        seq = startTurn(id, text, attachments, retry, by);
+        seq = startTurn(id, text, attachments, retry, resume, by);
       } catch (err) {
         abort.abort();
         throw err;
@@ -523,13 +529,19 @@ const server = createServer((req, res) => {
   });
 });
 
+// With Claude Code under a user of its own, the data folder is closed to everyone but the server.
+if (config.claudeUser) chmodSync(config.dataDir, 0o700);
 const { source } = initToken();
 loadStore();
+await startWorker();
 backfillUsage(listSessions().map((s) => ({ sessionId: s.id, events: readEvents(s.id) })));
 server.listen(config.port, config.host, () => {
   console.log(`CCaaS ${VERSION} listening on http://${config.host}:${config.port}`);
   // The token itself is never logged. `./ccaas token` prints it.
   console.log(`Login token: ${source === "env" ? "taken from CCAAS_TOKEN" : `${source === "generated" ? "generated, " : ""}stored in ${config.dataDir}/token`}`);
+  console.log(config.claudeUser
+    ? `Claude Code runs as the user "${config.claudeUser}"; ${config.dataDir} is closed to it`
+    : "Claude Code runs as the server's own user and can read the server's data (no separate user configured)");
   void claudeStatus().then((s) => {
     console.log(`Claude Code: ${s.installed ? s.version : "NOT INSTALLED"}; ${s.loggedIn ? `logged in (${s.authMethod ?? "ok"})` : "not logged in yet"}`);
   });
@@ -538,6 +550,7 @@ server.listen(config.port, config.host, () => {
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
     stopAll();
+    stopWorker();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   });

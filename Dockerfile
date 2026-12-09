@@ -30,11 +30,14 @@ ARG CLAUDE_CODE_VERSION=latest
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
 
 COPY --from=build /src/dist /opt/ccaas
+COPY docker/entrypoint.sh /opt/ccaas/entrypoint.sh
 
-# Everything runs as the unprivileged "node" user (uid 1000). The three
-# directories below are the only writable places; compose mounts volumes on them.
-RUN mkdir -p /data /workspace && chown node:node /data /workspace
-USER node
+# Two unprivileged users. The server runs as "ccaas" and keeps /data to itself.
+# Claude Code runs as "node" (uid 1000) with /home/node and /workspace, and cannot
+# read /data. The entrypoint starts as root only to set this up (see entrypoint.sh).
+# The three directories are the only writable places; compose mounts volumes on them.
+RUN useradd --system --uid 990 --user-group --home-dir /data --shell /usr/sbin/nologin ccaas \
+ && mkdir -p /data /workspace && chown ccaas:ccaas /data && chmod 700 /data && chown node:node /workspace
 ENV HOME=/home/node \
     NODE_ENV=production \
     HOST=0.0.0.0 \
@@ -54,4 +57,5 @@ VOLUME ["/home/node", "/data", "/workspace"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD curl -fsS http://127.0.0.1:8787/api/v1/health || exit 1
+ENTRYPOINT ["/opt/ccaas/entrypoint.sh"]
 CMD ["node", "/opt/ccaas/server.js"]

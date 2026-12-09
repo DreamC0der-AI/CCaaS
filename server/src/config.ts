@@ -30,6 +30,12 @@ export const config = {
   workspaceRoot: resolve(env.CCAAS_WORKSPACE_DIR || "/workspace"),
   webDir: resolve(env.CCAAS_WEB_DIR || join(here, "web")),
   claudeBin: env.CLAUDE_BIN || "claude",
+  /**
+   * The operating-system user Claude Code runs as, when that is not the server's own
+   * (the Docker image's entrypoint sets it). The server then keeps its data folder to
+   * itself, and a turn cannot read or change it. Unset: one user for both.
+   */
+  claudeUser: env.CCAAS_CLAUDE_USER || undefined,
   claudeConfigDir: resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")),
   /** The container is the sandbox, so Claude Code runs without permission prompts by default. */
   permissionMode,

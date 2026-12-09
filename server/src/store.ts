@@ -83,7 +83,6 @@ function emit(id: string, m: LiveMessage): void {
 
 export function loadStore(): void {
   mkdirSync(sessionsDir(), { recursive: true });
-  mkdirSync(config.workspaceRoot, { recursive: true });
   for (const id of readdirSync(sessionsDir())) {
     if (!isSessionId(id)) continue;
     try {
@@ -132,18 +131,18 @@ export const getSession = (id: string) => sessions.get(id);
 export interface SessionOptions {
   title?: string; model?: string; permissionMode?: string; systemPrompt?: string; disabledConnectors?: string[];
   clientNote?: ClientNote; createdBy?: { id: string; name: string };
-  /** A folder that already exists, instead of a new one of the session's own. */
+  /** A folder chosen for the session, instead of one of its own. */
   cwd?: string;
 }
 
 /** The folder a session gets when none is chosen. It is deleted together with the session. */
+// Folders in the workspace are made and removed by the caller, through workspace.ts.
 export const ownFolder = (id: string) => join(config.workspaceRoot, id);
 
 export function createSession(opts: SessionOptions): SessionMeta {
   const id = randomUUID();
   const now = new Date().toISOString();
   const cwd = opts.cwd ?? ownFolder(id);
-  mkdirSync(cwd, { recursive: true });
   mkdirSync(dirOf(id), { recursive: true });
   const meta: SessionMeta = {
     id,
@@ -176,15 +175,13 @@ export function updateMeta(id: string, patch: Partial<SessionMeta>): SessionMeta
   return meta;
 }
 
-export function deleteSession(id: string, removeWorkspace: boolean): void {
+export function deleteSession(id: string): void {
   const meta = sessions.get(id);
   if (!meta) return;
   sessions.delete(id);
   emit(id, { kind: "deleted" });
   listeners.delete(id);
   rmSync(dirOf(id), { recursive: true, force: true });
-  // Only the session's own folder goes. A folder that was chosen for it may be shared.
-  if (removeWorkspace) rmSync(ownFolder(id), { recursive: true, force: true });
 }
 
 export function appendEvent(id: string, type: StoredEvent["type"], fields: Record<string, unknown>): StoredEvent {

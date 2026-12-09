@@ -2,13 +2,14 @@
 // output is copied into the session's event log and pushed to live subscribers.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { config } from "./config.js";
-import { changedFiles, listFiles } from "./files.js";
+import { changedFiles } from "./files.js";
 import { appendEvent, emitDelta, getSession, liveEvents, updateMeta } from "./store.js";
 import { recordUsage } from "./usage.js";
+import { asClaude, claudeEnv, listFiles } from "./workspace.js";
 
 /** A tool call that Claude Code asked permission for and that nobody has answered yet. */
 interface Ask { input: unknown; suggestions: any[]; open: OpenPermission }
@@ -26,24 +27,6 @@ const running = new Map<string, Turn>();
 
 export class TurnError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
-}
-
-/** Environment for Claude Code: ours, minus our own secrets and minus empty credentials. */
-function claudeEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  delete env.CCAAS_TOKEN;
-  for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) {
-    if (!env[key]) delete env[key];
-  }
-  env.DISABLE_AUTOUPDATER = "1";
-  return env;
-}
-
-/** Claude Code keeps each conversation as <config>/projects/<cwd-slug>/<session-id>.jsonl. */
-function claudeSessionExists(id: string): boolean {
-  const projects = join(config.claudeConfigDir, "projects");
-  if (!existsSync(projects)) return false;
-  return readdirSync(projects).some((p) => existsSync(join(projects, p, `${id}.jsonl`)));
 }
 
 // What Claude is told about its surroundings, added to its system prompt on every turn.
@@ -133,8 +116,10 @@ export function lastPrompt(id: string): { seq: number; text: string; attachments
 /**
  * Starts a turn. With `retry`, the session's last prompt and everything after it are
  * taken out of the conversation first, and this prompt takes its place.
+ * `resume` says whether Claude Code already has the session's conversation
+ * (conversationExists); the first turn creates it, later turns resume it.
  */
-export function startTurn(id: string, text: string, attachments: Attachment[] = [], retry = false, by?: Actor): number {
+export function startTurn(id: string, text: string, attachments: Attachment[], retry: boolean, resume: boolean, by?: Actor): number {
   const session = getSession(id);
   if (!session) throw new TurnError(404, "no such session", "session_not_found");
   if (running.has(id)) throw new TurnError(409, "this session is already running a turn", "session_busy");
@@ -173,7 +158,7 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
     args.push("--session-id", fresh);
   } else {
     // First turn creates the Claude Code conversation; later turns resume it.
-    args.push(claudeSessionExists(claudeId) ? "--resume" : "--session-id", claudeId);
+    args.push(resume ? "--resume" : "--session-id", claudeId);
   }
   // Last, because the option takes a list.
   if (session.disabledConnectors?.length) args.push("--disallowedTools", ...session.disabledConnectors.map(toolPrefix));
@@ -189,7 +174,7 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
   }
   updateMeta(id, { status: "running", turns: session.turns + (replaced ? 0 : 1) });
 
-  const child = spawn(config.claudeBin, args, {
+  const child = spawn(...asClaude(config.claudeBin, args), {
     cwd: session.cwd,
     env: claudeEnv(),
     stdio: ["pipe", "pipe", "pipe"],
@@ -362,7 +347,7 @@ export function stopAll(): void {
 
 function run(args: string[], timeoutMs: number): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile(config.claudeBin, args, { env: claudeEnv(), timeout: timeoutMs }, (err, stdout, stderr) => {
+    execFile(...asClaude(config.claudeBin, args), { env: claudeEnv(), timeout: timeoutMs }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: String(stdout), stderr: String(stderr) });
     });
   });

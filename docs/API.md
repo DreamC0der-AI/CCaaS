@@ -129,15 +129,25 @@ minute. The token routes refuse a client token, and otherwise it can do what the
 can, including reading and deleting sessions of other clients. There are no scopes or
 per-client sessions yet, and requests are not signed.
 
-**A client token is as powerful as the owner's login.** Treat it that way and give one
-only to a client you trust as much as yourself. Any token can run a turn, and Claude
-Code runs as the same user as the server, so a turn can read the server's data folder,
-including the owner's login token and the token list. The `403 owner_required` on the
-token routes therefore keeps an honest client from managing tokens by accident; it
-does not stop a client that sets out to. What client tokens give is identity in the
-log and the ability to end one client's access. If a token leaks or a client is no
-longer trusted, revoke it, and if that client may have run turns, also replace the
-login token (`./ccaas new-token`).
+**A client token cannot become the owner.** In the Docker image the server and Claude
+Code run as two operating-system users. The server's data folder (the login token, the
+token list, the session logs, login mails) belongs to the server's user alone, so a
+turn, whoever started it, cannot read or change it, and the server hands a turn none
+of its own settings. Everything the server does inside the workspace (files, folders,
+git) it does as Claude's user, so a link planted in a working folder leads nowhere
+Claude could not go itself. The `403 owner_required` on the token routes is therefore a
+real limit, and revoking a token ends that client's access.
+`node scripts/isolation-test.mjs` checks all of this against a running container.
+`GET /status` reports it as `isolation.separateUser`; it is `false` when the server
+runs outside the image (`npm run dev`) or the container was not started the way
+`compose.yaml` starts it, and then a turn can read the login token, and a client token
+is as powerful as the owner.
+
+What a client token can still do is a lot: open, change and delete every session, of
+any client, and run turns. All turns run as the same user, so a turn can read and
+change every session's working folder, Claude Code's own conversation history, and
+the Claude Code login the container uses. Give a token only to a client you would let
+do that. Scopes per token and a workspace per client are not built.
 
 ## Other origins (CORS)
 
@@ -188,9 +198,13 @@ is logged in and what a session may be set to.
   "clientNotes": ["none", "web"],
   "models": [{ "id": "claude-fable-5-2", "label": "Fable 5.2" }, { "id": "claude-opus-5-5", "label": "Opus 5.5" }],
   "connectors": [{ "name": "notion", "status": "connected" }],
-  "workspaceRoot": "/workspace"
+  "workspaceRoot": "/workspace",
+  "isolation": { "separateUser": true }
 }
 ```
+
+- `isolation.separateUser` is true when Claude Code runs as an operating-system user
+  of its own and cannot read the server's data (see [Client tokens](#client-tokens)).
 
 - `models` is only the list the web page offers. A session accepts any model id Claude
   Code accepts. `defaults.model: null` means Claude Code's own default.
@@ -632,12 +646,11 @@ Things a client author should know about the current version:
 - **The event stream is not paged.** It replays everything after `after` before it
   goes live. A client that wants a long history in pieces reads it with
   `GET …/events?limit=` first and opens the stream from the last `seq`.
-- **Every token reaches everything.** Client tokens give identity and revocation, not
-  isolation: any client can read, change and delete any session, and through a turn it
-  can read the server's own data folder, the owner's login token included (see
-  [Client tokens](#client-tokens)). There are no scopes, and requests are not signed
-  or encrypted beyond HTTPS. Confining a client needs Claude Code to run as a different
-  user than the server, which is not done yet.
+- **Every token reaches every session.** Any client can read, change and delete any
+  session, and its turns can read every session's working folder and the Claude Code
+  login. What a turn cannot reach is the server's own data folder, so a client cannot
+  read tokens or make itself the owner (see [Client tokens](#client-tokens)). There
+  are no scopes, and requests are not signed or encrypted beyond HTTPS.
 - **A cross-origin front end cannot use the cookie**, so it has to keep its token in
   the page and cannot use `EventSource`, `<img src>` or `<iframe src>` against the API
   directly. See [Other origins](#other-origins-cors).
@@ -646,6 +659,13 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**Unreleased**
+
+- Claude Code runs as a user of its own in the Docker image, and the server's data
+  folder is closed to it. `GET /status` has `isolation.separateUser`. No route changed.
+  New error code `worker_unavailable` (`503`): the process that works in the workspace
+  for the server is not running; it is started again on the next request.
 
 **0.2.0** (API `v1`)
 

@@ -10,7 +10,7 @@ small: one container, one user, one login token.
 ```
  browser / agent ──HTTP + token──▶  CCaaS server ──spawns──▶  claude -p (headless)
                                     (port 8787)               one working folder per session
-                └──────────────── one Docker container, non-root, resource-limited ─────────┘
+                └──────────── one Docker container, two users inside, resource-limited ─────┘
 ```
 
 ## Quick start
@@ -119,9 +119,11 @@ On a server with direct internet access none of this is needed.
 - **Headless browser**: the image has Chromium with Latin, CJK and emoji fonts, and
   sessions are told about it, so Claude can render a page or chart to a PNG or PDF and
   check its own pages.
-- **Sandbox**: the container runs as a non-root user with a read-only root
-  filesystem, all Linux capabilities dropped, no privilege escalation, and memory,
-  CPU and process limits. Only three volumes are writable.
+- **Sandbox**: a read-only root filesystem, no privilege escalation, and memory, CPU
+  and process limits. Only three volumes are writable. Inside, the server and Claude
+  Code are two unprivileged users: the server (`ccaas`) keeps `/data` to itself, and
+  Claude Code (`node`) has `/home/node` and `/workspace`, no Linux capabilities, and
+  cannot read `/data`. See [Security notes](#security-notes-for-v1).
 
 ## Commands
 
@@ -140,7 +142,7 @@ On a server with direct internet access none of this is needed.
 | `./ccaas revoke-token <id>` | End a client's token |
 | `./ccaas logs` | Follow the server log |
 | `./ccaas claude [args]` | Interactive Claude Code in the container |
-| `./ccaas shell` | A shell in the container |
+| `./ccaas shell` | A shell in the container, as Claude's user (`node`) |
 | `./ccaas build-multiarch [image:tag]` | Build for linux/amd64 and linux/arm64, pushing if a tag is given |
 
 ## Settings
@@ -215,20 +217,32 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 
 - The port is bound to `127.0.0.1`. The token travels in plain HTTP there, so to reach
   CCaaS from another machine use `./ccaas https`, not the plain port.
-- A session can read `/data`, and so the login-mail outbox. With `CCAAS_SMTP_URL` set,
-  nothing is written there.
 - Sessions run with `bypassPermissions` unless you pick "Ask first": Claude Code can run
   any command *inside the container* without asking. The container is the boundary. It
   has outbound internet. "Ask first" is a convenience for watching a session step by
   step, not a second sandbox.
-- Claude Code runs as the same Linux user as the CCaaS server, so a session can read
-  the container's own data, including the login token and the Claude login. Treat
-  whoever holds the token, and anything a session is told to do, as having full
-  control of the container.
+- The server and Claude Code are two Linux users. A turn cannot read or change `/data`
+  (the login token, client tokens, session logs, the login-mail outbox), cannot signal
+  or inspect the server process, and gets none of the server's settings (`CCAAS_*`) in
+  its environment. The container starts as root with five capabilities (CHOWN, SETUID,
+  SETGID, SETPCAP, KILL) and nothing else; the entrypoint hands `/data` to the server's
+  user and starts the server as that user with three of them (SETUID, SETGID, KILL), which
+  it needs to start and stop Claude Code as the other user. Claude Code gets none.
+  `node scripts/isolation-test.mjs http://localhost:8787 "$(./ccaas token)" --turns`
+  checks this in the running container, with one real turn.
+- All turns share one user. A turn can read and change every session's working folder,
+  Claude Code's conversation history, and the Claude Code login in `/home/node`. A
+  client token can therefore see other clients' work, though not the server's data.
+- `docker exec` enters the container as root (with only the capabilities above). Use
+  `./ccaas shell`, `./ccaas claude` and `./ccaas login`, which enter as `node`; a plain
+  `docker exec ccaas-ccaas-1 claude auth login` would not find the login.
+- Upgrading from a version with one user: start with this version's `compose.yaml`
+  (`./ccaas up`). The first start hands the existing `/data` to the server's user;
+  sessions, history and the Claude Code login are kept.
 - HTML written by a session is rendered with a `Content-Security-Policy: sandbox` header,
   so its scripts run in an origin of their own and cannot use your login. Such a page can
   still load things from the internet, like any web page.
-- One token, one user. No per-agent identities yet.
+- Client tokens have names and can be revoked, but no scopes: each reaches every session.
 
 ## Development
 
