@@ -17,7 +17,7 @@ url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
 
 # Calls the API from inside the container with the owner's login token: api METHOD PATH [JSON]
 api() {
-  as_server -T ccaas sh -c 'curl -sS -X "$1" -H "Authorization: Bearer ${CCAAS_TOKEN:-$(cat /data/token)}" ${3:+-H "Content-Type: application/json" -d "$3"} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$@"
+  as_server -T ccaas sh -c 'printf "Authorization: Bearer %s\n" "${CCAAS_TOKEN:-$(cat /data/token)}" | curl -sS -X "$1" -H @- ${3:+-H "Content-Type: application/json" -d "$3"} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$@"
 }
 
 need_docker() {

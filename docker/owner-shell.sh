@@ -11,9 +11,10 @@ drop="--clear-groups --inh-caps=-all --bounding-set=-all"
 
 gateway=""
 if [ "${1:-}" = claude ]; then
-  # Asked as the server's user, which alone can read the owner's token.
+  # Asked as the server's user, which alone can read the owner's token. The token goes to
+  # curl on its input (printf is part of the shell), never on a command line.
   gateway=$(setpriv --reuid ccaas --regid ccaas $drop sh -c \
-    'curl -sS --noproxy "*" -X POST -H "Authorization: Bearer ${CCAAS_TOKEN:-$(cat /data/token)}" -H "Content-Type: application/json" -d "{}" "http://127.0.0.1:${PORT:-8787}/api/v1/gateway/keys"' \
+    'printf "Authorization: Bearer %s\n" "${CCAAS_TOKEN:-$(cat /data/token)}" | curl -sS --noproxy "*" -X POST -H @- -H "Content-Type: application/json" -d "{}" "http://127.0.0.1:${PORT:-8787}/api/v1/gateway/keys"' \
     | jq -r '(.env // {}) | to_entries[] | "\(.key)=\(.value)"' 2>/dev/null || true)
 fi
 
