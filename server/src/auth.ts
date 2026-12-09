@@ -2,7 +2,9 @@
 // - the login token: one long-lived secret (`./ccaas token`). It belongs to the owner;
 // - tokens issued after an email-link login: random, valid for 30 days, stored hashed. Also the owner;
 // - client tokens: one per named client (a front end, a CLI, an agent), made and revoked
-//   by the owner, stored hashed. They can do everything except manage tokens.
+//   by the owner, stored hashed. The token routes refuse them, but that is not a security
+//   boundary: a turn runs Claude Code as this server's user and can read the data folder,
+//   the login token included. Client tokens give identity and revocation, not confinement.
 // Browser: the token is kept in an HttpOnly cookie. Agents: Authorization: Bearer <token>.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

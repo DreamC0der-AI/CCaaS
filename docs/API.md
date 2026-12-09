@@ -125,9 +125,19 @@ the token's id and `name` as it was at that time:
 - `by` on a `permission_response` event for an approval it answered.
 
 `lastUsedAt` is the time of the token's last call, written to disk at most once a
-minute. A client token cannot make, list or revoke tokens, and otherwise can do what
-the owner can, including reading and deleting sessions of other clients. There are no
-scopes or per-client sessions yet, and requests are not signed.
+minute. The token routes refuse a client token, and otherwise it can do what the owner
+can, including reading and deleting sessions of other clients. There are no scopes or
+per-client sessions yet, and requests are not signed.
+
+**A client token is as powerful as the owner's login.** Treat it that way and give one
+only to a client you trust as much as yourself. Any token can run a turn, and Claude
+Code runs as the same user as the server, so a turn can read the server's data folder,
+including the owner's login token and the token list. The `403 owner_required` on the
+token routes therefore keeps an honest client from managing tokens by accident; it
+does not stop a client that sets out to. What client tokens give is identity in the
+log and the ability to end one client's access. If a token leaks or a client is no
+longer trusted, revoke it, and if that client may have run turns, also replace the
+login token (`./ccaas new-token`).
 
 ## Other origins (CORS)
 
@@ -623,8 +633,11 @@ Things a client author should know about the current version:
   goes live. A client that wants a long history in pieces reads it with
   `GET …/events?limit=` first and opens the stream from the last `seq`.
 - **Every token reaches everything.** Client tokens give identity and revocation, not
-  isolation: any client can read, change and delete any session. There are no scopes,
-  and requests are not signed or encrypted beyond HTTPS.
+  isolation: any client can read, change and delete any session, and through a turn it
+  can read the server's own data folder, the owner's login token included (see
+  [Client tokens](#client-tokens)). There are no scopes, and requests are not signed
+  or encrypted beyond HTTPS. Confining a client needs Claude Code to run as a different
+  user than the server, which is not done yet.
 - **A cross-origin front end cannot use the cookie**, so it has to keep its token in
   the page and cannot use `EventSource`, `<img src>` or `<iframe src>` against the API
   directly. See [Other origins](#other-origins-cors).

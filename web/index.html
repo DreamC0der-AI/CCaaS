@@ -168,7 +168,7 @@
 
   <dialog id="tokens" class="dialog wide">
     <h2>API tokens</h2>
-    <p class="hint">Give each client of the API (another front end, a CLI, an agent) a token of its own. What it does is recorded under its name, and its token can be revoked without touching the others. A client token can do everything except manage tokens.</p>
+    <p class="hint">Give each client of the API (another front end, a CLI, an agent) a token of its own. What it does is recorded under its name, and its token can be revoked without touching the others. Give one only to a client you trust as much as yourself: a client token can do what you can, and a turn it runs can read the server's own files.</p>
     <div id="tokens-body"></div>
     <form id="tokens-form" class="row">
       <input id="tokens-name" type="text" maxlength="60" placeholder="Name of the client, for example: my-cli" spellcheck="false">
