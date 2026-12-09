@@ -9,10 +9,16 @@
 <body>
   <div id="login" class="login" hidden>
     <form id="login-form" class="login-card">
-      <h1>CCaaS</h1>
+      <h1><span class="mark" data-icon="sparkle"></span>CCaaS</h1>
       <p>Claude Code as a Service. Enter the login token to continue.</p>
+      <div id="login-email-box" class="login-part" hidden>
+        <input id="login-email" type="email" autocomplete="email" placeholder="Your email address">
+        <button id="login-email-send" type="button" class="primary">Email me a login link</button>
+        <p id="login-email-note" class="hint" hidden></p>
+        <p class="hint or">or use the login token</p>
+      </div>
       <input id="login-token" type="password" autocomplete="current-password" placeholder="Login token" required>
-      <button type="submit" class="primary">Log in</button>
+      <button type="submit" id="login-submit" class="primary">Log in</button>
       <p id="login-error" class="error" hidden></p>
       <p class="hint">Find the token with <code>./ccaas token</code> on the machine that runs the container.</p>
     </form>
@@ -20,65 +26,158 @@
 
   <div id="app" class="app" hidden>
     <aside class="sidebar">
-      <div class="brand">CCaaS</div>
-      <button id="new-session" class="primary">+ New session</button>
+      <div class="brand"><span class="mark" data-icon="sparkle"></span>CCaaS</div>
+      <button id="new-session" class="nav-btn" data-icon="plus">New session</button>
+      <button id="toggle-board" class="nav-btn" data-icon="columns" title="Show up to four sessions next to each other. Click sessions in the list to add or remove them.">Side by side</button>
+      <button id="nav-artifacts" class="nav-btn" data-icon="grid" title="What Claude made in the open session, and its working folder">Artifacts</button>
       <input id="session-search" class="search" type="search" placeholder="Search sessions">
       <nav id="session-list" class="session-list"></nav>
-      <div class="sidebar-foot">
-        <div id="claude-status" class="status"></div>
-        <button id="logout" class="link">Log out</button>
+      <div class="account">
+        <div id="account-menu" class="menu" hidden>
+          <div id="claude-status" class="menu-head status"></div>
+          <button id="menu-settings" class="menu-item" data-icon="sliders" title="Instructions, working folder, git and connectors of the open session">Session settings</button>
+          <button id="raw" class="menu-item" data-icon="braces" title="Show every event exactly as Claude Code emitted it" aria-pressed="false">Raw events</button>
+          <button id="usage-open" class="menu-item" data-icon="barChart">Usage</button>
+          <button id="tokens-open" class="menu-item" data-icon="key" title="A token of its own for each program or front end that uses the API">API tokens</button>
+          <button id="theme" class="menu-item" data-icon="sun" title="Light, dark, or follow the system"><span id="theme-label"></span></button>
+          <div class="menu-sep"></div>
+          <button id="logout" class="menu-item" data-icon="logout">Log out</button>
+        </div>
+        <button id="account-btn" class="account-btn" title="Account and settings" aria-haspopup="menu" aria-expanded="false">
+          <span class="avatar" data-icon="user"></span>
+          <span class="account-text"><span class="account-name">Account &amp; settings</span><span id="account-sub" class="account-sub"></span></span>
+          <span class="account-chev" data-icon="chevronsUpDown"></span>
+        </button>
       </div>
     </aside>
 
     <main class="main" id="main">
       <header class="topbar">
-        <button id="toggle-sidebar" class="icon" title="Sessions">☰</button>
-        <div id="session-title" class="title" title="Double-click to rename">No session selected</div>
+        <button id="toggle-sidebar" class="iconbtn phone-only" data-icon="menu" title="Sessions"></button>
+        <div id="session-title" class="title" title="Double-click to rename">New session</div>
         <span id="session-info" class="info"></span>
-        <label class="raw-toggle" title="Show every event exactly as Claude Code emitted it"><input id="raw" type="checkbox"> Raw</label>
-        <button id="toggle-files" class="ghost" hidden>Files</button>
+        <span class="spacer"></span>
+        <button id="settings-open" class="iconbtn embed-only" data-icon="sliders" title="Session settings: instructions, working folder, git, connectors"></button>
+        <button id="toggle-files" class="iconbtn embed-only" data-icon="grid" title="Artifacts and files"></button>
+        <button id="embed-open" class="iconbtn embed-only" data-icon="external" title="Open this session alone"></button>
+        <button id="embed-close" class="iconbtn embed-only" data-icon="x" title="Remove from this view"></button>
       </header>
       <div id="banner" class="banner" hidden></div>
       <div id="messages" class="messages"></div>
-      <div id="working" class="working" hidden><span class="spinner"></span><span id="working-text">Working…</span></div>
-      <form id="composer" class="composer">
-        <div class="composer-box">
-          <div id="attachments" class="chips" hidden></div>
-          <textarea id="prompt" rows="1" placeholder="Message Claude Code…"></textarea>
-          <div class="composer-row">
-            <button id="attach" type="button" class="ghost" title="Attach files (or drop or paste them)">＋ Attach</button>
-            <span class="hint">Enter to send · Shift+Enter for a new line</span>
-            <button id="send" type="submit" class="primary">Send</button>
-            <button id="stop" type="button" class="danger-btn" hidden>Stop</button>
+      <div class="dock">
+        <button id="to-bottom" class="to-bottom" data-icon="arrowDown" title="Scroll to the latest" hidden></button>
+        <div id="working" class="working" hidden><span class="spinner"></span><span id="working-text">Working…</span></div>
+        <form id="composer" class="composer">
+          <div class="composer-box">
+            <div id="editing" class="editing" hidden>
+              <span>Editing your last message. Sending replaces it and Claude's reply; files Claude changed stay as they are.</span>
+              <button id="editing-cancel" type="button" class="textbtn">Cancel</button>
+            </div>
+            <div id="attachments" class="attachments" hidden></div>
+            <textarea id="prompt" rows="1" placeholder="Message Claude Code…"></textarea>
+            <div class="composer-row">
+              <button id="attach" type="button" class="iconbtn" data-icon="plus" title="Attach files (or drop or paste them)"></button>
+              <span class="spacer"></span>
+              <select id="mode" class="pick" title="Bypass permissions: Claude Code runs tools without asking. Ask first: you allow or deny each tool call that needs permission."></select>
+              <select id="model" class="pick" title="Model for this session. A change applies from the next message."></select>
+              <button id="send" type="submit" class="send" data-icon="arrowUp" title="Send (Enter)"></button>
+              <button id="stop" type="button" class="send" title="Stop" hidden><span class="stop-square"></span></button>
+            </div>
           </div>
-        </div>
-        <input id="file-input" type="file" multiple hidden>
-      </form>
+          <input id="file-input" type="file" multiple hidden>
+        </form>
+        <div id="suggest" class="suggest"></div>
+        <p class="composer-note">Enter sends, Shift+Enter starts a new line. Claude Code works in this session's own folder in the sandbox.</p>
+      </div>
       <div id="drop" class="drop" hidden><div>Drop files to attach them</div></div>
     </main>
 
-    <aside id="files" class="files" hidden>
-      <header class="files-head">
-        <strong>Files</strong>
-        <span id="files-count" class="info"></span>
-        <span class="spacer"></span>
-        <button id="files-upload" class="ghost" title="Upload into the working folder">Upload</button>
-        <button id="files-refresh" class="ghost" title="Refresh">↻</button>
-        <button id="files-close" class="ghost" title="Close">✕</button>
-      </header>
-      <div id="files-list" class="files-list"></div>
-      <div id="preview" class="preview" hidden>
-        <header class="files-head">
-          <strong id="preview-name"></strong>
+    <section id="board" class="board" hidden>
+      <div class="board-bar"><button id="board-menu" class="iconbtn" data-icon="menu" title="Sessions"></button><strong>Side by side</strong></div>
+      <div id="board-cols" class="board-cols"></div>
+    </section>
+
+    <aside id="side" class="side" hidden>
+      <div id="files-view" class="side-view">
+        <header class="side-head">
+          <div class="tabs">
+            <button id="tab-artifacts" class="tab" title="What Claude made in this session">Artifacts</button>
+            <button id="tab-files" class="tab" title="Everything in the session's working folder">All files</button>
+          </div>
           <span class="spacer"></span>
-          <a id="preview-download" class="ghost-link">Download</a>
-          <button id="preview-close" class="ghost">✕</button>
+          <button id="files-refresh" class="iconbtn" data-icon="refresh" title="Refresh"></button>
+          <button id="files-close" class="iconbtn" data-icon="x" title="Back to the chat"></button>
         </header>
-        <div id="preview-body" class="preview-body"></div>
+        <div id="files-list" class="files-list"></div>
       </div>
-      <input id="files-input" type="file" multiple hidden>
+      <div id="viewer" class="side-view" hidden>
+        <header class="side-head">
+          <button id="viewer-back" class="iconbtn" data-icon="chevronLeft" title="Back"></button>
+          <strong id="viewer-name"></strong>
+          <span class="spacer"></span>
+          <button id="viewer-mode" class="textbtn" hidden>Source</button>
+          <button id="viewer-refresh" class="iconbtn" data-icon="refresh" title="Reload"></button>
+          <a id="viewer-tab" class="iconbtn" data-icon="external" title="Open in a new tab" target="_blank" rel="noopener noreferrer" hidden></a>
+          <a id="viewer-download" class="iconbtn" data-icon="download" title="Download"></a>
+          <button id="viewer-close" class="iconbtn" data-icon="x" title="Back to the chat"></button>
+        </header>
+        <div id="viewer-body" class="viewer-body"></div>
+      </div>
     </aside>
   </div>
+  <div id="backdrop" class="backdrop"></div>
+
+  <dialog id="settings" class="dialog">
+    <form id="settings-form" method="dialog">
+      <h2>Session settings</h2>
+      <label>Title <input id="set-title" type="text" maxlength="120"></label>
+      <label>Instructions for Claude (added to its system prompt on every turn)
+        <textarea id="set-prompt" rows="5" placeholder="For example: Answer in Chinese. Keep changes small and explain them."></textarea>
+      </label>
+      <label>Working folder
+        <input id="set-cwd" type="text" spellcheck="false">
+        <span id="set-cwd-hint" class="hint"></span>
+      </label>
+      <div class="field">
+        <div>Git repository</div>
+        <div id="set-git" class="hint"></div>
+        <div class="row">
+          <input id="set-git-url" type="text" spellcheck="false" placeholder="https://github.com/owner/repo.git">
+          <input id="set-git-branch" type="text" spellcheck="false" placeholder="branch (optional)">
+          <button id="set-git-clone" type="button">Clone</button>
+        </div>
+      </div>
+      <div class="field">
+        <div>Connectors this session may use</div>
+        <div id="set-connectors" class="checks"></div>
+      </div>
+      <p id="set-error" class="error" hidden></p>
+      <div class="dialog-foot">
+        <button type="button" id="set-cancel">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="usage" class="dialog wide">
+    <h2>Usage by day</h2>
+    <p class="hint">What Claude Code reports for each finished turn, at API prices. With a Claude subscription this is not what you are billed; it shows how much was used. Deleted sessions stay counted.</p>
+    <div id="usage-body"></div>
+    <div class="dialog-foot"><button type="button" id="usage-close">Close</button></div>
+  </dialog>
+
+  <dialog id="tokens" class="dialog wide">
+    <h2>API tokens</h2>
+    <p class="hint">Give each client of the API (another front end, a CLI, an agent) a token of its own. What it does is recorded under its name, and its token can be revoked without touching the others. Give one only to a client you trust as much as yourself: a client token can do what you can, and a turn it runs can read the server's own files.</p>
+    <div id="tokens-body"></div>
+    <form id="tokens-form" class="row">
+      <input id="tokens-name" type="text" maxlength="60" placeholder="Name of the client, for example: my-cli" spellcheck="false">
+      <button type="submit" class="primary">Create token</button>
+    </form>
+    <p id="tokens-error" class="error" hidden></p>
+    <div class="dialog-foot"><button type="button" id="tokens-close">Close</button></div>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>

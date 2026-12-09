@@ -11,6 +11,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 export const PERMISSION_MODES = ["bypassPermissions", "acceptEdits", "dontAsk", "plan", "default"] as const;
 
+/** The models the web client offers. Any other model id can still be set through the API. */
+export const MODELS = [
+  { id: "claude-fable-5-2", label: "Fable 5.2" },
+  { id: "claude-opus-5-5", label: "Opus 5.5" },
+] as const;
+
 const permissionMode = env.CCAAS_PERMISSION_MODE || "bypassPermissions";
 if (!(PERMISSION_MODES as readonly string[]).includes(permissionMode)) {
   throw new Error(`CCAAS_PERMISSION_MODE must be one of ${PERMISSION_MODES.join(", ")}`);
@@ -34,4 +40,16 @@ export const config = {
   /** Set when the site is served over HTTPS, so the login cookie is marked Secure. */
   secureCookie: env.CCAAS_SECURE_COOKIE === "1",
   token: env.CCAAS_TOKEN || undefined,
+  /**
+   * Origins of other web front ends that may call the API from a browser, separated by
+   * commas (https://app.example.com,http://localhost:3000), or * for any. Unset: none.
+   */
+  corsOrigins: (env.CCAAS_CORS_ORIGINS ?? "").split(",").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean),
+  /** Email-link login: the one address that may log in. Unset turns the feature off. */
+  loginEmail: env.CCAAS_LOGIN_EMAIL?.trim() || undefined,
+  /** Where login mails are sent through, e.g. smtps://user:password@smtp.example.com. Unset: written to <data>/outbox. */
+  smtpUrl: env.CCAAS_SMTP_URL || undefined,
+  mailFrom: env.CCAAS_MAIL_FROM || "CCaaS <ccaas@localhost>",
+  /** The address people open, used in login links. */
+  publicUrl: (env.CCAAS_PUBLIC_URL || "http://localhost:8787").replace(/\/+$/, ""),
 };

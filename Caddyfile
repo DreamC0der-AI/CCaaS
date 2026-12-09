@@ -1,0 +1,21 @@
+# HTTPS in front of CCaaS. Started by `./ccaas https`.
+#
+# CCAAS_SITE is the name people open. With the default, `localhost`, Caddy makes its
+# own certificate, which the browser warns about once. With a real domain that points
+# at this machine (and ports 80 and 443 reachable), Caddy gets a public certificate
+# by itself.
+{
+	admin off
+}
+
+{$CCAAS_SITE:localhost} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy ccaas:8787 {
+		# The event stream must be passed on as it arrives, not in batches.
+		flush_interval -1
+	}
+}

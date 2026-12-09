@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { config } from "./config.js";
 
 export class FileError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 
 export interface FileEntry { path: string; size: number; mtime: string }
@@ -74,7 +74,7 @@ export type SendMode = "inline" | "download" | "render";
 export async function sendFile(res: ServerResponse, root: string, segments: string[], mode: SendMode): Promise<void> {
   const path = resolveInside(root, segments);
   const info = await stat(path).catch(() => undefined);
-  if (!info?.isFile() || !(await isInside(root, path))) throw new FileError(404, "no such file");
+  if (!info?.isFile() || !(await isInside(root, path))) throw new FileError(404, "no such file", "file_not_found");
   const ext = extname(path).toLowerCase();
   let type = "text/plain; charset=utf-8";
   let csp = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
@@ -113,7 +113,7 @@ export async function receiveFile(
   let path = resolveInside(root, segments);
   const limit = config.maxUploadMb * 1024 * 1024;
   if (Number(req.headers["content-length"] ?? 0) > limit) {
-    throw new FileError(413, `file is larger than ${config.maxUploadMb} MB`);
+    throw new FileError(413, `file is larger than ${config.maxUploadMb} MB`, "file_too_large");
   }
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
@@ -139,7 +139,7 @@ export async function receiveFile(
       async function* (source) {
         for await (const chunk of source) {
           size += (chunk as Buffer).length;
-          if (size > limit) throw new FileError(413, `file is larger than ${config.maxUploadMb} MB`);
+          if (size > limit) throw new FileError(413, `file is larger than ${config.maxUploadMb} MB`, "file_too_large");
           yield chunk;
         }
       },
@@ -158,7 +158,7 @@ export async function receiveFile(
 export async function removeFile(root: string, segments: string[]): Promise<void> {
   const path = resolveInside(root, segments);
   const info = await lstat(path).catch(() => undefined);
-  if (!info) throw new FileError(404, "no such file");
+  if (!info) throw new FileError(404, "no such file", "file_not_found");
   if (!(await isInside(root, dirname(path)))) throw new FileError(400, "bad file path");
   await rm(path, { recursive: info.isDirectory(), force: true });
 }
@@ -174,7 +174,7 @@ export async function checkAttachments(root: string, paths: unknown): Promise<Fi
     const segments = p.split("/");
     const abs = resolveInside(root, segments);
     const info = await stat(abs).catch(() => undefined);
-    if (!info?.isFile() || !(await isInside(root, abs))) throw new FileError(400, `attachment not found: ${p}`);
+    if (!info?.isFile() || !(await isInside(root, abs))) throw new FileError(400, `attachment not found: ${p}`, "attachment_not_found");
     out.push({ path: segments.join("/"), size: info.size, mtime: info.mtime.toISOString() });
   }
   return out;

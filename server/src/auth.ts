@@ -1,7 +1,13 @@
-// Login token: one shared secret for the web client and for API callers.
-// Browser: POST /api/login stores it in an HttpOnly cookie. Agents: Authorization: Bearer <token>.
+// Three kinds of token let a request in:
+// - the login token: one long-lived secret (`./ccaas token`). It belongs to the owner;
+// - tokens issued after an email-link login: random, valid for 30 days, stored hashed. Also the owner;
+// - client tokens: one per named client (a front end, a CLI, an agent), made and revoked
+//   by the owner, stored hashed. The token routes refuse them, but that is not a security
+//   boundary: a turn runs Claude Code as this server's user and can read the data folder,
+//   the login token included. Client tokens give identity and revocation, not confinement.
+// Browser: the token is kept in an HttpOnly cookie. Agents: Authorization: Bearer <token>.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { config } from "./config.js";
@@ -34,22 +40,153 @@ export function tokenMatches(candidate: unknown): boolean {
   return timingSafeEqual(digest(candidate), digest(token));
 }
 
-export function isAuthorized(req: IncomingMessage): boolean {
-  const header = req.headers.authorization;
-  if (header?.startsWith("Bearer ")) return tokenMatches(header.slice(7).trim());
-  const cookies = req.headers.cookie;
-  if (!cookies) return false;
-  for (const part of cookies.split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === COOKIE) {
-      return tokenMatches(decodeURIComponent(part.slice(i + 1).trim()));
-    }
+// --- tokens issued by email-link login ---
+
+export const ISSUED_TTL_SEC = 60 * 60 * 24 * 30;
+const issuedFile = () => join(config.dataDir, "logins.json");
+/** sha256 of the token → expiry time (ms). */
+let issued: Record<string, number> | undefined;
+
+function loadIssued(): Record<string, number> {
+  if (!issued) {
+    try { issued = JSON.parse(readFileSync(issuedFile(), "utf8")); } catch { issued = {}; }
   }
-  return false;
+  return issued!;
 }
 
-export function loginCookie(value: string, maxAgeSec: number): string {
-  const secure = config.secureCookie ? "; Secure" : "";
+function saveIssued(): void {
+  const now = Date.now();
+  for (const [hash, expires] of Object.entries(issued!)) if (expires < now) delete issued![hash];
+  writeFileSync(issuedFile() + ".tmp", JSON.stringify(issued), { mode: 0o600 });
+  renameSync(issuedFile() + ".tmp", issuedFile());
+}
+
+export function issueToken(): { token: string; expiresAt: string } {
+  const value = randomBytes(32).toString("base64url");
+  const expires = Date.now() + ISSUED_TTL_SEC * 1000;
+  loadIssued()[digest(value).toString("hex")] = expires;
+  saveIssued();
+  return { token: value, expiresAt: new Date(expires).toISOString() };
+}
+
+function issuedTokenValid(candidate: string): boolean {
+  const expires = loadIssued()[digest(candidate).toString("hex")];
+  return expires !== undefined && expires > Date.now();
+}
+
+/** Ends an email-link login. The long-lived login token is not affected. */
+export function revokeToken(candidate: string | undefined): void {
+  if (!candidate || !(digest(candidate).toString("hex") in loadIssued())) return;
+  delete issued![digest(candidate).toString("hex")];
+  saveIssued();
+}
+
+// --- client tokens ---
+
+/** Who a request comes from. `id` is "owner" or a client token's id. */
+export interface Identity { kind: "owner" | "client"; id: string; name: string }
+export const OWNER: Identity = { kind: "owner", id: "owner", name: "owner" };
+
+export interface ClientToken { id: string; name: string; createdAt: string; lastUsedAt?: string }
+interface StoredClient extends ClientToken { hash: string }
+
+const clientsFile = () => join(config.dataDir, "clients.json");
+let clients: StoredClient[] | undefined;
+let clientsSavedAt = 0;
+
+function loadClients(): StoredClient[] {
+  if (!clients) {
+    try { clients = JSON.parse(readFileSync(clientsFile(), "utf8")); } catch { clients = []; }
+    if (!Array.isArray(clients)) clients = [];
+  }
+  return clients!;
+}
+
+function saveClients(): void {
+  writeFileSync(clientsFile() + ".tmp", JSON.stringify(clients, null, 2), { mode: 0o600 });
+  renameSync(clientsFile() + ".tmp", clientsFile());
+  clientsSavedAt = Date.now();
+}
+
+const publicClient = ({ id, name, createdAt, lastUsedAt }: StoredClient): ClientToken => ({ id, name, createdAt, lastUsedAt });
+
+export const listClientTokens = (): ClientToken[] => loadClients().map(publicClient);
+
+export const MAX_CLIENT_TOKENS = 200;
+
+/** Makes a token for a named client. The secret is returned once and only its hash is kept. */
+export function createClientToken(name: string): { token: ClientToken; secret: string } {
+  const secret = `ccaas_${randomBytes(32).toString("base64url")}`;
+  const entry: StoredClient = {
+    id: `tok_${randomBytes(6).toString("hex")}`,
+    name,
+    createdAt: new Date().toISOString(),
+    hash: digest(secret).toString("hex"),
+  };
+  loadClients().push(entry);
+  saveClients();
+  return { token: publicClient(entry), secret };
+}
+
+export function revokeClientToken(id: string): boolean {
+  const list = loadClients();
+  const i = list.findIndex((c) => c.id === id);
+  if (i < 0) return false;
+  list.splice(i, 1);
+  saveClients();
+  return true;
+}
+
+function clientOf(candidate: string): StoredClient | undefined {
+  const hash = digest(candidate).toString("hex");
+  const client = loadClients().find((c) => c.hash === hash);
+  if (client) {
+    client.lastUsedAt = new Date().toISOString();
+    // Written at most once a minute; the exact time of the last call is not worth a write per request.
+    if (Date.now() - clientsSavedAt > 60_000) { try { saveClients(); } catch { /* next time */ } }
+  }
+  return client;
+}
+
+/** Whose token this is, or undefined when it is not a valid token. */
+export function identifyToken(candidate: unknown): Identity | undefined {
+  if (typeof candidate !== "string" || !candidate) return undefined;
+  if (tokenMatches(candidate) || issuedTokenValid(candidate)) return OWNER;
+  const client = clientOf(candidate);
+  return client ? { kind: "client", id: client.id, name: client.name } : undefined;
+}
+
+/**
+ * A request from a page of another origin (the browser says so in `Origin`). Such a
+ * request must carry its token in the Authorization header: the cookie is not taken
+ * from it, so no other site can act with the login of this one.
+ */
+function crossOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  try { return new URL(origin).host !== req.headers.host; } catch { return true; }
+}
+
+/** The token a request carries, from the Authorization header or the cookie. */
+export function requestToken(req: IncomingMessage): string | undefined {
+  const header = req.headers.authorization;
+  if (header?.startsWith("Bearer ")) return header.slice(7).trim();
+  if (crossOrigin(req)) return undefined;
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === COOKIE) {
+      try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return undefined; }
+    }
+  }
+  return undefined;
+}
+
+/** Who sent this request, or undefined when it carries no valid token. */
+export const identify = (req: IncomingMessage): Identity | undefined => identifyToken(requestToken(req));
+
+/** `https`: the request came in over HTTPS (Caddy says so), so the cookie is marked Secure. */
+export function loginCookie(value: string, maxAgeSec: number, https = false): string {
+  const secure = config.secureCookie || https ? "; Secure" : "";
   return `${COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
 }
 

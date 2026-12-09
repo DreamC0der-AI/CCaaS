@@ -13,7 +13,7 @@ services:
     image: ${CCAAS_IMAGE:-ccaas:latest}
     restart: unless-stopped
     init: true
-    # Optional settings and credentials (ANTHROPIC_API_KEY, CCAAS_TOKEN, ...). See .env.example.
+    # Optional settings and credentials (ANTHROPIC_API_KEY, CCAAS_TOKEN, ...). See the README.
     env_file:
       - path: .env
         required: false
@@ -36,8 +36,25 @@ services:
     mem_limit: ${CCAAS_MEMORY:-4g}
     cpus: ${CCAAS_CPUS:-2}
     pids_limit: 1024
+    shm_size: 512m             # the headless browser keeps page memory here
+
+  # HTTPS in front, only with `./ccaas https` (or COMPOSE_PROFILES=https in .env).
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    environment:
+      CCAAS_SITE: ${CCAAS_SITE:-localhost}
+    ports:
+      - "${CCAAS_HTTPS_BIND:-127.0.0.1}:${CCAAS_HTTPS_PORT:-443}:443"
+      - "${CCAAS_HTTPS_BIND:-127.0.0.1}:${CCAAS_HTTP_PORT:-80}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data            # certificates
+    depends_on: [ccaas]
 
 volumes:
   home: {}
   data: {}
   workspace: {}
+  caddy: {}

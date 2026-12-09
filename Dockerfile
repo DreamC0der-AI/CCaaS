@@ -19,6 +19,13 @@ RUN apt-get update \
       python3 python3-pip python3-venv \
  && rm -rf /var/lib/apt/lists/*
 
+# A headless browser, so a session can render a page or chart to an image or PDF and
+# look at its own work. Fonts: Latin, Chinese/Japanese/Korean, emoji.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      chromium fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/*
+
 ARG CLAUDE_CODE_VERSION=latest
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
 
@@ -36,6 +43,9 @@ ENV HOME=/home/node \
     CCAAS_WORKSPACE_DIR=/workspace \
     CCAAS_WEB_DIR=/opt/ccaas/web \
     DISABLE_AUTOUPDATER=1 \
+    CHROME_BIN=/usr/bin/chromium \
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
+    PUPPETEER_SKIP_DOWNLOAD=1 \
     PIP_USER=1 \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PATH=/home/node/.local/bin:$PATH
@@ -43,5 +53,5 @@ WORKDIR /workspace
 VOLUME ["/home/node", "/data", "/workspace"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD curl -fsS http://127.0.0.1:8787/api/health || exit 1
+  CMD curl -fsS http://127.0.0.1:8787/api/v1/health || exit 1
 CMD ["node", "/opt/ccaas/server.js"]
