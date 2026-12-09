@@ -356,6 +356,10 @@ details.row > summary:hover { color: var(--text); }
 .usage-table th, .usage-table td { padding: 5px 8px; border-bottom: 1px solid var(--card-border); white-space: nowrap; }
 .usage-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .usage-table td.hint { white-space: normal; }
+.token-new { border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 13.5px; display: grid; gap: 6px; }
+.token-secret { display: flex; align-items: center; gap: 6px; }
+.token-secret code { overflow-wrap: anywhere; user-select: all; }
+#tokens-form { display: flex; gap: 6px; margin-top: 12px; }
 .usage-bar { width: 90px; }
 .usage-bar span { display: block; height: 8px; min-width: 2px; border-radius: 4px; background: var(--accent); }
 

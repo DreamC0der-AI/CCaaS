@@ -8,6 +8,11 @@ dc() { docker compose --profile https "$@"; }
 port() { ( [ -f .env ] && grep -E '^CCAAS_PORT=' .env | tail -1 | cut -d= -f2 ) || true; }
 url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
 
+# Calls the API from inside the container with the owner's login token: api METHOD PATH [JSON]
+api() {
+  dc exec -T ccaas sh -c 'curl -sS -X "$1" -H "Authorization: Bearer ${CCAAS_TOKEN:-$(cat /data/token)}" ${3:+-H "Content-Type: application/json" -d "$3"} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$@"
+}
+
 need_docker() {
   if ! docker info >/dev/null 2>&1; then
     if command -v colima >/dev/null 2>&1; then
@@ -67,6 +72,25 @@ case "${1:-help}" in
       dc exec -T ccaas cat /data/token
     fi
     ;;
+  tokens)
+    # The client tokens: one per program or front end that uses the API.
+    need_docker; api GET /tokens ;;
+  add-token)
+    # ./ccaas add-token my-cli   prints the new token once; only its hash is stored.
+    need_docker
+    name="${2:-}"
+    if ! printf '%s' "$name" | grep -Eq '^[A-Za-z0-9 ._-]{1,60}$'; then
+      echo "Usage: ./ccaas add-token <name>   (letters, digits, space, . _ -)" >&2; exit 1
+    fi
+    api POST /tokens "{\"name\":\"$name\"}"
+    ;;
+  revoke-token)
+    need_docker
+    if ! printf '%s' "${2:-}" | grep -Eq '^tok_[0-9a-f]+$'; then
+      echo "Usage: ./ccaas revoke-token <id>   (the id from ./ccaas tokens, tok_...)" >&2; exit 1
+    fi
+    api DELETE "/tokens/$2"
+    ;;
   new-token)
     # Throw away the generated token and make a new one (logs every browser out).
     need_docker
@@ -107,6 +131,9 @@ Usage: ./ccaas <command>
   logout           log Claude Code out
   token            print the login token for the web client and API
   new-token        replace the generated login token
+  tokens           list the client tokens (one per program that uses the API)
+  add-token <name> make a token for a client; it is printed once
+  revoke-token <id>  end a client's token
   claude [args]    run an interactive Claude Code in the container
   shell            open a shell in the container
   build-multiarch [image:tag]   build for amd64 + arm64, pushing if a tag is given

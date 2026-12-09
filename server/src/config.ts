@@ -40,6 +40,11 @@ export const config = {
   /** Set when the site is served over HTTPS, so the login cookie is marked Secure. */
   secureCookie: env.CCAAS_SECURE_COOKIE === "1",
   token: env.CCAAS_TOKEN || undefined,
+  /**
+   * Origins of other web front ends that may call the API from a browser, separated by
+   * commas (https://app.example.com,http://localhost:3000), or * for any. Unset: none.
+   */
+  corsOrigins: (env.CCAAS_CORS_ORIGINS ?? "").split(",").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean),
   /** Email-link login: the one address that may log in. Unset turns the feature off. */
   loginEmail: env.CCAAS_LOGIN_EMAIL?.trim() || undefined,
   /** Where login mails are sent through, e.g. smtps://user:password@smtp.example.com. Unset: written to <data>/outbox. */

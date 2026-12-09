@@ -106,8 +106,13 @@ On a server with direct internet access none of this is needed.
   [assistant-ui](https://github.com/assistant-ui/assistant-ui): one centred column, a
   rounded message box, quiet one-line steps for tool calls. It is imitated in plain
   TypeScript and CSS; assistant-ui itself (React) is not a dependency.
-- **HTTP API** under `/api`: create sessions, send prompts, stream events (SSE),
-  resume. The web client uses only this API. See [docs/API.md](docs/API.md).
+- **HTTP API** under `/api/v1`: create sessions, send prompts, stream events (SSE),
+  resume. The web client uses only this API, and other clients (another front end, a
+  CLI, an agent) can use all of it: each gets a token of its own (`./ccaas add-token
+  <name>`, or "API tokens" in the account menu), and a front end on another origin is
+  allowed with `CCAAS_CORS_ORIGINS`. See [docs/API.md](docs/API.md).
+  `node scripts/api-test.mjs http://localhost:8787 "$(./ccaas token)"` checks a running
+  server over HTTP; with `--turns` it also runs a few short turns.
 - **Resume**: each session is a real Claude Code session with its own working folder.
   Sending another message resumes it, also after a container restart. You can open
   the same session in a terminal with `./ccaas claude --resume <session id>`.
@@ -130,6 +135,9 @@ On a server with direct internet access none of this is needed.
 | `./ccaas status` | Container state and Claude Code login state |
 | `./ccaas token` | Print the login token for the web client and API |
 | `./ccaas new-token` | Replace the generated login token |
+| `./ccaas add-token <name>` | Make a token for one client of the API; it is printed once |
+| `./ccaas tokens` | List the client tokens |
+| `./ccaas revoke-token <id>` | End a client's token |
 | `./ccaas logs` | Follow the server log |
 | `./ccaas claude [args]` | Interactive Claude Code in the container |
 | `./ccaas shell` | A shell in the container |
@@ -144,6 +152,7 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `ANTHROPIC_API_KEY` | unset | API key for Claude Code, instead of `./ccaas login` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | unset | Subscription token from `claude setup-token` |
 | `CCAAS_TOKEN` | generated | Login token for the web client and API (16+ characters) |
+| `CCAAS_CORS_ORIGINS` | unset | Origins of other web front ends that may call the API from a browser, comma-separated (`https://app.example.com,http://localhost:3000`), or `*`. They authenticate with a token in `Authorization`, not the cookie |
 | `CCAAS_PORT` | `8787` | Port on the host |
 | `CCAAS_BIND` | `127.0.0.1` | Host address to listen on |
 | `CCAAS_MODEL` | Claude Code's default | Model for new sessions |
@@ -187,8 +196,8 @@ browser in for 30 days. Only that one address can get a link. The login token ke
   server insists on a sender).
 - Without it nothing is sent: the mail is written to `/data/outbox` in the container,
   and `./ccaas mail` prints it. That is enough to try it on one machine.
-- A program can log in the same way: `POST /api/login/email`, read the mail, then
-  `POST /api/login/code` with the code from the link. The answer contains a token for
+- A program can log in the same way: `POST /api/v1/login/email`, read the mail, then
+  `POST /api/v1/login/code` with the code from the link. The answer contains a token for
   `Authorization: Bearer`. See [docs/API.md](docs/API.md).
 
 ## Where things are stored

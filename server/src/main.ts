@@ -5,27 +5,46 @@ import { mkdir, realpath } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import {
-  initToken, isAuthorized, ISSUED_TTL_SEC, issueToken, loginCookie, recordLoginFailure, requestToken, revokeToken,
-  tokenMatches,
+  createClientToken, identify, identifyToken, initToken, ISSUED_TTL_SEC, issueToken, listClientTokens, loginCookie,
+  MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { checkAttachments, FileError, listFiles, receiveFile, removeFile, sendFile } from "./files.js";
 import { GitError, gitClone, gitInfo } from "./git.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import {
-  answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, startTurn, stopAll, TurnError,
+  answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, openPermissions, startTurn,
+  stopAll, TurnError,
 } from "./runner.js";
 import {
-  createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, readEvents,
-  subscribe, updateMeta, type LiveMessage, type SessionMeta, type StoredEvent,
+  CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, pageSessions, readEvents,
+  subscribe, updateMeta, type ClientNote, type LiveMessage, type SessionMeta, type StoredEvent,
 } from "./store.js";
 import { backfillUsage, usageByDay } from "./usage.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
+/** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
+const API_VERSION = "v1";
 const MAX_BODY = 1024 * 1024;
 
 class HttpError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
+}
+
+/** The `code` of an error that was thrown without one of its own. */
+const DEFAULT_CODES: Record<number, string> = {
+  400: "invalid_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "method_not_allowed",
+  409: "conflict", 410: "gone", 413: "too_large", 415: "unsupported_media_type", 429: "rate_limited",
+  500: "internal", 502: "upstream_failed", 504: "timeout",
+};
+
+/** A whole number from the query string, within bounds; `fallback` when absent. */
+function intParam(url: URL, name: string, fallback: number, min: number, max: number): number {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min) throw new HttpError(400, `${name} must be a whole number of at least ${min}`);
+  return Math.min(n, max);
 }
 
 function json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -77,6 +96,14 @@ const checkedPrompt = (v: unknown): string | undefined => {
   const text = optString(v, "systemPrompt")?.trim();
   if (text && text.length > 20_000) throw new HttpError(400, "systemPrompt is longer than 20000 characters");
   return text || undefined;
+};
+
+const checkedNote = (v: unknown): ClientNote | undefined => {
+  const note = optString(v, "clientNote");
+  if (note && !(CLIENT_NOTES as readonly string[]).includes(note)) {
+    throw new HttpError(400, `clientNote must be one of ${CLIENT_NOTES.join(", ")}`);
+  }
+  return note as ClientNote | undefined;
 };
 
 const checkedConnectors = (v: unknown): string[] | undefined => {
@@ -135,6 +162,36 @@ function serveStatic(res: ServerResponse, path: string): void {
 
 // ---------- event stream (SSE) ----------
 
+// ---------- other origins (CORS) ----------
+
+/**
+ * Lets a web front end of an allowed origin (CCAAS_CORS_ORIGINS) read the answer. Such a
+ * front end sends its token in the Authorization header; cookies are not part of this,
+ * so Access-Control-Allow-Credentials is never sent. Returns true when the request was
+ * a preflight and has been answered.
+ */
+function cors(req: IncomingMessage, res: ServerResponse): boolean {
+  const origin = req.headers.origin;
+  const preflight = req.method === "OPTIONS" && req.headers["access-control-request-method"] !== undefined;
+  const allowed = origin !== undefined && (config.corsOrigins.includes("*") || config.corsOrigins.includes(origin));
+  if (allowed) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");
+  }
+  if (!preflight) return false;
+  if (!allowed) throw new HttpError(403, "this origin is not allowed to call the API (see CCAAS_CORS_ORIGINS)", "origin_not_allowed");
+  res.writeHead(204, {
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Last-Event-ID, Cache-Control",
+    "Access-Control-Max-Age": "600",
+    // Chrome asks this before a public page may call a server on a private network or this machine.
+    ...(req.headers["access-control-request-private-network"] ? { "Access-Control-Allow-Private-Network": "true" } : {}),
+  });
+  res.end();
+  return true;
+}
+
 function streamEvents(req: IncomingMessage, res: ServerResponse, id: string, after: number): void {
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
@@ -171,12 +228,13 @@ function streamEvents(req: IncomingMessage, res: ServerResponse, id: string, aft
 }
 
 /** Resolves when the turn that is running on this session ends; returns its events. */
-function waitForTurn(id: string, fromSeq: number, signal: AbortSignal): Promise<StoredEvent[]> {
+function waitForTurn(id: string, fromSeq: number, signal: AbortSignal): Promise<{ events: StoredEvent[]; deleted: boolean }> {
   return new Promise((resolve) => {
     const events: StoredEvent[] = [];
-    const done = () => { unsubscribe(); resolve(events); };
+    let deleted = false;
+    const done = () => { unsubscribe(); resolve({ events, deleted }); };
     const unsubscribe = subscribe(id, (m) => {
-      if (m.kind === "deleted") return done();
+      if (m.kind === "deleted") { deleted = true; return done(); }
       if (m.kind !== "event" || m.event.seq <= fromSeq) return;
       events.push(m.event);
       if (m.event.type === "turn_end") done();
@@ -189,21 +247,25 @@ function waitForTurn(id: string, fromSeq: number, signal: AbortSignal): Promise<
 
 async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? "GET";
-  const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
+  const parts = url.pathname.split("/").filter(Boolean); // ["api", "v1", ...]
+  if (parts[1] === API_VERSION) parts.splice(1, 1); // /api/… without a version means the same
+  if (cors(req, res)) return;
   const route = `${method} /${parts.slice(1).join("/")}`;
   const ip = req.socket.remoteAddress ?? "?";
 
   const https = req.headers["x-forwarded-proto"] === "https";
-  if (route === "GET /health") return json(res, 200, { ok: true, version: VERSION, emailLogin: emailLoginEnabled() });
+  if (route === "GET /health") {
+    return json(res, 200, { ok: true, version: VERSION, apiVersion: API_VERSION, emailLogin: emailLoginEnabled() });
+  }
 
   if (route === "POST /login") {
     const body = await readJson(req);
-    if (!tokenMatches(body.token)) {
+    if (!identifyToken(body.token)) {
       if (recordLoginFailure(ip)) {
         await new Promise((r) => setTimeout(r, 1000));
-        throw new HttpError(429, "too many wrong tokens, slow down");
+        throw new HttpError(429, "too many wrong tokens, slow down", "too_many_attempts");
       }
-      throw new HttpError(401, "wrong token");
+      throw new HttpError(401, "wrong token", "wrong_token");
     }
     return json(res, 200, { ok: true }, { "Set-Cookie": loginCookie(String(body.token), 60 * 60 * 24 * 30, https) });
   }
@@ -219,7 +281,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const body = await readJson(req);
     if (!redeemLoginCode(body.code)) {
       if (recordLoginFailure(ip)) await new Promise((r) => setTimeout(r, 1000));
-      throw new HttpError(401, "this login link is wrong, used already, or older than 15 minutes");
+      throw new HttpError(401, "this login link is wrong, used already, or older than 15 minutes", "wrong_code");
     }
     const login = issueToken();
     return json(res, 200, { ok: true, ...login }, { "Set-Cookie": loginCookie(login.token, ISSUED_TTL_SEC, https) });
@@ -229,14 +291,40 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     return json(res, 200, { ok: true }, { "Set-Cookie": loginCookie("", 0, https) });
   }
 
-  if (!isAuthorized(req)) throw new HttpError(401, "login required");
+  const who = identify(req);
+  if (!who) throw new HttpError(401, "login required", "unauthorized");
+  /** Recorded on what this request creates, so clients can be told apart afterwards. */
+  const by = { id: who.id, name: who.name };
+
+  if (route === "GET /whoami") return json(res, 200, { client: who });
+
+  // Client tokens: one per named client. Only the owner makes, lists and revokes them.
+  if (parts[1] === "tokens") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage tokens", "owner_required");
+    if (route === "GET /tokens") return json(res, 200, { tokens: listClientTokens() });
+    if (route === "POST /tokens") {
+      const name = optString((await readJson(req)).name, "name")?.trim();
+      if (!name || name.length > 60) throw new HttpError(400, "name is required, up to 60 characters");
+      const tokens = listClientTokens();
+      if (tokens.some((t) => t.name === name)) throw new HttpError(409, `there is already a token named ${name}`, "name_taken");
+      if (tokens.length >= MAX_CLIENT_TOKENS) throw new HttpError(409, `no more than ${MAX_CLIENT_TOKENS} tokens`, "too_many_tokens");
+      return json(res, 201, createClientToken(name));
+    }
+    if (method === "DELETE" && parts[2] && parts.length === 3) {
+      if (!revokeClientToken(parts[2])) throw new HttpError(404, "no such token", "token_not_found");
+      return json(res, 200, { ok: true });
+    }
+    throw new HttpError(404, "not found");
+  }
 
   if (route === "GET /status") {
     return json(res, 200, {
       version: VERSION,
+      apiVersion: API_VERSION,
       claude: await claudeStatus(),
       defaults: { permissionMode: config.permissionMode, model: config.model ?? null },
       permissionModes: PERMISSION_MODES,
+      clientNotes: CLIENT_NOTES,
       models: MODELS,
       connectors: knownConnectors(),
       workspaceRoot: config.workspaceRoot,
@@ -249,7 +337,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     return json(res, 200, { days: usageByDay(Math.max(-900, Math.min(900, tz)), days) });
   }
 
-  if (route === "GET /sessions") return json(res, 200, { sessions: listSessions() });
+  if (route === "GET /sessions") {
+    const page = pageSessions(intParam(url, "limit", 100, 1, 500), url.searchParams.get("cursor") || undefined);
+    if (!page) throw new HttpError(400, "cursor is not one this server gave out", "invalid_cursor");
+    return json(res, 200, page);
+  }
+
+  // Every tool approval that is waiting for an answer, over all sessions.
+  if (route === "GET /permissions") return json(res, 200, { permissions: openPermissions() });
 
   if (route === "POST /sessions") {
     const body = await readJson(req);
@@ -260,7 +355,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         permissionMode: checkedMode(body.permissionMode),
         systemPrompt: checkedPrompt(body.systemPrompt),
         disabledConnectors: checkedConnectors(body.disabledConnectors),
+        clientNote: checkedNote(body.clientNote),
         cwd: await checkedFolder(body.cwd),
+        createdBy: by,
       }),
     });
   }
@@ -268,7 +365,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   if (parts[1] === "sessions" && parts[2]) {
     const id = parts[2];
     const session = isSessionId(id) ? getSession(id) : undefined;
-    if (!session) throw new HttpError(404, "no such session");
+    if (!session) throw new HttpError(404, "no such session", "session_not_found");
     const sub = `${method} ${parts.slice(3).join("/")}`;
 
     if (sub === "GET ") return json(res, 200, { session });
@@ -289,9 +386,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       }
       if ("systemPrompt" in body) patch.systemPrompt = checkedPrompt(body.systemPrompt);
       if ("disabledConnectors" in body) patch.disabledConnectors = checkedConnectors(body.disabledConnectors);
+      if ("clientNote" in body) patch.clientNote = checkedNote(body.clientNote) ?? "none"; // null or "" means none
       if ("cwd" in body) {
         // Claude Code keeps a conversation per folder, so the folder is fixed once the conversation exists.
-        if (session.turns > 0) throw new HttpError(409, "the working folder can only be changed before the first message");
+        if (session.turns > 0) throw new HttpError(409, "the working folder can only be changed before the first message", "folder_fixed");
         patch.cwd = await checkedFolder(body.cwd);
         if (!patch.cwd) throw new HttpError(400, "cwd cannot be empty");
       }
@@ -308,7 +406,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (sub === "GET events") {
       const after = Number(url.searchParams.get("after") ?? req.headers["last-event-id"] ?? 0) || 0;
       if ((req.headers.accept ?? "").includes("text/event-stream")) return streamEvents(req, res, id, after);
-      return json(res, 200, { session, events: readEvents(id, after) });
+      // One more than asked for is read, to know whether there are more.
+      const limit = intParam(url, "limit", 1000, 1, 5000);
+      const events = readEvents(id, after, limit + 1);
+      const hasMore = events.length > limit;
+      if (hasMore) events.pop();
+      return json(res, 200, { session, events, hasMore });
     }
 
     if (sub === "POST messages") {
@@ -317,7 +420,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       // retry: replace the session's last prompt. Without text, the same prompt is sent again.
       const retry = body.retry === true;
       const old = retry ? lastPrompt(id) : undefined;
-      if (retry && !old) throw new HttpError(409, "there is no prompt to retry yet");
+      if (retry && !old) throw new HttpError(409, "there is no prompt to retry yet", "nothing_to_retry");
       if (old && body.attachments === undefined) attachments.push(...await checkAttachments(session.cwd, old.attachments.map((a) => a.path)).catch(() => []));
       const text = optString(body.text, "text")?.trim() || old?.text || (attachments.length ? "See the attached files." : "");
       if (!text) throw new HttpError(400, "text is required");
@@ -328,22 +431,27 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const waiting = wait ? waitForTurn(id, fromSeq, abort.signal) : undefined;
       let seq: number;
       try {
-        seq = startTurn(id, text, attachments, retry);
+        seq = startTurn(id, text, attachments, retry, by);
       } catch (err) {
         abort.abort();
         throw err;
       }
       if (!waiting) return json(res, 202, { ok: true, seq });
-      const events = await waiting;
+      const { events, deleted } = await waiting;
       if (abort.signal.aborted) return;
-      const result = events.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result");
-      const message = result?.message as any;
-      return json(res, 200, {
-        ok: Boolean(message) && !message.is_error,
-        result: message?.result ?? null,
-        seq,
-        events,
-      });
+      const message = events.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
+      const result = message?.result ?? null;
+      const end = events.findLast((e) => e.type === "turn_end");
+      const outcome = deleted ? "deleted" : String(end?.outcome ?? "failed");
+      if (outcome === "completed") return json(res, 200, { ok: true, result, seq, events });
+      // The turn did not finish well: the status says so, and the body still carries what there is.
+      const lastStderr = events.findLast((e) => e.type === "stderr")?.text as string | undefined;
+      const [status, code, error] =
+        outcome === "deleted" ? [410, "session_deleted", "the session was deleted while the turn was running"]
+        : outcome === "timed_out" ? [504, "turn_timed_out", `the turn ran longer than ${config.turnTimeoutSec}s and was stopped`]
+        : outcome === "interrupted" ? [409, "turn_interrupted", "the turn was stopped before it finished"]
+        : [502, "turn_failed", String((message?.is_error && (result || message.subtype)) || end?.error || lastStderr?.slice(-2000) || "the turn ended without a result")];
+      return json(res, status as number, { ok: false, error, code, result, seq, events });
     }
 
     if (parts[3] === "files") {
@@ -364,12 +472,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       }
     }
 
+    if (sub === "GET permissions") return json(res, 200, { permissions: openPermissions(id) });
+
     if (method === "POST" && parts[3] === "permissions" && parts[4] && parts.length === 5) {
       const body = await readJson(req);
       if (body.behavior !== "allow" && body.behavior !== "deny") throw new HttpError(400, 'behavior must be "allow" or "deny"');
       answerPermission(id, parts[4], body.behavior === "allow", {
         always: body.always === true,
         message: optString(body.message, "message"),
+        by,
       });
       return json(res, 200, { ok: true });
     }
@@ -380,7 +491,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const body = await readJson(req);
       const repoUrl = optString(body.url, "url")?.trim();
       if (!repoUrl) throw new HttpError(400, "url is required");
-      if (isRunning(id)) throw new HttpError(409, "wait for the running turn to end");
+      if (isRunning(id)) throw new HttpError(409, "wait for the running turn to end", "session_busy");
       const dest = await gitClone(session.cwd, repoUrl, optString(body.branch, "branch")?.trim());
       // Before the first message the session moves into the repository, so Claude works in it.
       if (session.turns === 0) updateMeta(id, { cwd: dest });
@@ -406,7 +517,9 @@ const server = createServer((req, res) => {
     const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
-    json(res, status, { error: status === 500 ? "internal error" : (err as Error).message });
+    // `error` is for a person; `code` is for a program and does not change with the wording.
+    const code = (status !== 500 && (err as { code?: unknown }).code) || DEFAULT_CODES[status] || "error";
+    json(res, status, { error: status === 500 ? "internal error" : (err as Error).message, code });
   });
 });
 

@@ -38,6 +38,7 @@
           <button id="menu-settings" class="menu-item" data-icon="sliders" title="Instructions, working folder, git and connectors of the open session">Session settings</button>
           <button id="raw" class="menu-item" data-icon="braces" title="Show every event exactly as Claude Code emitted it" aria-pressed="false">Raw events</button>
           <button id="usage-open" class="menu-item" data-icon="barChart">Usage</button>
+          <button id="tokens-open" class="menu-item" data-icon="key" title="A token of its own for each program or front end that uses the API">API tokens</button>
           <button id="theme" class="menu-item" data-icon="sun" title="Light, dark, or follow the system"><span id="theme-label"></span></button>
           <div class="menu-sep"></div>
           <button id="logout" class="menu-item" data-icon="logout">Log out</button>
@@ -163,6 +164,18 @@
     <p class="hint">What Claude Code reports for each finished turn, at API prices. With a Claude subscription this is not what you are billed; it shows how much was used. Deleted sessions stay counted.</p>
     <div id="usage-body"></div>
     <div class="dialog-foot"><button type="button" id="usage-close">Close</button></div>
+  </dialog>
+
+  <dialog id="tokens" class="dialog wide">
+    <h2>API tokens</h2>
+    <p class="hint">Give each client of the API (another front end, a CLI, an agent) a token of its own. What it does is recorded under its name, and its token can be revoked without touching the others. A client token can do everything except manage tokens.</p>
+    <div id="tokens-body"></div>
+    <form id="tokens-form" class="row">
+      <input id="tokens-name" type="text" maxlength="60" placeholder="Name of the client, for example: my-cli" spellcheck="false">
+      <button type="submit" class="primary">Create token</button>
+    </form>
+    <p id="tokens-error" class="error" hidden></p>
+    <div class="dialog-foot"><button type="button" id="tokens-close">Close</button></div>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>

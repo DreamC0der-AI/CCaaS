@@ -23,6 +23,13 @@ export interface SessionMeta {
   systemPrompt?: string;
   /** Names of connectors (MCP servers) whose tools this session may not use. */
   disabledConnectors?: string[];
+  /**
+   * What Claude is told about the client it talks to. "web": the note for the web page
+   * that ships with CCaaS (inline images, rendered pages, uploads/). "none": nothing.
+   */
+  clientNote: ClientNote;
+  /** Who created the session: "owner" or a client token's id, with its name at that time. */
+  createdBy?: { id: string; name: string };
   status: "idle" | "running";
   /** True while the running turn is waiting for the user to allow or deny a tool call. */
   waiting?: boolean;
@@ -32,6 +39,9 @@ export interface SessionMeta {
   turns: number;
   totalCostUsd: number;
 }
+
+export const CLIENT_NOTES = ["none", "web"] as const;
+export type ClientNote = (typeof CLIENT_NOTES)[number];
 
 /** A stored event. See docs/API.md for what each type carries. */
 export interface StoredEvent {
@@ -79,9 +89,11 @@ export function loadStore(): void {
     try {
       const meta = JSON.parse(readFileSync(join(dirOf(id), "meta.json"), "utf8")) as SessionMeta;
       sessions.set(id, meta);
+      // Sessions from before clientNote existed were all made by the web page.
+      if (!meta.clientNote) { meta.clientNote = "web"; saveMeta(meta); }
       if (meta.status === "running") {
         // The server stopped in the middle of a turn. Close it in the log so clients see why.
-        appendEvent(id, "turn_end", { exitCode: null, error: "The server restarted while this turn was running." });
+        appendEvent(id, "turn_end", { exitCode: null, outcome: "failed", error: "The server restarted while this turn was running." });
         updateMeta(id, { status: "idle", waiting: false });
       }
     } catch (err) {
@@ -91,13 +103,35 @@ export function loadStore(): void {
 }
 
 export function listSessions(): SessionMeta[] {
-  return [...sessions.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return [...sessions.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+}
+
+/**
+ * One page of the session list. The cursor names the last session of the page before
+ * (its updatedAt and id), so the next page starts right after it in the same order.
+ */
+export function pageSessions(limit: number, cursor?: string): { sessions: SessionMeta[]; nextCursor: string | null } | undefined {
+  let all = listSessions();
+  if (cursor) {
+    let at: unknown;
+    try { at = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { return undefined; }
+    if (!Array.isArray(at) || typeof at[0] !== "string" || typeof at[1] !== "string") return undefined;
+    const [updatedAt, id] = at as [string, string];
+    all = all.filter((s) => s.updatedAt < updatedAt || (s.updatedAt === updatedAt && s.id < id));
+  }
+  const page = all.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    sessions: page,
+    nextCursor: all.length > limit && last ? Buffer.from(JSON.stringify([last.updatedAt, last.id])).toString("base64url") : null,
+  };
 }
 
 export const getSession = (id: string) => sessions.get(id);
 
 export interface SessionOptions {
   title?: string; model?: string; permissionMode?: string; systemPrompt?: string; disabledConnectors?: string[];
+  clientNote?: ClientNote; createdBy?: { id: string; name: string };
   /** A folder that already exists, instead of a new one of the session's own. */
   cwd?: string;
 }
@@ -119,6 +153,8 @@ export function createSession(opts: SessionOptions): SessionMeta {
     permissionMode: opts.permissionMode || config.permissionMode,
     systemPrompt: opts.systemPrompt || undefined,
     disabledConnectors: opts.disabledConnectors?.length ? opts.disabledConnectors : undefined,
+    clientNote: opts.clientNote ?? "none",
+    createdBy: opts.createdBy,
     status: "idle",
     createdAt: now,
     updatedAt: now,
@@ -165,7 +201,8 @@ export function emitDelta(id: string, data: unknown): void {
   emit(id, { kind: "delta", data });
 }
 
-export function readEvents(id: string, afterSeq = 0): StoredEvent[] {
+/** Events after `afterSeq`, oldest first; with `limit`, at most that many. */
+export function readEvents(id: string, afterSeq = 0, limit = Infinity): StoredEvent[] {
   const file = join(dirOf(id), "events.jsonl");
   if (!existsSync(file)) return [];
   const out: StoredEvent[] = [];
@@ -175,6 +212,7 @@ export function readEvents(id: string, afterSeq = 0): StoredEvent[] {
       const ev = JSON.parse(line) as StoredEvent;
       if (ev.seq > afterSeq) out.push(ev);
     } catch { /* a torn last line after a crash */ }
+    if (out.length >= limit) break;
   }
   return out;
 }

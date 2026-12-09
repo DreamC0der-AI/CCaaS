@@ -1,154 +1,654 @@
 # CCaaS HTTP API (v1)
 
-Base URL: `http://localhost:8787/api`. Bodies are JSON (`Content-Type: application/json`).
+This is the contract between the CCaaS server and its clients. The web page that ships
+with CCaaS uses exactly this API and nothing else, so anything the page does, another
+client (a second front end, a CLI, another agent) can do too.
+
+Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) ·
+[Other origins (CORS)](#other-origins-cors) · [Status](#status) ·
+[Sessions](#sessions) · [Turns](#turns) · [Events](#events) · [Event stream (SSE)](#event-stream-sse) ·
+[Tool approvals](#tool-approvals) · [Files](#files) · [Git](#git) · [Usage](#usage) ·
+[Client flows](#client-flows) · [Limits](#limits) · [Known rough edges](#known-rough-edges)
+
+## Basics
+
+- **Base URL**: `http://localhost:8787/api/v1` (or your HTTPS address with `/api/v1`).
+  Every path below is relative to it. Everything outside `/api` is the web page's static
+  files.
+- **Version**: `v1` is part of the path. A change that would break a client of `v1`
+  goes into a new version next to it; additions (new fields, new routes, new event
+  types, new error codes) arrive within `v1`, so ignore what you do not know.
+  `GET /health` and `GET /status` name the version in `apiVersion`. The same routes
+  without the version (`/api/status`) are an alias of `v1`, kept for clients written
+  before the version existed; new clients should not use it.
+- **How it works**: a *session* is one Claude Code conversation with a working folder.
+  Each prompt you send starts a *turn*: the server runs one headless Claude Code process,
+  appends everything it emits to the session's *event log*, and pushes the same events to
+  anyone listening on the session's event stream. The log is the source of truth; a
+  client rebuilds the conversation from it.
+- **Request bodies**: every call documented with a body needs
+  `Content-Type: application/json` and a JSON object, at most 1 MB. Without the header
+  the answer is `415`, even when the body is `{}`. The exception is a file upload
+  (`PUT …/files/…`), whose body is the raw file. Calls documented without a body
+  (`/logout`, `/interrupt`, `DELETE`) need neither.
+- **Responses** are JSON, except file contents and the event stream.
+- **Errors** are `{ "error": "<message for a person>", "code": "<code for a program>" }`.
+  Branch on the status and `code`; the wording of `error` can change, a `code` does not.
+
+| Status | Meaning |
+| --- | --- |
+| `400` | A field is missing or malformed |
+| `401` | No valid token (`login required`), or a wrong token or code at login |
+| `403` | The token may not do this (a client token managing tokens), or a preflight from an origin that is not allowed |
+| `404` | No such route, session, file, permission request, or token |
+| `409` | Not possible in the current state, e.g. the session is already running a turn |
+| `413` | Body over 1 MB, or upload over the upload limit |
+| `415` | A JSON body was expected and `Content-Type: application/json` is missing |
+| `429` | Too many turns running, or too many wrong login tokens |
+| `502` | `git clone` failed, or a turn that was waited for failed |
+| `504` | A turn that was waited for ran into the turn timeout |
+| `500` | `{ "error": "internal error", "code": "internal" }`; details are in the server log |
+
+Every error has a `code`. Where nothing more specific applies it is the general one
+for its status:
+
+| Status | General `code` | More specific codes |
+| --- | --- | --- |
+| `400` | `invalid_request` | `invalid_cursor`, `attachment_not_found` |
+| `401` | `unauthorized` | `wrong_token` (`POST /login`), `wrong_code` (`POST /login/code`) |
+| `403` | `forbidden` | `owner_required`, `origin_not_allowed` |
+| `404` | `not_found` | `session_not_found`, `file_not_found`, `permission_not_found`, `token_not_found` |
+| `409` | `conflict` | `session_busy` (a turn is running), `nothing_to_retry`, `folder_fixed` (`cwd` after the first prompt), `folder_exists` (clone target), `name_taken`, `too_many_tokens`, `turn_interrupted` |
+| `410` | `gone` | `session_deleted` |
+| `413` | `too_large` | `file_too_large` |
+| `415` | `unsupported_media_type` | |
+| `429` | `rate_limited` | `server_busy` (too many turns on the server), `too_many_attempts` (wrong login tokens) |
+| `502` | `upstream_failed` | `turn_failed`, `git_clone_failed` |
+| `504` | `timeout` | `turn_timed_out` |
+| `500` | `internal` | |
 
 ## Authentication
 
-Every call except `/health` and `/login` needs the login token, either way:
+Every call except `GET /health` and the `/login…` and `/logout` calls needs a token,
+sent either way:
 
-- `Authorization: Bearer <token>` (agents, scripts)
-- the `ccaas_token` cookie that `POST /login` sets (browsers)
+- `Authorization: Bearer <token>`, for programs.
+- the `ccaas_token` cookie, which the login calls set, for the web page that this
+  server serves. It is `HttpOnly`, `SameSite=Strict`, valid 30 days, and `Secure` when
+  the request came over HTTPS. The cookie is only taken from requests of the server's
+  own page: a request whose `Origin` header names another origin must use
+  `Authorization` (see [Other origins](#other-origins-cors)).
 
-`<token>` is the login token (`./ccaas token`) or a token from an email-link login.
+If both are present the `Authorization` header wins. Three kinds of token are accepted:
+
+- the **login token**: one long-lived secret, printed by `./ccaas token` (or set with
+  `CCAAS_TOKEN`). It does not expire. It is the owner's.
+- an **issued token**: returned by `POST /login/code` after an email-link login. Valid
+  30 days; `POST /logout` ends it. Also the owner's.
+- a **client token**: one per named client, made and revoked by the owner. See
+  [Client tokens](#client-tokens).
+
+Every token reaches every session and file; there are no scopes. What separates them
+is identity (what a client does is recorded under its name), revocation (one client's
+token can be ended alone), and that only the owner can manage tokens.
 
 | Call | Body | Result |
 | --- | --- | --- |
-| `GET /health` | | `{ ok, version, emailLogin }` |
-| `POST /login` | `{ token }` | sets the cookie; `401` if wrong; after 10 wrong tokens in a minute, further wrong ones get a slow `429`; a correct token always works |
-| `POST /login/email` | `{ email }` | if email-link login is on and this is the owner's address, mails a login link. Always answers `{ ok }` |
-| `POST /login/code` | `{ code }` | the code from the link (`…/#login=<code>`). `{ ok, token, expiresAt }` and the cookie; the token is valid for 30 days. `401` if wrong, used, or older than 15 minutes |
-| `POST /logout` | `{}` | clears the cookie, and ends the login if it came from an email link |
-| `GET /status` | | Claude Code version and login state, defaults, the models the web client offers |
+| `GET /health` | | `{ ok: true, version, apiVersion, emailLogin }`. No token needed. `emailLogin` says whether email-link login is switched on |
+| `GET /whoami` | | `{ client: { kind, id, name } }`: whose token this is. `kind` is `"owner"` (then `id` and `name` are `"owner"`) or `"client"` (the token's `id` and `name`) |
+| `POST /login` | `{ token }` | `{ ok: true }` and the cookie. Any of the three kinds of token is accepted. `401` if wrong. After 10 wrong tokens in a minute from one address, further wrong ones are answered after a second with `429`. A correct token is always accepted. A program that sends `Authorization: Bearer` never needs this call |
+| `POST /login/email` | `{ email }` | Always `{ ok: true }`. If email-link login is on and the address is the owner's (`CCAAS_LOGIN_EMAIL`), a login link is mailed. At most 5 links per 15 minutes |
+| `POST /login/code` | `{ code }` | The code is the part after `#login=` in the mailed link. `{ ok: true, token, expiresAt }` and the cookie. `401` if wrong, used already, or older than 15 minutes. Codes are kept in memory, so a server restart cancels unused ones |
+| `POST /logout` | | `{ ok: true }`, clears the cookie, and ends the token if it was an issued one. The login token is not affected |
+
+## Client tokens
+
+Give each client of the API (another front end, a CLI, an agent) a token of its own,
+so that clients can be told apart and one can be shut out without touching the rest.
+Only the owner (the login token or an email-link login) can call these; a client
+token gets `403 owner_required`.
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /tokens` | | `{ tokens: [{ id, name, createdAt, lastUsedAt? }] }`. Never the secrets |
+| `POST /tokens` | `{ name }` | `201 { token: { id, name, createdAt }, secret }`. `secret` is the token to send as `Authorization: Bearer`; it is shown this once and only its hash is stored. `name`: up to 60 characters, unique (`409 name_taken`). At most 200 tokens |
+| `DELETE /tokens/:id` | | `{ ok: true }`. The token stops working at once. `404 token_not_found` if there is none |
+
+The same from the machine that runs CCaaS: `./ccaas add-token <name>`, `./ccaas tokens`,
+`./ccaas revoke-token <id>`; and in the web page under Account & settings, "API tokens".
+
+What is recorded under a client's identity, as `{ id, name }` with `id` `"owner"` or
+the token's id and `name` as it was at that time:
+
+- `createdBy` on a session it created;
+- `by` on a `prompt` event it sent;
+- `by` on a `permission_response` event for an approval it answered.
+
+`lastUsedAt` is the time of the token's last call, written to disk at most once a
+minute. A client token cannot make, list or revoke tokens, and otherwise can do what
+the owner can, including reading and deleting sessions of other clients. There are no
+scopes or per-client sessions yet, and requests are not signed.
+
+## Other origins (CORS)
+
+A web front end served from another origin can call the API from the browser when its
+origin is allowed in `CCAAS_CORS_ORIGINS`: a comma-separated list such as
+`https://app.example.com,http://localhost:3000`, or `*` for any origin. It is unset by
+default, which allows none. An origin is scheme, host and port, without a trailing slash.
+
+- Such a front end authenticates with `Authorization: Bearer <token>`, best with a
+  [client token](#client-tokens) of its own. The cookie is not available to it:
+  `Access-Control-Allow-Credentials` is never sent, and the server ignores the cookie
+  on any request whose `Origin` is not the server's own. So allowing an origin does not
+  hand it the login of the built-in page.
+- Preflight requests (`OPTIONS`) are answered with `204` for an allowed origin:
+  methods `GET, POST, PUT, PATCH, DELETE`, headers `Authorization, Content-Type, Accept,
+  Last-Event-ID, Cache-Control`, cached for 10 minutes. A preflight from any other
+  origin gets `403 origin_not_allowed` and no CORS headers. Chrome's private-network
+  preflight is answered too, so a public page can call a server on `localhost`.
+- Responses to an allowed origin, including errors, files and the event stream, carry
+  `Access-Control-Allow-Origin: <that origin>` and `Vary: Origin`.
+- A browser's `EventSource` cannot send `Authorization`. From another origin, read the
+  [event stream](#event-stream-sse) with `fetch` and a stream reader instead (send
+  `Accept: text/event-stream`).
+- For the same reason `<img src>` and `<iframe src>` cannot point at a session's files
+  from another origin. Fetch the file with the token and show it from a blob URL.
+
+Programs that are not browsers send no `Origin` and are not affected by any of this.
+
+## Status
+
+`GET /status` describes the server. Call it once at start to learn whether Claude Code
+is logged in and what a session may be set to.
+
+```jsonc
+{
+  "version": "0.2.0",
+  "apiVersion": "v1",
+  "claude": {
+    "installed": true,
+    "version": "2.1.336 (Claude Code)",
+    "loggedIn": true,
+    "authMethod": "claude.ai",   // optional, as Claude Code reports it
+    "apiKeyInEnv": false,        // ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is set
+    "detail": "…"                // optional, only when something is wrong
+  },
+  "defaults": { "permissionMode": "bypassPermissions", "model": null },
+  "permissionModes": ["bypassPermissions", "acceptEdits", "dontAsk", "plan", "default"],
+  "clientNotes": ["none", "web"],
+  "models": [{ "id": "claude-fable-5-2", "label": "Fable 5.2" }, { "id": "claude-opus-5-5", "label": "Opus 5.5" }],
+  "connectors": [{ "name": "notion", "status": "connected" }],
+  "workspaceRoot": "/workspace"
+}
+```
+
+- `models` is only the list the web page offers. A session accepts any model id Claude
+  Code accepts. `defaults.model: null` means Claude Code's own default.
+- `connectors` are the MCP servers Claude Code reported the last time a turn started,
+  so the list is empty until the first turn has run. Their names are what
+  `disabledConnectors` takes.
+- If `claude.loggedIn` is false, turns will fail until someone runs `./ccaas login` or
+  sets an API key.
 
 ## Sessions
 
-A session is one Claude Code conversation with its own working folder
-(`/workspace/<id>`). Its id is also the Claude Code session id.
-
-| Call | Body | Result |
-| --- | --- | --- |
-| `GET /sessions` | | `{ sessions: [Session] }`, newest first |
-| `POST /sessions` | `{ title?, model?, permissionMode?, systemPrompt?, cwd?, disabledConnectors? }` | `201 { session }` |
-| `GET /sessions/:id` | | `{ session }` |
-| `PATCH /sessions/:id` | any of `{ title, model, permissionMode, systemPrompt, disabledConnectors, cwd }` | `{ session }`. Changes apply from the next prompt; `model: null` goes back to the default. `cwd` only before the first prompt (`409` after) |
-| `DELETE /sessions/:id` | | deletes the log and the working folder (`?keepWorkspace=1` keeps the folder) |
+A session is one Claude Code conversation plus a working folder. Its `id` is a UUID.
 
 ```jsonc
 // Session
-{ "id": "uuid", "title": "…", "cwd": "/workspace/uuid", "model": null,
-  "permissionMode": "bypassPermissions", "status": "idle" | "running",
-  "waiting": false,   // true while the running turn waits for a tool approval
-  "systemPrompt": "…",            // optional: added to Claude's system prompt on every turn
-  "disabledConnectors": ["…"],    // optional: connectors (MCP servers) whose tools the session may not use
-  "claudeSessionId": "uuid",      // optional: the Claude Code conversation, once it differs from id (after a retry)
-  "createdAt": "…", "updatedAt": "…", "lastSeq": 17, "turns": 1, "totalCostUsd": 0.01 }
+{
+  "id": "c172b701-7d94-43b6-95c9-0a714f6aebd8",
+  "title": "Write fizzbuzz.py and run it",
+  "cwd": "/workspace/c172b701-7d94-43b6-95c9-0a714f6aebd8",
+  "model": "claude-fable-5-2",          // absent: the server default, else Claude Code's default
+  "permissionMode": "bypassPermissions",
+  "systemPrompt": "…",                  // optional: added to Claude's system prompt on every turn
+  "disabledConnectors": ["notion"],     // optional: connectors whose tools this session may not use
+  "clientNote": "none",                 // "none" | "web": what Claude is told about the client, see below
+  "createdBy": { "id": "tok_3f9a1c2b7d4e", "name": "my-cli" },  // who created it; id "owner" for the owner. Absent on old sessions
+  "status": "idle",                     // "idle" | "running" (a turn is in progress)
+  "waiting": false,                     // true while the running turn waits for a tool approval
+  "claudeSessionId": "uuid",            // optional: Claude Code's own conversation id once it differs from id
+  "createdAt": "2026-12-07T14:14:38.000Z",
+  "updatedAt": "2026-12-07T14:14:49.975Z",
+  "lastSeq": 21,                        // seq of the newest event in the log
+  "turns": 1,                           // prompts sent (a retry does not count again)
+  "totalCostUsd": 0.0055
+}
 ```
-
-`cwd` is a folder inside the workspace, absolute or relative to it; it is created if
-missing, and several sessions may share one. A session's own folder is deleted with
-the session, a chosen one is not. Connector names are listed by `GET /status`
-(`connectors`), as Claude Code last reported them.
 
 | Call | Body | Result |
 | --- | --- | --- |
-| `GET /sessions/:id/git` | | `{ repo, branch?, remote?, changed? }` for the working folder |
-| `POST /sessions/:id/git/clone` | `{ url, branch? }` | clones into a new folder inside the working folder, `201 { path, session }`. Before the first prompt the session moves into the clone. Private repositories need git credentials stored in the container |
-| `GET /usage?days=30&tz=<minutes>` | | `{ days: [{ day, turns, sessions, costUsd, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, models }] }`, newest first. `tz` is the caller's offset from UTC as JavaScript's `getTimezoneOffset()` gives it |
+| `GET /sessions?limit=&cursor=` | | `{ sessions: [Session], nextCursor }`, most recently updated first, in pages. See below |
+| `POST /sessions` | `{ title?, model?, permissionMode?, systemPrompt?, cwd?, disabledConnectors?, clientNote? }` | `201 { session }` |
+| `GET /sessions/:id` | | `{ session }` |
+| `PATCH /sessions/:id` | any of the same seven fields | `{ session }`. `400` if no known field is given |
+| `DELETE /sessions/:id` | | `{ ok: true }`. Stops a running turn, deletes the log, and deletes the session's own folder. `?keepWorkspace=1` keeps the folder |
 
-## Sending a prompt
+Fields:
 
-`POST /sessions/:id/messages` with `{ "text": "…" }` starts a turn.
+- `title`: up to 120 characters. A session created without one is called "New session"
+  and is renamed to the first 60 characters of its first prompt.
+- `model`: a model id (letters, digits, `. - _ : [ ]`). In `PATCH`, `null` or `""`
+  goes back to the default.
+- `permissionMode`: one of `permissionModes` from `/status`; it is passed to Claude Code
+  as is. `bypassPermissions` never asks. `default` asks before tool calls that need
+  permission. `acceptEdits` allows file edits and asks for the rest. `plan` lets Claude
+  plan without changing anything. `dontAsk` refuses what is not already allowed instead
+  of asking. See [Tool approvals](#tool-approvals).
+- `systemPrompt`: up to 20,000 characters. `""` or `null` in `PATCH` removes it.
+- `disabledConnectors`: up to 100 connector names. `[]` or `null` in `PATCH` enables all.
+- `cwd`: a folder inside the workspace root, absolute or relative to it. It is created
+  if missing and several sessions may share one. Without it the session gets a folder
+  of its own, `<workspaceRoot>/<id>`. A chosen folder is never deleted with the session.
+  In `PATCH` it can only change before the first prompt (`409` afterwards).
 
-- Default: returns `202 { ok, seq }` at once. Follow progress on the event stream.
-- With `?wait=1`: holds the request until the turn ends and returns
-  `{ ok, result, seq, events }`, where `result` is Claude's final text.
-- `409` if the session is already running a turn; `429` if too many turns are running.
+- `clientNote`: what the server tells Claude about the client on every turn.
+  - `"none"` (the default): nothing about the client. Describe your client yourself in
+    `systemPrompt` if Claude should know how its output is shown.
+  - `"web"`: the note for the web page that ships with CCaaS. It says the user reads
+    the chat in a browser with no terminal, that images and `.html` files written to
+    the working folder are shown inline, and that attached files arrive in `uploads/`.
+    The built-in page asks for it on the sessions it creates. Do not use it for a
+    client that does not show files that way.
 
-The first prompt creates the Claude Code session; later prompts resume it.
+  In `PATCH`, `null` or `""` means `"none"`. Sessions created before this field existed
+  were all made by the web page and count as `"web"`. Independently of `clientNote`,
+  when the server runs in the Docker image Claude is told that a headless Chromium is
+  installed and how to call it; that is about the machine, not the client. Nothing
+  else is added to Claude Code's own system prompt.
 
-To attach files, upload them first (see Files) and pass their paths:
-`{ "text": "…", "attachments": ["uploads/data.csv"] }`. Claude Code is told where they are.
+Changes made with `PATCH` apply from the next turn; a running turn is not affected.
 
-`POST /sessions/:id/interrupt` stops the running turn.
+### Paging the session list
 
-To replace the session's last prompt, add `"retry": true`. With `text` the prompt is
-replaced by the new text (an edit); without, the same prompt is sent again (a retry).
-The old prompt and everything after it leave the conversation: Claude continues from
-a copy that ends just before it. The log keeps the old events and gets a `rewind`
-event. Files changed in the working folder are not put back.
+`GET /sessions` returns at most `limit` sessions (default 100, at most 500) and
+`nextCursor`. To get the next page, send the same call with `cursor=<nextCursor>`;
+`nextCursor: null` means that was the last page. The cursor is opaque
+(`400 invalid_cursor` for anything else). The order is by `updatedAt`, newest first,
+so a session that changes while you page can turn up a second time or be missed on
+that pass; key your copy by `id`.
 
-## Tool approvals
+## Turns
 
-With `permissionMode: "bypassPermissions"` Claude Code runs every tool without asking.
-With `"default"` ("Ask first" in the web client) it asks before tool calls that need
-permission, such as shell commands and edits. Each question is a `permission_request`
-event; the turn waits until it is answered:
+### Send a prompt
 
-`POST /sessions/:id/permissions/:requestId` with `{ "behavior": "allow" | "deny", "always"?: true, "message"?: "…" }`.
+`POST /sessions/:id/messages`
 
-- `always` (with `allow`) also stores the rule named in the event's `alwaysRule`, for
-  example `Bash(npm test *)`, in the working folder's `.claude/settings.local.json`,
-  so the session is not asked about that kind of call again.
-- `message` (with `deny`) is given to Claude as the reason.
-- `404` if the request was already answered or its turn ended.
+```jsonc
+{
+  "text": "Write fizzbuzz.py and run it",
+  "attachments": ["uploads/data.csv"],  // optional: up to 50 paths of files in the working folder
+  "retry": false,                        // optional, see below
+  "wait": false                          // optional, same as ?wait=1
+}
+```
 
-A program that uses `?wait=1` on a session in `"default"` mode has to answer these
-from a second connection, or the turn waits until it times out.
+- `text` is required unless there are attachments (the prompt then reads
+  "See the attached files.") or it is a retry.
+- `attachments` are files that already exist in the working folder; upload them first
+  (see [Files](#files)). Claude is told their paths and reads them itself.
+- The first prompt of a session creates the Claude Code conversation. Every later
+  prompt resumes it. There is no separate "resume" call.
 
-## Files
+Two ways to get the answer:
 
-Each session's working folder can be read and written over the API. `<path>` is
-relative to the working folder; it can never leave it.
-
-| Call | Result |
+| Mode | Response |
 | --- | --- |
-| `GET /sessions/:id/files` | `{ files: [{ path, size, mtime }], truncated }` (skips `.git`, `node_modules`) |
-| `GET /sessions/:id/files/<path>` | the file: images as images, anything else as plain text |
-| `GET /sessions/:id/files/<path>?download=1` | the file as a download |
-| `GET /sessions/:id/files/<path>?render=1` | an `.html` file as a page, in a CSP sandbox (scripts run, but in an origin of their own with no access to the API) |
-| `PUT /sessions/:id/files/<path>` | uploads the request body as that file, `201 { file }`. `?unique=1` picks a free name instead of overwriting. Limit: `CCAAS_MAX_UPLOAD_MB` (200) |
-| `DELETE /sessions/:id/files/<path>` | deletes the file or folder |
+| default | `202 { ok: true, seq }` at once. `seq` is the `prompt` event's number. Follow the turn on the [event stream](#event-stream-sse) or by polling [events](#events) |
+| `?wait=1` (or `"wait": true`) | The request stays open until the turn ends. `200 { ok: true, result, seq, events }` when it completed; an error status when it did not, see below. `result` is Claude's final text. `events` are all log events of the turn, starting with the prompt |
+
+With `wait`, the status tells how the turn went. Only a completed turn answers `200`:
+
+| Turn | Status | `code` | Body |
+| --- | --- | --- | --- |
+| Completed | `200` | | `{ ok: true, result, seq, events }` |
+| Failed: Claude Code reported an error (not logged in, unknown model, API error, …), could not be started, or ended without a result | `502` | `turn_failed` | `{ ok: false, error, code, result, seq, events }` |
+| Stopped by `/interrupt` | `409` | `turn_interrupted` | the same |
+| Stopped by the turn timeout | `504` | `turn_timed_out` | the same |
+| The session was deleted meanwhile | `410` | `session_deleted` | the same |
+
+In the error cases `error` says what went wrong (for `turn_failed`: Claude Code's own
+message when it gave one), `result` is Claude's final text if there was one, else
+`null`, and `events` still holds the turn's log. These are the same outcomes that
+`turn_end.outcome` carries for a client that follows the stream instead.
+
+Closing a waiting request does not stop the turn; use `/interrupt` for that.
+
+Errors before the turn starts: `400` text missing or an attachment not found
+(`attachment_not_found`), `409 session_busy` the session is already running a turn,
+`429 server_busy` too many turns are running on the server.
+
+### Stop a turn
+
+`POST /sessions/:id/interrupt` → `{ ok: true, interrupted }`. `interrupted` is `false`
+when no turn was running. The turn ends with a `turn_end` event that has
+`interrupted: true`, usually within a moment and at most five seconds later.
+
+### Edit or retry the last prompt
+
+Send `"retry": true` to `POST …/messages` to replace the session's last prompt:
+
+- with `text`: the last prompt is replaced by the new text (an edit);
+- without `text`: the same prompt is sent again (a retry).
+
+If `attachments` is left out, the old prompt's attachments are reused; send `[]` to
+drop them. `409 nothing_to_retry` if the session has no prompt yet.
+
+The old prompt and everything after it leave the conversation: Claude continues from a
+copy that ends just before it, and `claudeSessionId` changes. The log keeps the old
+events and gets a `rewind` event in front of the new `prompt`. Files changed in the
+working folder are not put back.
 
 ## Events
 
-Every session has an append-only event log. Each event has `seq` (1, 2, 3, …), `ts` and `type`:
+Every session has an append-only log. Each event has `seq` (1, 2, 3, … with no gaps),
+`ts` (ISO time) and `type`:
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `prompt` | `text`, `attachments?` | A prompt that was sent |
-| `claude` | `message` | One message from Claude Code's `stream-json` output, unchanged: `system` (init), `assistant` (text, thinking, tool_use), `user` (tool_result), `result` |
-| `stderr` | `text` | Anything Claude Code wrote to stderr, or a non-JSON line |
-| `permission_request` | `requestId`, `toolUseId`, `toolName`, `input`, `alwaysRule?` | Claude Code asks whether it may run this tool call. Answer with `POST …/permissions/:requestId` |
-| `permission_response` | `requestId`, `behavior` (`allow`, `deny`, `cancelled`), `always?` | The answer that was given; `cancelled` when Claude Code withdrew the question |
-| `rewind` | `promptSeq` | The prompt with this `seq`, and every event after it, are no longer part of the conversation (it was edited or retried) |
-| `turn_end` | `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` | The turn's process ended. `files` lists what the turn created or changed in the working folder |
+| `prompt` | `text`, `attachments?` (`[{ path, size }]`), `by?` (`{ id, name }`) | A prompt that was sent. Starts a turn. `by` is who sent it, see [Client tokens](#client-tokens) |
+| `claude` | `message` | One message from Claude Code's `stream-json` output, unchanged. See below |
+| `stderr` | `text` | What Claude Code wrote to stderr, a line of output that was not JSON, or a note from the server such as a turn timeout |
+| `permission_request` | `requestId`, `toolUseId`, `toolName`, `input`, `alwaysRule?` | Claude Code asks whether it may run this tool call |
+| `permission_response` | `requestId`, `behavior` (`allow`, `deny`, `cancelled`), `always?`, `by?` (`{ id, name }`) | The answer that was given, and by whom. `cancelled`: Claude Code withdrew the question |
+| `rewind` | `promptSeq` | The prompt with that `seq` and every event after it (up to this one) are no longer part of the conversation |
+| `turn_end` | `outcome`, `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` (`[{ path, size }]`) | The turn is over. Always the last event of a turn |
 
-`GET /sessions/:id/events?after=<seq>` returns `{ session, events }` as JSON.
+Events written before a field existed do not have it (`by`, `outcome`).
 
-With `Accept: text/event-stream` the same URL is a live stream (SSE). It replays
-stored events after `after` (or after `Last-Event-ID`), then stays open:
+`GET /sessions/:id/events?after=<seq>&limit=<n>` returns `{ session, events, hasMore }`:
+the events whose `seq` is greater than `after` (default 0, the start of the log),
+oldest first, at most `limit` of them (default 1000, at most 5000). When `hasMore` is
+`true`, call again with `after` set to the `seq` of the last event you got. Because
+`seq` has no gaps this never skips or repeats an event, also while a turn is running.
 
-| SSE event | Data | Stored? |
+### Order of events in a turn
+
+```
+[rewind]  prompt  claude…  [permission_request  permission_response]…  claude(result)  [stderr]  turn_end
+```
+
+`turn_end` is the only reliable end marker, and its `outcome` says how the turn went.
+A turn that was stopped, timed out or crashed usually has no `result` message.
+
+| `outcome` | Case | Other fields |
 | --- | --- | --- |
-| `event` | a log event (`id:` is its `seq`) | yes |
-| `delta` | `{ event, parent_tool_use_id }`: a raw streaming chunk, e.g. `content_block_delta` with a `text_delta` | no, live only |
-| `meta` | the Session, whenever it changes | |
-| `ready` | `{ lastSeq }`: replay finished, live from here | |
-| `deleted` | `{}`: the session was deleted | |
+| `completed` | Claude finished and reported no error | `exitCode: 0` |
+| `failed` | Claude Code reported an error (its `result` message has `is_error: true`), or exited without a result | an `exitCode`, often `1` |
+| `failed` | Claude Code could not be started | `exitCode: null`, `error` |
+| `failed` | The server restarted during the turn | `exitCode: null`, `error` (written when the server comes back) |
+| `interrupted` | Stopped by `/interrupt` | `interrupted: true`, plus an `exitCode` or `signal` |
+| `timed_out` | Stopped by the turn timeout | `interrupted: true`, `signal`; a `stderr` event before it says so |
 
-## Example
+`files` lists up to 100 files the turn created or changed in the working folder.
+
+### `claude` events
+
+`message` is whatever Claude Code printed, so its exact fields follow the installed
+Claude Code version and new kinds can appear. Dispatch on `message.type` and ignore
+what you do not know. The ones a client needs:
+
+| `message.type` | What to read |
+| --- | --- |
+| `system` with `subtype: "init"` | First message of a turn: `model`, `tools`, `mcp_servers`, `session_id`, `claude_code_version` |
+| `assistant` | `message.message.content` is a list of blocks: `{ type: "text", text }`, `{ type: "tool_use", id, name, input }`, `{ type: "thinking", … }`. One reply can arrive as several `assistant` events with the same `message.message.id`, one block each |
+| `user` | Tool results: `message.message.content` holds `{ type: "tool_result", tool_use_id, content, is_error? }`, matching a `tool_use` block's `id` |
+| `result` | End of Claude's work: `result` (final text), `is_error`, `subtype`, `total_cost_usd`, `duration_ms`, `num_turns`, `usage`, `modelUsage` |
+
+Other `system` subtypes (`status`, `hook_started`, `task_summary`, …) and
+`rate_limit_event` are progress information and can be skipped. On `assistant` and
+`user` messages, `parent_tool_use_id` is `null` for the main conversation and set for
+messages that belong to a subagent.
+
+### Rebuilding the conversation
+
+Read the events in order and keep a list. On `rewind`, drop every kept event whose
+`seq` is `promptSeq` or greater. What remains is the conversation as Claude sees it.
+
+## Event stream (SSE)
+
+`GET /sessions/:id/events` with `Accept: text/event-stream` is a live stream of the
+same log. It first replays stored events after `?after=<seq>` (or after the
+`Last-Event-ID` header; `after` wins if both are given), then stays open.
+
+| SSE `event:` | `data:` | Notes |
+| --- | --- | --- |
+| `event` | a log event | `id:` is its `seq`. Stored, replayed on reconnect |
+| `delta` | `{ event, parent_tool_use_id }` | A raw streaming chunk from the model, for showing text as it is typed. `event` is an Anthropic streaming event: `message_start`, `content_block_start`, `content_block_delta` (with `delta.type` `text_delta`, `thinking_delta` or `input_json_delta`), `content_block_stop`, `message_delta`, `message_stop`. Live only: not stored, not replayed, no `id:` |
+| `meta` | the Session | Sent once after the replay and then whenever the session changes (status, waiting, title, cost, settings) |
+| `ready` | `{ lastSeq }` | The replay is finished; everything after this is live |
+| `deleted` | `{}` | The session was deleted; the server closes the stream |
+
+A comment line (`: ping`) is sent every 15 seconds to keep the connection open.
+
+Deltas are optional. The complete message always follows as a stored `claude` event,
+so a client that ignores `delta` loses nothing but the typing effect. A client that
+shows deltas should discard its partial text when the full `assistant` event arrives.
+
+The stream is authenticated like every other call. A browser's `EventSource` cannot
+set headers, so the built-in page relies on the cookie; other clients send
+`Authorization`, and a front end on another origin reads the stream with `fetch`.
+
+## Tool approvals
+
+In a permission mode that asks (`default`, `acceptEdits`, sometimes `plan`), Claude Code
+stops before a tool call that needs permission. The log gets a `permission_request`
+event, the session's `waiting` becomes `true`, and the turn does nothing until the
+request is answered:
+
+`POST /sessions/:id/permissions/:requestId`
+
+```jsonc
+{ "behavior": "allow",        // or "deny"
+  "always": true,             // optional, with "allow"
+  "message": "use npm, not yarn" }  // optional, with "deny": given to Claude as the reason
+```
+
+→ `{ ok: true }`, and a `permission_response` event in the log.
+
+- `always` also stores the rule shown in the request's `alwaysRule` (for example
+  `Bash(npm test *)`) in the working folder's `.claude/settings.local.json`, so that
+  kind of call is not asked about again in that folder. If the request has no
+  `alwaysRule`, `always` has no effect.
+- `404 permission_not_found` if the request was already answered, withdrawn, or its
+  turn has ended.
+- Several requests can be open at once.
+- Nothing answers on a client's behalf. An unanswered request holds the turn until
+  the turn timeout (30 minutes by default).
+
+### Finding open requests
+
+A client does not have to read the log to learn what is waiting:
+
+| Call | Result |
+| --- | --- |
+| `GET /sessions/:id/permissions` | `{ permissions: [OpenPermission] }`: the requests of this session that nobody has answered yet, oldest first. Empty when none, or when no turn is running |
+| `GET /permissions` | The same over all sessions, for a client that supervises several |
+
+```jsonc
+// OpenPermission: the fields of the permission_request event, plus its session
+{ "sessionId": "c172b701-…", "requestId": "b1f6…", "toolUseId": "toolu_…", "toolName": "Bash",
+  "input": { "command": "npm test" }, "alwaysRule": "Bash(npm test *)",   // alwaysRule is optional
+  "seq": 14, "ts": "2026-12-09T08:51:43.038Z" }                           // of the permission_request event
+```
+
+The session's `waiting` flag is `true` exactly while its list is not empty. From the
+log alone, a request is open if it has no `permission_response` with the same
+`requestId` and no later `turn_end`.
+
+A program that calls `…/messages?wait=1` on a session in an asking mode must answer
+from a second connection (poll `GET …/permissions` there), or use `bypassPermissions`.
+
+## Files
+
+A session's working folder can be read and written over the API. `<path>` is relative
+to the working folder, with `/` between segments and each segment URL-encoded. A path
+can never leave the folder; `.` and `..` segments are refused.
+
+| Call | Result |
+| --- | --- |
+| `GET /sessions/:id/files` | `{ files: [{ path, size, mtime }], truncated }`. Regular files only, sorted by name, at most 2000 (`truncated: true` beyond that). Skips `.git`, `node_modules`, `.venv`, `__pycache__` |
+| `GET /sessions/:id/files/<path>` | The file. Images (png, jpg, gif, webp, svg) with their image type, everything else as `text/plain` |
+| `GET …/<path>?download=1` | The file as `application/octet-stream` with a download header. Use this for exact bytes |
+| `GET …/<path>?render=1` | An `.html` file as a page inside a CSP sandbox: its scripts run, but in an origin of their own with no access to the API or the cookie. Meant for an `<iframe>` |
+| `PUT /sessions/:id/files/<path>` | Stores the request body as that file: `201 { file: { path, size, mtime } }`. Missing folders are created; an existing file is overwritten. `?unique=1` picks a free name instead (`data-2.csv`); read the real name from `file.path`. `413` over the upload limit, `409` if a folder has that name |
+| `DELETE /sessions/:id/files/<path>` | `{ ok: true }`. Deletes the file, or the folder with its contents. `404` if missing |
+
+The web page uploads attachments to `uploads/<name>?unique=1`, and in sessions with
+`clientNote: "web"` Claude is told that attached files arrive in `uploads/`. Any path
+in the working folder works as an attachment; the prompt Claude gets lists the paths.
+
+## Git
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /sessions/:id/git` | | `{ repo: false }`, or `{ repo: true, branch, remote?, changed? }` for the working folder. `changed` is the number of changed files; credentials are removed from `remote` |
+| `POST /sessions/:id/git/clone` | `{ url, branch? }` | Clones into a new folder inside the working folder, named after the repository: `201 { path, session }`. Before the first prompt the session's `cwd` moves into the clone. `400` bad url or branch, `409` a turn is running or the folder exists, `502` the clone failed (the message carries git's last lines). Takes up to 5 minutes. Private repositories need git credentials stored in the container |
+
+`url` must start with `https://`, `http://`, `ssh://` or `git@`.
+
+## Usage
+
+`GET /usage?days=30&tz=<minutes>` → `{ days: [Day] }`, newest first, one entry per
+calendar day that had turns.
+
+```jsonc
+{ "day": "2026-12-07", "turns": 12, "sessions": 3, "costUsd": 0.42,
+  "inputTokens": 120, "outputTokens": 9000, "cacheReadTokens": 800000, "cacheWriteTokens": 90000,
+  "models": { "claude-fable-5-2": 0.40, "claude-haiku-5-5": 0.02 } }  // cost per model
+```
+
+`days` is 1 to 366 (default 30). `tz` is the caller's offset from UTC in minutes as
+JavaScript's `getTimezoneOffset()` gives it (UTC+8 is `-480`), so days follow the
+caller's clock. Totals survive the deletion of sessions.
+
+## Client flows
+
+### One-shot call (script, CLI, agent)
 
 ```bash
-TOKEN=$(./ccaas token)
-API=http://localhost:8787/api
+TOKEN=$(./ccaas token)          # or a client token from ./ccaas add-token my-script
+API=http://localhost:8787/api/v1
 AUTH="Authorization: Bearer $TOKEN"
+JSON='Content-Type: application/json'
 
-ID=$(curl -s -H "$AUTH" -H 'Content-Type: application/json' -d '{}' $API/sessions | jq -r .session.id)
+ID=$(curl -s -H "$AUTH" -H "$JSON" -d '{}' $API/sessions | jq -r .session.id)
 
-# Ask and wait for the answer
-curl -s -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"text":"Write fizzbuzz.py and run it"}' "$API/sessions/$ID/messages?wait=1" | jq -r .result
+curl -s -H "$AUTH" -H "$JSON" -d '{"text":"Write fizzbuzz.py and run it"}' \
+  "$API/sessions/$ID/messages?wait=1" | jq -r .result
+```
 
-# Or stream everything live
+Keep `ID` and post again to continue the same conversation. The HTTP status says
+whether the turn completed (`curl --fail-with-body` turns a failed turn into a non-zero
+exit); on a failure read `code` and `error` from the body.
+
+### Interactive client (streaming)
+
+1. `GET /status`, then `GET /sessions` to list, or `POST /sessions` to create.
+2. Open the stream: `GET /sessions/:id/events` with `Accept: text/event-stream`.
+   Apply each `event` to your copy of the log until `ready` arrives; the session's
+   current state comes in `meta`.
+3. `POST /sessions/:id/messages` with the prompt. The `202` only confirms the start.
+4. Render what arrives: `delta` for live text, `event` for complete messages, tool
+   calls and results, `permission_request` for approvals.
+5. The turn is over at `turn_end` (and `meta` shows `status: "idle"`). Show `files`
+   from it if you present produced files.
+
+```bash
 curl -N -H "$AUTH" -H 'Accept: text/event-stream' "$API/sessions/$ID/events"
 ```
+
+### Reconnecting and resuming
+
+- **A dropped stream**: reconnect with `Last-Event-ID: <last seq you saw>` (a browser's
+  `EventSource` does this by itself) or `?after=<seq>`. You get exactly the events you
+  missed, including those of a turn that kept running meanwhile. Deltas from the gap
+  are gone; the complete messages are there.
+- **Coming back later**: sessions and logs are stored on disk and survive restarts of
+  the server and the container. `GET /sessions/:id/events` gives the full history;
+  the next `POST …/messages` continues the conversation.
+- **Joining mid-turn**: `meta.status` is `"running"`. Open the stream and you receive
+  the turn so far, then the rest live. `GET /sessions/:id/permissions` gives the
+  approvals that are waiting.
+- **Without SSE**: poll `GET /sessions/:id/events?after=<lastSeq>` until a `turn_end`
+  appears, following `hasMore`.
+
+### Answering a tool approval
+
+1. Create the session with `permissionMode: "default"`, or `PATCH` it.
+2. On a `permission_request` event, or for each entry of `GET /sessions/:id/permissions`
+   (when `session.waiting` is `true`), show `toolName` and `input` (and `alwaysRule` as
+   the "always allow" choice).
+3. `POST /sessions/:id/permissions/<requestId>` with the decision.
+4. The turn continues; a `permission_response` event confirms it for every listener.
+
+### Sending files with a prompt
+
+1. `PUT /sessions/:id/files/uploads/report.pdf?unique=1` with the file as the body.
+2. Take `file.path` from the answer.
+3. `POST /sessions/:id/messages` with `{ "text": "…", "attachments": ["<file.path>"] }`.
+
+### Getting what a turn produced
+
+Read `files` from `turn_end`, then `GET /sessions/:id/files/<path>?download=1` for
+each one you want.
+
+## Limits
+
+| Limit | Default | Setting |
+| --- | --- | --- |
+| Turns per session at a time | 1 | |
+| Turns on the server at a time | 4 | `CCAAS_MAX_CONCURRENT_TURNS` |
+| Length of a turn | 30 minutes, then it is stopped | `CCAAS_TURN_TIMEOUT_SEC` |
+| Upload size | 200 MB | `CCAAS_MAX_UPLOAD_MB` |
+| JSON body | 1 MB | |
+| Attachments per prompt | 50 | |
+| Files listed | 2000, 12 folders deep | |
+| Path | 32 segments of up to 255 characters | |
+
+## Known rough edges
+
+Things a client author should know about the current version:
+
+- **`claude` events carry Claude Code's own output format**, which changes with Claude
+  Code releases. The version in the path covers the routes and the server's own
+  fields, not the inside of `message`.
+- **`delta` chunks carry no `seq` and no turn id.** They can only be matched to the
+  turn by arrival order.
+- **`?after=` beats `Last-Event-ID`.** A client that puts `after` in the URL and then
+  lets `EventSource` reconnect by itself gets the events since `after` again. Use one
+  or the other, or ignore events whose `seq` you already have.
+- **The event stream is not paged.** It replays everything after `after` before it
+  goes live. A client that wants a long history in pieces reads it with
+  `GET …/events?limit=` first and opens the stream from the last `seq`.
+- **Every token reaches everything.** Client tokens give identity and revocation, not
+  isolation: any client can read, change and delete any session. There are no scopes,
+  and requests are not signed or encrypted beyond HTTPS.
+- **A cross-origin front end cannot use the cookie**, so it has to keep its token in
+  the page and cannot use `EventSource`, `<img src>` or `<iframe src>` against the API
+  directly. See [Other origins](#other-origins-cors).
+- **A client's name is copied, not linked.** `by.name` and `createdBy.name` are the
+  name at the time; `id` is what stays the same. After a token is revoked its id no
+  longer appears in `GET /tokens`.
+
+## Changes
+
+**0.2.0** (API `v1`)
+
+- The version is in the path: `/api/v1/…`. `/api/…` remains as an alias.
+- Errors carry `code` next to `error`.
+- `POST …/messages?wait=1` answers `200` only for a completed turn; a failed, stopped
+  or timed-out turn answers `502`, `409` or `504` with the same body plus `error` and
+  `code`. Before, it was always `200` with `ok: false`.
+- `turn_end` has `outcome`.
+- Client tokens: `GET/POST /tokens`, `DELETE /tokens/:id`, `GET /whoami`; `createdBy`
+  on sessions, `by` on `prompt` and `permission_response` events.
+- `CCAAS_CORS_ORIGINS` allows web front ends of other origins. The cookie is no longer
+  accepted on a request whose `Origin` is another origin.
+- `clientNote` on sessions. The note about the web page is no longer added for every
+  session: new sessions default to `"none"`, and the web page asks for `"web"`.
+- `GET /sessions/:id/permissions` and `GET /permissions` list open tool approvals.
+- `GET /sessions` is paged (`limit`, `cursor`, `nextCursor`; default 100 per page) and
+  `GET …/events` takes `limit` and returns `hasMore` (default 1000 per call). Before,
+  both returned everything.

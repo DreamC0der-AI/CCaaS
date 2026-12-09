@@ -11,13 +11,21 @@ import { appendEvent, emitDelta, getSession, liveEvents, updateMeta } from "./st
 import { recordUsage } from "./usage.js";
 
 /** A tool call that Claude Code asked permission for and that nobody has answered yet. */
-interface Ask { input: unknown; suggestions: any[] }
+interface Ask { input: unknown; suggestions: any[]; open: OpenPermission }
+
+/** An open permission request, as the API lists it. The fields are those of its `permission_request` event. */
+export interface OpenPermission {
+  sessionId: string; requestId: string; toolUseId?: string; toolName?: string; input: unknown; alwaysRule?: string;
+  seq: number; ts: string;
+}
+/** Who did something: "owner" or a client token's id, with its name. */
+export interface Actor { id: string; name: string }
 interface Turn { child: ChildProcess; interrupted: boolean; asks: Map<string, Ask> }
 
 const running = new Map<string, Turn>();
 
 export class TurnError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 
 /** Environment for Claude Code: ours, minus our own secrets and minus empty credentials. */
@@ -38,19 +46,30 @@ function claudeSessionExists(id: string): boolean {
   return readdirSync(projects).some((p) => existsSync(join(projects, p, `${id}.jsonl`)));
 }
 
-const UI_NOTE = [
+// What Claude is told about its surroundings, added to its system prompt on every turn.
+// WEB_NOTE describes the web page that ships with CCaaS and is only given to sessions
+// that ask for it (clientNote "web"); another client describes itself in systemPrompt.
+const WEB_NOTE = [
   "You are running inside CCaaS, a web chat client. The user sees this conversation in a browser and has no terminal or direct access to this machine.",
   "Files you create or change in the working folder are shown to the user after your turn: images (png, jpg, gif, webp, svg) appear inline in the chat, .html files are rendered in a sandboxed frame, and every file can be previewed and downloaded.",
   "So to show a chart, picture or page, write it to a file in the working folder and mention its name; do not ask the user to open a path themselves.",
   "An .html file is rendered on its own: inline scripts and styles and scripts from public CDNs work, but it cannot load other files from the working folder, so keep it self-contained (embed data and images in the file).",
   "Files the user attaches arrive in the uploads/ folder.",
-  // The Docker image has a headless browser; a development run on a laptop may not.
-  ...(existsSync("/usr/bin/chromium") ? [
-    "A headless Chromium is installed at /usr/bin/chromium. Use it to turn a page or chart into a PNG or PDF, or to look at a page you wrote before you call it done.",
-    "It needs --headless --no-sandbox, for example: chromium --headless --no-sandbox --hide-scrollbars --window-size=1200,800 --screenshot=out.png page.html.",
-    "Puppeteer finds it through PUPPETEER_EXECUTABLE_PATH; give Playwright executable_path=/usr/bin/chromium.",
-  ] : []),
 ].join(" ");
+
+// About the machine, not the client, so every session gets it.
+// The Docker image has a headless browser; a development run on a laptop may not.
+const MACHINE_NOTE = existsSync("/usr/bin/chromium") ? [
+  "A headless Chromium is installed at /usr/bin/chromium. Use it to turn a page or chart into a PNG or PDF, or to look at a page you wrote before you call it done.",
+  "It needs --headless --no-sandbox, for example: chromium --headless --no-sandbox --hide-scrollbars --window-size=1200,800 --screenshot=out.png page.html.",
+  "Puppeteer finds it through PUPPETEER_EXECUTABLE_PATH; give Playwright executable_path=/usr/bin/chromium.",
+].join(" ") : "";
+
+/** The text added to Claude's system prompt for a session, or "" when there is none. */
+export function appendedPrompt(session: { clientNote?: string; systemPrompt?: string }): string {
+  const about = [session.clientNote === "web" ? WEB_NOTE : "", MACHINE_NOTE].filter(Boolean).join(" ");
+  return [about, session.systemPrompt ?? ""].filter(Boolean).join("\n\n");
+}
 
 // --- connectors (MCP servers) ---
 // Claude Code reports its connectors when a turn starts. The last report is kept, so
@@ -115,15 +134,15 @@ export function lastPrompt(id: string): { seq: number; text: string; attachments
  * Starts a turn. With `retry`, the session's last prompt and everything after it are
  * taken out of the conversation first, and this prompt takes its place.
  */
-export function startTurn(id: string, text: string, attachments: Attachment[] = [], retry = false): number {
+export function startTurn(id: string, text: string, attachments: Attachment[] = [], retry = false, by?: Actor): number {
   const session = getSession(id);
-  if (!session) throw new TurnError(404, "no such session");
-  if (running.has(id)) throw new TurnError(409, "this session is already running a turn");
+  if (!session) throw new TurnError(404, "no such session", "session_not_found");
+  if (running.has(id)) throw new TurnError(409, "this session is already running a turn", "session_busy");
   if (running.size >= config.maxConcurrentTurns) {
-    throw new TurnError(429, `too many turns running (limit ${config.maxConcurrentTurns})`);
+    throw new TurnError(429, `too many turns running (limit ${config.maxConcurrentTurns})`, "server_busy");
   }
   const replaced = retry ? lastPrompt(id) : undefined;
-  if (retry && !replaced) throw new TurnError(409, "there is no prompt to retry yet");
+  if (retry && !replaced) throw new TurnError(409, "there is no prompt to retry yet", "nothing_to_retry");
   const claudeId = session.claudeSessionId ?? id;
 
   const args = [
@@ -139,7 +158,8 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
   ];
   // "snapshot off": the system prompt is built on every turn, so a change in the session's settings applies.
   args.push("--system-prompt-snapshot", "off");
-  args.push("--append-system-prompt", session.systemPrompt ? `${UI_NOTE}\n\n${session.systemPrompt}` : UI_NOTE);
+  const appended = appendedPrompt(session);
+  if (appended) args.push("--append-system-prompt", appended);
   const model = session.model || config.model;
   if (model) args.push("--model", model);
   if (replaced?.resumeAt) {
@@ -162,6 +182,7 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
   const prompt = appendEvent(id, "prompt", {
     text,
     attachments: attachments.length ? attachments.map(({ path, size }) => ({ path, size })) : undefined,
+    by,
   });
   if (session.turns === 0 && session.title === "New session") {
     updateMeta(id, { title: text.replace(/\s+/g, " ").trim().slice(0, 60) || "New session" });
@@ -174,6 +195,9 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
     stdio: ["pipe", "pipe", "pipe"],
   });
   const state: Turn = { child, interrupted: false, asks: new Map() };
+  let timedOut = false;
+  /** Claude Code's `result` message, when the turn got that far. */
+  let result: any;
   running.set(id, state);
   const send = (msg: unknown) => { if (child.stdin!.writable) child.stdin!.write(JSON.stringify(msg) + "\n"); };
 
@@ -191,6 +215,8 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
       if (!getSession(id)) return; // deleted while running
       appendEvent(id, "turn_end", {
         ...fields,
+        // One word for how the turn went, so a client need not work it out from the log.
+        outcome: result && !result.is_error ? "completed" : timedOut ? "timed_out" : state.interrupted ? "interrupted" : "failed",
         interrupted: state.interrupted || undefined,
         files: files.length ? files : undefined,
       });
@@ -200,6 +226,7 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
 
   const timer = setTimeout(() => {
     state.interrupted = true;
+    timedOut = true;
     appendEvent(id, "stderr", { text: `Turn stopped: it ran longer than ${config.turnTimeoutSec}s.` });
     child.kill("SIGKILL");
   }, config.turnTimeoutSec * 1000);
@@ -227,14 +254,15 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
         return;
       }
       const suggestions = Array.isArray(request.permission_suggestions) ? request.permission_suggestions : [];
-      state.asks.set(msg.request_id, { input: request.input, suggestions });
-      appendEvent(id, "permission_request", {
-        requestId: msg.request_id,
+      const asked = {
+        requestId: msg.request_id as string,
         toolUseId: request.tool_use_id,
         toolName: request.tool_name,
         input: request.input,
         alwaysRule: ruleLabel(suggestions),
-      });
+      };
+      const stored = appendEvent(id, "permission_request", asked);
+      state.asks.set(msg.request_id, { input: request.input, suggestions, open: { sessionId: id, ...asked, seq: stored.seq, ts: stored.ts } });
       updateMeta(id, { waiting: true });
       return;
     }
@@ -256,6 +284,7 @@ export function startTurn(id: string, text: string, attachments: Attachment[] = 
       }
     }
     if (msg?.type === "result") {
+      result = msg;
       // With stream-json input Claude Code waits for another prompt. One turn per process: close stdin.
       child.stdin!.end();
       try { recordUsage(id, msg); } catch (err) { console.error("could not record usage:", err); }
@@ -295,10 +324,10 @@ function ruleLabel(suggestions: any[]): string | undefined {
  * Claude Code suggested (in the working folder's .claude/settings.local.json), so the
  * same kind of call is not asked about again in this session.
  */
-export function answerPermission(id: string, requestId: string, allow: boolean, opts: { always?: boolean; message?: string } = {}): void {
+export function answerPermission(id: string, requestId: string, allow: boolean, opts: { always?: boolean; message?: string; by?: Actor } = {}): void {
   const state = running.get(id);
   const ask = state?.asks.get(requestId);
-  if (!state || !ask) throw new TurnError(404, "no such permission request (already answered, or the turn ended)");
+  if (!state || !ask) throw new TurnError(404, "no such permission request (already answered, or the turn ended)", "permission_not_found");
   state.asks.delete(requestId);
   const rules = ask.suggestions.filter((s) => s?.type === "addRules" && s.behavior === "allow");
   const always = Boolean(allow && opts.always && rules.length);
@@ -306,8 +335,14 @@ export function answerPermission(id: string, requestId: string, allow: boolean, 
     ? { behavior: "allow", updatedInput: ask.input, ...(always ? { updatedPermissions: rules } : {}) }
     : { behavior: "deny", message: opts.message || "The user denied this tool call." };
   state.child.stdin!.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, response } }) + "\n");
-  appendEvent(id, "permission_response", { requestId, behavior: allow ? "allow" : "deny", always: always || undefined });
+  appendEvent(id, "permission_response", { requestId, behavior: allow ? "allow" : "deny", always: always || undefined, by: opts.by });
   updateMeta(id, { waiting: state.asks.size > 0 });
+}
+
+/** The permission requests nobody has answered yet: of one session, or of all. Oldest first. */
+export function openPermissions(id?: string): OpenPermission[] {
+  const turns = id ? [running.get(id)] : [...running.values()];
+  return turns.flatMap((t) => (t ? [...t.asks.values()].map((a) => a.open) : [])).sort((a, b) => a.ts.localeCompare(b.ts));
 }
 
 export function interruptTurn(id: string): boolean {

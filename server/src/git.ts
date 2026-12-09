@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 export class GitError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 
 function git(args: string[], cwd: string, timeoutMs: number): Promise<{ ok: boolean; out: string; err: string }> {
@@ -42,9 +42,9 @@ export async function gitClone(dir: string, url: string, branch?: string): Promi
   const name = (url.replace(/\/+$/, "").split(/[\/:]/).pop() ?? "").replace(/\.git$/, "").replace(/[^\w.-]/g, "_");
   if (!name || name.startsWith(".")) throw new GitError(400, "cannot tell the folder name from this url");
   const dest = join(dir, name);
-  if (existsSync(dest)) throw new GitError(409, `a folder named ${name} already exists in the working folder`);
+  if (existsSync(dest)) throw new GitError(409, `a folder named ${name} already exists in the working folder`, "folder_exists");
   const args = ["clone", ...(branch ? ["--branch", branch] : []), "--", url, dest];
   const result = await git(args, dir, 5 * 60_000);
-  if (!result.ok) throw new GitError(502, `git clone failed: ${result.err.split("\n").slice(-3).join(" ") || "timed out"}`);
+  if (!result.ok) throw new GitError(502, `git clone failed: ${result.err.split("\n").slice(-3).join(" ") || "timed out"}`, "git_clone_failed");
   return dest;
 }

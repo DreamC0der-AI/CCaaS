@@ -85,6 +85,7 @@ const ICONS: Record<string, string> = {
   grid: "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z",
   user: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41",
+  key: "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4zM16.5 7.5h.01",
   barChart: "M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3",
   logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
   chevronsUpDown: "m7 15 5 5 5-5M7 9l5-5 5 5",
@@ -135,7 +136,7 @@ const fmtSize = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(2)} GB`;
 const pretty = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
 const fileUrl = (path: string, mode?: "download" | "render") =>
-  `/api/sessions/${current!.id}/files/${path.split("/").map(encodeURIComponent).join("/")}${mode ? `?${mode}=1` : ""}`;
+  `${API}/sessions/${current!.id}/files/${path.split("/").map(encodeURIComponent).join("/")}${mode ? `?${mode}=1` : ""}`;
 
 /**
  * A frame showing an .html file from the working folder. The server sends it with a
@@ -202,10 +203,13 @@ function codeBlock(code: string, lang?: string, label?: string): HTMLElement {
 
 // ---------- API ----------
 
+/** Where the API lives. The version is part of the path. */
+const API = "/api/v1";
+
 class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 
 async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${API}${path}`, {
     method,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -224,7 +228,7 @@ function showLogin(): void {
   $("login").hidden = false;
   $<HTMLInputElement>("login-token").focus();
   // Email-link login is offered when the server has it switched on.
-  void fetch("/api/health").then((r) => r.json()).then((h) => {
+  void fetch(`${API}/health`).then((r) => r.json()).then((h) => {
     $("login-email-box").hidden = !h.emailLogin;
     if (h.emailLogin) $<HTMLInputElement>("login-email").focus();
   }).catch(() => {});
@@ -337,7 +341,16 @@ function renderList(): void {
 }
 
 async function refreshList(): Promise<void> {
-  sessions = (await api("GET", "/sessions")).sessions;
+  // The list comes in pages; the page shows all of it.
+  const all: Session[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: { sessions: Session[]; nextCursor: string | null } =
+      await api("GET", `/sessions?limit=500${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+    all.push(...page.sessions);
+    cursor = page.nextCursor;
+  } while (cursor);
+  sessions = all;
   if (current) current = sessions.find((s) => s.id === current!.id) ?? current;
   renderList();
   if (boardOn) renderBoard();
@@ -1042,7 +1055,7 @@ async function openSession(id: string): Promise<void> {
 
   // One stream replays the stored log and then stays open for live events.
   // EventSource reconnects by itself and sends Last-Event-ID, so nothing is repeated.
-  const es = new EventSource(`/api/sessions/${id}/events`);
+  const es = new EventSource(`${API}/sessions/${id}/events`);
   stream = es;
   replaying = true;
   es.addEventListener("event", (e) => renderEvent(JSON.parse((e as MessageEvent).data)));
@@ -1077,6 +1090,8 @@ async function ensureSession(): Promise<Session> {
   try { disabledConnectors = JSON.parse(localStorage.getItem("ccaas.connectorsOff") ?? "[]"); } catch { /* none */ }
   const { session } = await api("POST", "/sessions", {
     model: modelPick.value || undefined, permissionMode: modePick.value, disabledConnectors,
+    // Tells Claude that its user reads the chat on this page (pictures inline, pages rendered, uploads/).
+    clientNote: "web",
   });
   sessions.unshift(session);
   await openSession(session.id);
@@ -1657,6 +1672,75 @@ $("usage-open").addEventListener("click", async () => {
   } catch (err) { body.replaceChildren(el("div", "error", (err as Error).message)); }
 });
 $("usage-close").addEventListener("click", () => $<HTMLDialogElement>("usage").close());
+
+// ---------- API tokens (one per client) ----------
+
+async function renderTokens(fresh?: { name: string; secret: string }): Promise<void> {
+  const body = $("tokens-body");
+  try {
+    const { tokens } = await api("GET", "/tokens");
+    const parts: HTMLElement[] = [];
+    if (fresh) {
+      // The secret is shown this once; the server keeps only its hash.
+      const box = el("div", "token-new");
+      const code = el("code", undefined, fresh.secret);
+      const btn = iconButton("copy", "Copy", "iconbtn small");
+      btn.addEventListener("click", () => void copy(fresh.secret, btn));
+      const line = el("div", "token-secret");
+      line.append(code, btn);
+      box.append(el("div", undefined, `Token for ${fresh.name}. Copy it now: it is not shown again.`), line);
+      parts.push(box);
+    }
+    if (!tokens.length) parts.push(el("div", "info", "No client tokens yet."));
+    else {
+      const table = el("table", "usage-table");
+      const head = el("tr");
+      for (const h of ["Client", "Id", "Created", "Last used", ""]) head.append(el("th", undefined, h));
+      table.append(head);
+      const day = (iso?: string) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+      for (const t of tokens) {
+        const tr = el("tr");
+        const revoke = el("button", undefined, "Revoke");
+        revoke.type = "button";
+        revoke.addEventListener("click", async () => {
+          if (!confirm(`Revoke the token of ${t.name}? That client can no longer call the API.`)) return;
+          try { await api("DELETE", `/tokens/${t.id}`); } catch (err) { toast((err as Error).message); }
+          void renderTokens();
+        });
+        const last = el("td");
+        last.append(revoke);
+        tr.append(el("td", undefined, t.name), el("td", "hint", t.id), el("td", undefined, day(t.createdAt)), el("td", undefined, day(t.lastUsedAt)), last);
+        table.append(tr);
+      }
+      parts.push(table);
+    }
+    body.replaceChildren(...parts);
+  } catch (err) { body.replaceChildren(el("div", "error", (err as Error).message)); }
+}
+
+$("tokens-open").addEventListener("click", () => {
+  $("tokens-body").replaceChildren(el("div", "info", "Loading…"));
+  $("tokens-error").hidden = true;
+  $<HTMLDialogElement>("tokens").showModal();
+  void renderTokens();
+});
+$("tokens-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = $<HTMLInputElement>("tokens-name");
+  const name = input.value.trim();
+  const error = $("tokens-error");
+  error.hidden = true;
+  if (!name) return;
+  try {
+    const { secret } = await api("POST", "/tokens", { name });
+    input.value = "";
+    await renderTokens({ name, secret });
+  } catch (err) {
+    error.textContent = (err as Error).message;
+    error.hidden = false;
+  }
+});
+$("tokens-close").addEventListener("click", () => $<HTMLDialogElement>("tokens").close());
 
 // ---------- theme ----------
 
