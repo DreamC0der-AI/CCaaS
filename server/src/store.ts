@@ -36,6 +36,12 @@ export interface SessionMeta {
    * sessions. Unset: the owner's space.
    */
   space?: string;
+  /**
+   * The track-id of the task this session is the conversation of (POST /tasks). A
+   * track-id names one session within its space; requests with the same track-id
+   * continue it.
+   */
+  trackId?: string;
   status: "idle" | "running";
   /** True while the running turn is waiting for the user to allow or deny a tool call. */
   waiting?: boolean;
@@ -141,6 +147,7 @@ export interface SessionOptions {
   space?: string;
   /** The workspace of that space. */
   workspaceRoot: string;
+  trackId?: string;
   /** A folder chosen for the session, instead of one of its own. */
   cwd?: string;
 }
@@ -165,6 +172,7 @@ export function createSession(opts: SessionOptions): SessionMeta {
     clientNote: opts.clientNote ?? "none",
     createdBy: opts.createdBy,
     space: opts.space,
+    trackId: opts.trackId,
     status: "idle",
     createdAt: now,
     updatedAt: now,

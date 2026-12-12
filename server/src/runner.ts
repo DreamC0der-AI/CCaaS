@@ -1,6 +1,7 @@
 // Runs one turn of a session: a headless `claude -p` process whose stream-json
 // output is copied into the session's event log and pushed to live subscribers.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { appendEvent, emitDelta, getSession, liveEvents, updateMeta } from "./st
 import { recordUsage } from "./usage.js";
 import { gatewayEnv, hasCredential, issueKey, loginEnv, loginMode, loginPlace, revokeKey, usesGateway } from "./gateway.js";
 import { launch, spaceEnv, spaceOfSession } from "./spaces.js";
-import { listFiles, savePrompt } from "./workspace.js";
+import { conversationExists, listFiles, savePrompt } from "./workspace.js";
 
 /** A tool call that Claude Code asked permission for and that nobody has answered yet. */
 interface Ask { input: unknown; suggestions: any[]; open: OpenPermission }
@@ -26,6 +27,46 @@ export interface Actor { id: string; name: string }
 interface Turn { child: ChildProcess; interrupted: boolean; asks: Map<string, Ask> }
 
 const running = new Map<string, Turn>();
+/** Tasks that wait for a free place are woken when a turn ends. */
+const turnEnded = new EventEmitter();
+turnEnded.setMaxListeners(0);
+let queued = 0;
+export const queuedTasks = () => queued;
+
+/**
+ * Starts a turn like startTurn, but waits instead of failing when the session is busy
+ * or every place is taken (CCAAS_MAX_CONCURRENT_TURNS). Whoever waits tries again each
+ * time a turn ends, so the order is roughly, not strictly, first come first served.
+ * `signal` gives up the wait. Returns the prompt's seq and how
+ * long the wait was.
+ */
+export async function startTurnWhenFree(id: string, text: string, by: Actor | undefined, signal: AbortSignal): Promise<{ seq: number; queuedMs: number }> {
+  const since = Date.now();
+  let waiting = false;
+  try {
+    for (;;) {
+      try {
+        const resume = await conversationExists(spaceOfSession(getSession(id) ?? {}), getSession(id)?.claudeSessionId ?? id);
+        return { seq: await startTurn(id, text, [], false, resume, by), queuedMs: Date.now() - since };
+      } catch (err) {
+        if (!(err instanceof TurnError) || (err.code !== "server_busy" && err.code !== "session_busy")) throw err;
+      }
+      if (!waiting) {
+        if (queued >= config.maxQueuedTasks) throw new TurnError(429, `too many tasks are waiting (limit ${config.maxQueuedTasks})`, "queue_full");
+        waiting = true;
+        queued++;
+      }
+      await new Promise<void>((resolve) => {
+        const done = () => { turnEnded.off("end", done); signal.removeEventListener("abort", done); resolve(); };
+        turnEnded.on("end", done);
+        signal.addEventListener("abort", done);
+      });
+      if (signal.aborted) throw new TurnError(499, "the caller went away while the task was waiting", "caller_gone");
+    }
+  } finally {
+    if (waiting) queued--;
+  }
+}
 
 export class TurnError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
@@ -181,6 +222,7 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
     text,
     attachments: attachments.length ? attachments.map(({ path, size }) => ({ path, size })) : undefined,
     by,
+    trackId: session.trackId,
   });
   if (session.turns === 0 && session.title === "New session") {
     updateMeta(id, { title: text.replace(/\s+/g, " ").trim().slice(0, 60) || "New session" });
@@ -214,9 +256,11 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
       let files: { path: string; size: number }[] = [];
       try { files = changedFiles(await before, (await listFiles(space, session.cwd)).files); } catch { /* folder gone */ }
       running.delete(id);
+      turnEnded.emit("end");
       if (!getSession(id)) return; // deleted while running
       appendEvent(id, "turn_end", {
         ...fields,
+        trackId: session.trackId,
         // One word for how the turn went, so a client need not work it out from the log.
         outcome: result && !result.is_error ? "completed" : timedOut ? "timed_out" : state.interrupted ? "interrupted" : "failed",
         interrupted: state.interrupted || undefined,

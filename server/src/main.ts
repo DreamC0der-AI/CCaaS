@@ -13,11 +13,11 @@ import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway
 import { GitError } from "./git.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import {
-  answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, openPermissions, startTurn,
-  stopAll, TurnError,
+  answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, openPermissions, queuedTasks, startTurn,
+  startTurnWhenFree, stopAll, TurnError,
 } from "./runner.js";
 import {
-  CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, ownFolder, pageSessions, readEvents,
+  appendEvent, CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, listSessions, liveEvents, loadStore, ownFolder, pageSessions, readEvents,
   subscribe, updateMeta, type ClientNote, type LiveMessage, type SessionMeta, type StoredEvent,
 } from "./store.js";
 import { ownerSpace, separated, type Space, SpaceError, spaceOf, spaceOfSession } from "./spaces.js";
@@ -101,6 +101,12 @@ const checkedPrompt = (v: unknown): string | undefined => {
   const text = optString(v, "systemPrompt")?.trim();
   if (text && text.length > 20_000) throw new HttpError(400, "systemPrompt is longer than 20000 characters");
   return text || undefined;
+};
+
+/** A track-id: the caller's own name for a task. Letters, digits and . _ : @ - , up to 200. */
+const checkedTrackId = (v: unknown): string => {
+  if (typeof v !== "string" || !/^[\w.:@-]{1,200}$/.test(v)) throw new HttpError(400, "trackId is required: 1 to 200 letters, digits or . _ : @ -", "invalid_track_id");
+  return v;
 };
 
 const checkedNote = (v: unknown): ClientNote | undefined => {
@@ -392,6 +398,131 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     });
     try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
     return json(res, 201, { session });
+  }
+
+  // ---------- tasks: one call in, one reply out, both named by the caller's track-id ----------
+  if (parts[1] === "tasks") {
+    const space = spaceOf(who);
+    const mine = (s: SessionMeta) => s.trackId !== undefined && (s.space ?? "owner") === (who.kind === "client" ? who.id : "owner");
+    const find = (trackId: string) => listSessions().find((s) => mine(s) && s.trackId === trackId);
+    const describe = (s: SessionMeta) => {
+      const live = liveEvents(s.id);
+      const end = live.findLast((e) => e.type === "turn_end");
+      const result = live.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
+      return {
+        trackId: s.trackId, sessionId: s.id, status: s.status, turns: s.turns, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
+        totalCostUsd: s.totalCostUsd,
+        // The last finished request of this track-id.
+        last: end ? { outcome: end.outcome, result: result && result.is_error !== true && (end.seq as number) > 0 ? result.result ?? null : null, endedAt: end.ts } : null,
+      };
+    };
+
+    if (route === "GET /tasks") {
+      return json(res, 200, { tasks: listSessions().filter(mine).map(describe), running: listSessions().filter((s) => s.status === "running").length, limit: config.maxConcurrentTurns, queued: queuedTasks() });
+    }
+
+    if (route === "POST /tasks") {
+      const body = await readJson(req);
+      const trackId = checkedTrackId(body.trackId ?? req.headers["x-track-id"]);
+      res.setHeader("X-Track-Id", trackId);
+      // A request is a question in words (`text`), a fixed format (`input`, any JSON), or both.
+      const words = optString(body.text, "text")?.trim();
+      const input = body.input === undefined || body.input === null ? undefined : JSON.stringify(body.input, null, 2);
+      if (input && input.length > 500_000) throw new HttpError(413, "input is too large");
+      const text = [words, input].filter(Boolean).join("\n\n");
+      if (!text) throw new HttpError(400, "text or input is required");
+      const settings: Partial<SessionMeta> = {};
+      if ("model" in body) settings.model = checkedModel(body.model);
+      if ("systemPrompt" in body) settings.systemPrompt = checkedPrompt(body.systemPrompt);
+      if ("permissionMode" in body) settings.permissionMode = checkedMode(body.permissionMode) ?? config.permissionMode;
+
+      // Same track-id: the same conversation goes on. `fresh` starts it over; the earlier
+      // conversation is kept as an ordinary session, without the track-id.
+      if ("fresh" in body && typeof body.fresh !== "boolean") throw new HttpError(400, "fresh must be true or false");
+      let session = find(trackId);
+      if (session && body.fresh === true) {
+        if (session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
+        updateMeta(session.id, { trackId: undefined, title: `${session.title} (earlier)`.slice(0, 120) });
+        session = undefined;
+      }
+      const created = !session;
+      if (!session) {
+        session = createSession({
+          title: optString(body.title, "title") ?? trackId, ...settings, createdBy: by,
+          space: who.kind === "client" ? who.id : undefined, workspaceRoot: space.workspaceRoot, trackId,
+        });
+        try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
+      } else if (Object.keys(settings).length) updateMeta(session.id, settings);
+      const id = session.id;
+
+      const wait = !(body.wait === false || url.searchParams.get("wait") === "0");
+      const abort = new AbortController();
+      if (wait) res.on("close", () => { if (!res.writableFinished) abort.abort(); });
+      // Listen before the turn starts, so that none of its events is missed.
+      const events: StoredEvent[] = [];
+      let ended: (() => void) | undefined;
+      let deleted = false;
+      const unsubscribe = subscribe(id, (m) => {
+        if (m.kind === "deleted") { deleted = true; ended?.(); }
+        else if (m.kind === "event") { events.push(m.event); if (m.event.type === "turn_end") ended?.(); }
+      });
+      const started = startTurnWhenFree(id, text, by, abort.signal);
+      if (!wait) {
+        unsubscribe();
+        // The request is accepted; it starts when there is a free place. GET /tasks/:trackId tells how it went.
+        started.catch((err) => { if (getSession(id)) appendEvent(id, "stderr", { text: `The request could not be started: ${(err as Error).message}`, trackId }); });
+        return json(res, 202, { ok: true, trackId, sessionId: id, created, status: "accepted" });
+      }
+      let seq: number, queuedMs: number;
+      try { ({ seq, queuedMs } = await started); } catch (err) {
+        unsubscribe();
+        if (abort.signal.aborted) return;
+        throw err;
+      }
+      const finished = () => deleted || events.some((e) => e.type === "turn_end" && e.seq > seq);
+      while (!finished() && !abort.signal.aborted) {
+        await new Promise<void>((resolve) => { ended = resolve; abort.signal.addEventListener("abort", () => resolve(), { once: true }); });
+      }
+      unsubscribe();
+      if (abort.signal.aborted) return;
+      const own = events.filter((e) => e.seq >= seq);
+      const message = own.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
+      const end = own.findLast((e) => e.type === "turn_end");
+      const outcome = deleted ? "deleted" : String(end?.outcome ?? "failed");
+      const reply = {
+        trackId, sessionId: id, created, outcome, result: message?.result ?? null, seq, queuedMs,
+        durationMs: typeof message?.duration_ms === "number" ? message.duration_ms : undefined,
+        costUsd: typeof message?.total_cost_usd === "number" ? message.total_cost_usd : undefined,
+        files: end?.files,
+        ...(url.searchParams.get("events") === "1" ? { events: own } : {}),
+      };
+      if (outcome === "completed") return json(res, 200, { ok: true, ...reply });
+      const lastStderr = own.findLast((e) => e.type === "stderr")?.text as string | undefined;
+      const [status, code, error] =
+        outcome === "deleted" ? [410, "session_deleted", "the task was deleted while the request was running"]
+        : outcome === "timed_out" ? [504, "turn_timed_out", `the request ran longer than ${config.turnTimeoutSec}s and was stopped`]
+        : outcome === "interrupted" ? [409, "turn_interrupted", "the request was stopped before it finished"]
+        : [502, "turn_failed", String((message?.is_error && (message.result || message.subtype)) || end?.error || lastStderr?.slice(-2000) || "the request ended without a result")];
+      return json(res, status as number, { ok: false, error, code, ...reply });
+    }
+
+    if (parts[2] && parts.length === 3) {
+      let trackId: string;
+      try { trackId = checkedTrackId(decodeURIComponent(parts[2])); } catch { throw new HttpError(404, "no such task", "task_not_found"); }
+      const session = find(trackId);
+      if (!session) throw new HttpError(404, "no such task", "task_not_found");
+      res.setHeader("X-Track-Id", trackId);
+      if (method === "GET") return json(res, 200, { task: describe(session) });
+      if (method === "DELETE") {
+        if (isRunning(session.id)) interruptTurn(session.id);
+        deleteSession(session.id);
+        const taskSpace = spaceOfSession(session);
+        await removeFolder(taskSpace, ownFolder(taskSpace.workspaceRoot, session.id)).catch((err) => console.error("could not remove the working folder:", err));
+        if (taskSpace.user) await removePrompt(taskSpace, session.id).catch(() => { /* there may be none */ });
+        return json(res, 200, { ok: true });
+      }
+    }
+    throw new HttpError(404, "not found");
   }
 
   if (parts[1] === "sessions" && parts[2]) {
