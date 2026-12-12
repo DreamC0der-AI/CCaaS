@@ -9,6 +9,7 @@ import {
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { FileError } from "./files.js";
+import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import {
@@ -19,10 +20,11 @@ import {
   CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, listSessions, loadStore, ownFolder, pageSessions, readEvents,
   subscribe, updateMeta, type ClientNote, type LiveMessage, type SessionMeta, type StoredEvent,
 } from "./store.js";
+import { ownerSpace, separated, type Space, SpaceError, spaceOf, spaceOfSession } from "./spaces.js";
 import { backfillUsage, usageByDay } from "./usage.js";
 import {
   checkAttachments, conversationExists, gitClone, gitInfo, listFiles, makeFolder, receiveFile, removeFile, removeFolder,
-  sendFile, startWorker, stopWorker,
+  removePrompt, sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
 const VERSION = "0.2.0";
@@ -118,16 +120,16 @@ const checkedConnectors = (v: unknown): string[] | undefined => {
 };
 
 /**
- * A working folder chosen for a session: a path inside the workspace (relative paths
- * count from the workspace root). It is created if missing. Sessions may share one.
+ * A working folder chosen for a session: a path inside the workspace of the session's
+ * space (relative paths count from that workspace's root). It is created if missing. Sessions may share one.
  */
-async function checkedFolder(v: unknown): Promise<string | undefined> {
+async function checkedFolder(space: Space, v: unknown): Promise<string | undefined> {
   const given = optString(v, "cwd")?.trim();
   if (!given) return undefined;
   if (given.length > 500 || given.includes("\0")) throw new HttpError(400, "cwd is not a usable path");
-  const path = resolve(config.workspaceRoot, given);
-  if (!path.startsWith(config.workspaceRoot + sep)) throw new HttpError(400, `cwd must be inside ${config.workspaceRoot}`);
-  await makeFolder(path);
+  const path = resolve(space.workspaceRoot, given);
+  if (!path.startsWith(space.workspaceRoot + sep)) throw new HttpError(400, `cwd must be inside ${space.workspaceRoot}`);
+  await makeFolder(space, path);
   return path;
 }
 
@@ -296,6 +298,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   if (!who) throw new HttpError(401, "login required", "unauthorized");
   /** Recorded on what this request creates, so clients can be told apart afterwards. */
   const by = { id: who.id, name: who.name };
+  /** A client token sees and reaches the sessions of its own space; the owner all of them. */
+  const visible = (s: SessionMeta) => who.kind === "owner" || s.space === who.id;
 
   if (route === "GET /whoami") return json(res, 200, { client: who });
 
@@ -313,6 +317,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     }
     if (method === "DELETE" && parts[2] && parts.length === 3) {
       if (!revokeClientToken(parts[2])) throw new HttpError(404, "no such token", "token_not_found");
+      stopWorker(parts[2]);
       return json(res, 200, { ok: true });
     }
     throw new HttpError(404, "not found");
@@ -327,30 +332,51 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       permissionModes: PERMISSION_MODES,
       clientNotes: CLIENT_NOTES,
       models: MODELS,
-      connectors: knownConnectors(),
-      workspaceRoot: config.workspaceRoot,
-      // Whether Claude Code runs as a user of its own, shut out of the server's data (tokens, logs).
-      isolation: { separateUser: Boolean(config.claudeUser) },
+      // Connectors belong to the owner's claude.ai account; a client's turns have none.
+      // The account's connectors (named "claude.ai ...") need the login in the session's reach.
+      connectors: who.kind === "owner" ? knownConnectors().filter((c) => loginMode() !== "shielded" || !c.name.startsWith("claude.ai ")) : [],
+      workspaceRoot: spaceOf(who).workspaceRoot,
+      isolation: {
+        // Claude Code runs as a user of its own, shut out of the server's data (tokens, logs).
+        separateUser: separated(),
+        // Each client token has a user, home and workspace of its own, and sees only its own sessions.
+        clientSpaces: separated(),
+        // Where the Claude credential is: "shielded" (no turn can read it), "direct" (the owner's
+        // sessions hold the login, clients do not), "none" (every turn holds it).
+        credential: loginMode(),
+      },
     });
+  }
+
+  // A key for the gateway, for a Claude Code that the owner starts by hand in the container
+  // (./ccaas claude). It is good for 12 hours or until the server restarts.
+  if (route === "POST /gateway/keys") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can ask for a gateway key", "owner_required");
+    if (!usesGateway(ownerSpace())) throw new HttpError(409, "the owner's Claude Code holds its own login: no gateway key is needed", "gateway_not_used");
+    const expiresAt = Date.now() + 12 * 3600_000;
+    return json(res, 201, { env: gatewayEnv(issueKey({ space: "owner", expiresAt })), expiresAt: new Date(expiresAt).toISOString() });
   }
 
   if (route === "GET /usage") {
     const tz = Number(url.searchParams.get("tz")) || 0;
     const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 30, 1), 366);
-    return json(res, 200, { days: usageByDay(Math.max(-900, Math.min(900, tz)), days) });
+    return json(res, 200, { days: usageByDay(Math.max(-900, Math.min(900, tz)), days, who.kind === "owner" ? undefined : who.id) });
   }
 
   if (route === "GET /sessions") {
-    const page = pageSessions(intParam(url, "limit", 100, 1, 500), url.searchParams.get("cursor") || undefined);
+    const page = pageSessions(intParam(url, "limit", 100, 1, 500), url.searchParams.get("cursor") || undefined, visible);
     if (!page) throw new HttpError(400, "cursor is not one this server gave out", "invalid_cursor");
     return json(res, 200, page);
   }
 
   // Every tool approval that is waiting for an answer, over all sessions.
-  if (route === "GET /permissions") return json(res, 200, { permissions: openPermissions() });
+  if (route === "GET /permissions") {
+    return json(res, 200, { permissions: openPermissions().filter((p) => { const s = getSession(p.sessionId); return s !== undefined && visible(s); }) });
+  }
 
   if (route === "POST /sessions") {
     const body = await readJson(req);
+    const space = spaceOf(who);
     const session = createSession({
         title: optString(body.title, "title"),
         model: checkedModel(body.model),
@@ -358,17 +384,22 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         systemPrompt: checkedPrompt(body.systemPrompt),
         disabledConnectors: checkedConnectors(body.disabledConnectors),
         clientNote: checkedNote(body.clientNote),
-        cwd: await checkedFolder(body.cwd),
+        cwd: await checkedFolder(space, body.cwd),
         createdBy: by,
+        // Also without separate users (a development run): the API keeps clients to their own sessions.
+        space: who.kind === "client" ? who.id : undefined,
+        workspaceRoot: space.workspaceRoot,
     });
-    try { await makeFolder(session.cwd); } catch (err) { deleteSession(session.id); throw err; }
+    try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
     return json(res, 201, { session });
   }
 
   if (parts[1] === "sessions" && parts[2]) {
     const id = parts[2];
     const session = isSessionId(id) ? getSession(id) : undefined;
-    if (!session) throw new HttpError(404, "no such session", "session_not_found");
+    // Another client's session is answered like one that does not exist.
+    if (!session || !visible(session)) throw new HttpError(404, "no such session", "session_not_found");
+    const space = spaceOfSession(session);
     const sub = `${method} ${parts.slice(3).join("/")}`;
 
     if (sub === "GET ") return json(res, 200, { session });
@@ -393,7 +424,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if ("cwd" in body) {
         // Claude Code keeps a conversation per folder, so the folder is fixed once the conversation exists.
         if (session.turns > 0) throw new HttpError(409, "the working folder can only be changed before the first message", "folder_fixed");
-        patch.cwd = await checkedFolder(body.cwd);
+        patch.cwd = await checkedFolder(space, body.cwd);
         if (!patch.cwd) throw new HttpError(400, "cwd cannot be empty");
       }
       if (Object.keys(patch).length === 0) throw new HttpError(400, "nothing to change");
@@ -404,7 +435,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (isRunning(id)) interruptTurn(id);
       deleteSession(id);
       // Only the session's own folder goes. A folder that was chosen for it may be shared.
-      if (url.searchParams.get("keepWorkspace") !== "1") await removeFolder(ownFolder(id)).catch((err) => console.error("could not remove the working folder:", err));
+      if (url.searchParams.get("keepWorkspace") !== "1") await removeFolder(space, ownFolder(space.workspaceRoot, id)).catch((err) => console.error("could not remove the working folder:", err));
+      if (space.user) await removePrompt(space, id).catch(() => { /* there may be none */ });
       return json(res, 200, { ok: true });
     }
 
@@ -421,23 +453,23 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
     if (sub === "POST messages") {
       const body = await readJson(req);
-      const attachments = await checkAttachments(session.cwd, body.attachments);
+      const attachments = await checkAttachments(space, session.cwd, body.attachments);
       // retry: replace the session's last prompt. Without text, the same prompt is sent again.
       const retry = body.retry === true;
       const old = retry ? lastPrompt(id) : undefined;
       if (retry && !old) throw new HttpError(409, "there is no prompt to retry yet", "nothing_to_retry");
-      if (old && body.attachments === undefined) attachments.push(...await checkAttachments(session.cwd, old.attachments.map((a) => a.path)).catch(() => []));
+      if (old && body.attachments === undefined) attachments.push(...await checkAttachments(space, session.cwd, old.attachments.map((a) => a.path)).catch(() => []));
       const text = optString(body.text, "text")?.trim() || old?.text || (attachments.length ? "See the attached files." : "");
       if (!text) throw new HttpError(400, "text is required");
       const wait = url.searchParams.get("wait") === "1" || body.wait === true;
       const abort = new AbortController();
       req.on("close", () => abort.abort());
       const fromSeq = session.lastSeq;
-      const resume = await conversationExists(session.claudeSessionId ?? id);
+      const resume = await conversationExists(space, session.claudeSessionId ?? id);
       const waiting = wait ? waitForTurn(id, fromSeq, abort.signal) : undefined;
       let seq: number;
       try {
-        seq = startTurn(id, text, attachments, retry, resume, by);
+        seq = await startTurn(id, text, attachments, retry, resume, by);
       } catch (err) {
         abort.abort();
         throw err;
@@ -463,17 +495,17 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (parts[3] === "files") {
       let segments: string[];
       try { segments = parts.slice(4).map(decodeURIComponent); } catch { throw new HttpError(400, "bad file path"); }
-      if (method === "GET" && segments.length === 0) return json(res, 200, await listFiles(session.cwd));
+      if (method === "GET" && segments.length === 0) return json(res, 200, await listFiles(space, session.cwd));
       if (method === "GET") {
         const q = url.searchParams;
-        return sendFile(res, session.cwd, segments, q.get("download") === "1" ? "download" : q.get("render") === "1" ? "render" : "inline");
+        return sendFile(space, res, session.cwd, segments, q.get("download") === "1" ? "download" : q.get("render") === "1" ? "render" : "inline");
       }
       if (method === "PUT") {
-        const file = await receiveFile(req, session.cwd, segments, url.searchParams.get("unique") === "1");
+        const file = await receiveFile(space, req, session.cwd, segments, url.searchParams.get("unique") === "1");
         return json(res, 201, { file });
       }
       if (method === "DELETE") {
-        await removeFile(session.cwd, segments);
+        await removeFile(space, session.cwd, segments);
         return json(res, 200, { ok: true });
       }
     }
@@ -491,14 +523,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, 200, { ok: true });
     }
 
-    if (sub === "GET git") return json(res, 200, await gitInfo(session.cwd));
+    if (sub === "GET git") return json(res, 200, await gitInfo(space, session.cwd));
 
     if (sub === "POST git/clone") {
       const body = await readJson(req);
       const repoUrl = optString(body.url, "url")?.trim();
       if (!repoUrl) throw new HttpError(400, "url is required");
       if (isRunning(id)) throw new HttpError(409, "wait for the running turn to end", "session_busy");
-      const dest = await gitClone(session.cwd, repoUrl, optString(body.branch, "branch")?.trim());
+      const dest = await gitClone(space, session.cwd, repoUrl, optString(body.branch, "branch")?.trim());
       // Before the first message the session moves into the repository, so Claude works in it.
       if (session.turns === 0) updateMeta(id, { cwd: dest });
       return json(res, 201, { path: dest, session: getSession(id) });
@@ -520,7 +552,7 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     // `error` is for a person; `code` is for a program and does not change with the wording.
@@ -533,7 +565,9 @@ const server = createServer((req, res) => {
 if (config.claudeUser) chmodSync(config.dataDir, 0o700);
 const { source } = initToken();
 loadStore();
-await startWorker();
+await settleLogin();
+await startGateway();
+await startWorker(ownerSpace());
 backfillUsage(listSessions().map((s) => ({ sessionId: s.id, events: readEvents(s.id) })));
 server.listen(config.port, config.host, () => {
   console.log(`CCaaS ${VERSION} listening on http://${config.host}:${config.port}`);
@@ -542,6 +576,10 @@ server.listen(config.port, config.host, () => {
   console.log(config.claudeUser
     ? `Claude Code runs as the user "${config.claudeUser}"; ${config.dataDir} is closed to it`
     : "Claude Code runs as the server's own user and can read the server's data (no separate user configured)");
+  const mode = loginMode();
+  console.log(mode === "shielded" ? `The Claude credential is kept from every turn; model calls go through the gateway on 127.0.0.1:${config.gatewayPort}`
+    : mode === "direct" ? `The owner's sessions hold the Claude Code login (CCAAS_OWNER_LOGIN=direct); client tokens go through the gateway on 127.0.0.1:${config.gatewayPort}`
+    : "No gateway: Claude Code holds its credential in every turn");
   void claudeStatus().then((s) => {
     console.log(`Claude Code: ${s.installed ? s.version : "NOT INSTALLED"}; ${s.loggedIn ? `logged in (${s.authMethod ?? "ok"})` : "not logged in yet"}`);
   });
@@ -550,7 +588,8 @@ server.listen(config.port, config.host, () => {
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
     stopAll();
-    stopWorker();
+    stopWorkers();
+    stopGateway();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   });

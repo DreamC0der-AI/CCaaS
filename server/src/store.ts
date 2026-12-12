@@ -30,6 +30,12 @@ export interface SessionMeta {
   clientNote: ClientNote;
   /** Who created the session: "owner" or a client token's id, with its name at that time. */
   createdBy?: { id: string; name: string };
+  /**
+   * The id of the client token whose space the session lives in: its turns run as that
+   * client's user, in that client's home and workspace, and the client sees only such
+   * sessions. Unset: the owner's space.
+   */
+  space?: string;
   status: "idle" | "running";
   /** True while the running turn is waiting for the user to allow or deny a tool call. */
   waiting?: boolean;
@@ -109,8 +115,8 @@ export function listSessions(): SessionMeta[] {
  * One page of the session list. The cursor names the last session of the page before
  * (its updatedAt and id), so the next page starts right after it in the same order.
  */
-export function pageSessions(limit: number, cursor?: string): { sessions: SessionMeta[]; nextCursor: string | null } | undefined {
-  let all = listSessions();
+export function pageSessions(limit: number, cursor?: string, visible: (s: SessionMeta) => boolean = () => true): { sessions: SessionMeta[]; nextCursor: string | null } | undefined {
+  let all = listSessions().filter(visible);
   if (cursor) {
     let at: unknown;
     try { at = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { return undefined; }
@@ -131,18 +137,22 @@ export const getSession = (id: string) => sessions.get(id);
 export interface SessionOptions {
   title?: string; model?: string; permissionMode?: string; systemPrompt?: string; disabledConnectors?: string[];
   clientNote?: ClientNote; createdBy?: { id: string; name: string };
+  /** The client token whose space the session lives in; unset for the owner's. */
+  space?: string;
+  /** The workspace of that space. */
+  workspaceRoot: string;
   /** A folder chosen for the session, instead of one of its own. */
   cwd?: string;
 }
 
 /** The folder a session gets when none is chosen. It is deleted together with the session. */
 // Folders in the workspace are made and removed by the caller, through workspace.ts.
-export const ownFolder = (id: string) => join(config.workspaceRoot, id);
+export const ownFolder = (workspaceRoot: string, id: string) => join(workspaceRoot, id);
 
 export function createSession(opts: SessionOptions): SessionMeta {
   const id = randomUUID();
   const now = new Date().toISOString();
-  const cwd = opts.cwd ?? ownFolder(id);
+  const cwd = opts.cwd ?? ownFolder(opts.workspaceRoot, id);
   mkdirSync(dirOf(id), { recursive: true });
   const meta: SessionMeta = {
     id,
@@ -154,6 +164,7 @@ export function createSession(opts: SessionOptions): SessionMeta {
     disabledConnectors: opts.disabledConnectors?.length ? opts.disabledConnectors : undefined,
     clientNote: opts.clientNote ?? "none",
     createdBy: opts.createdBy,
+    space: opts.space,
     status: "idle",
     createdAt: now,
     updatedAt: now,

@@ -279,6 +279,8 @@ $("logout").addEventListener("click", async () => {
 
 /** Whether Claude Code runs as a user of its own, shut out of the server's files (GET /status). */
 let separateUser = false;
+/** Where the Claude credential is: "shielded" (no turn can read it), "direct" (the owner's sessions hold the login), "none". */
+let credentialMode = "none";
 
 async function refreshStatus(): Promise<void> {
   try {
@@ -288,6 +290,7 @@ async function refreshStatus(): Promise<void> {
     connectors = s.connectors ?? [];
     workspaceRoot = s.workspaceRoot ?? workspaceRoot;
     separateUser = s.isolation?.separateUser === true;
+    credentialMode = s.isolation?.credential ?? "none";
     defaults = s.defaults;
     renderPickers();
     const status = $("claude-status");
@@ -1570,7 +1573,11 @@ function openSettings(): void {
   const names = [...new Set([...connectors.map((c) => c.name), ...off])].sort();
   const box = $("set-connectors");
   box.replaceChildren();
-  if (!names.length) box.append(el("span", "hint", "None known yet. Connectors of the Claude account are listed here after any session has run once."));
+  if (!names.length) {
+    box.append(el("span", "hint", credentialMode === "shielded"
+      ? "None. The connectors of your claude.ai account are not available to sessions, because the Claude login is kept out of their reach. CCAAS_OWNER_LOGIN=direct gives them back to your own sessions (see the README)."
+      : "None known yet. Connectors of the Claude account are listed here after any session has run once."));
+  }
   for (const name of names) {
     const label = el("label", "check");
     const input = el("input");
@@ -1726,7 +1733,7 @@ $("tokens-open").addEventListener("click", () => {
   $("tokens-body").replaceChildren(el("div", "info", "Loading…"));
   $("tokens-error").hidden = true;
   $("tokens-reach").textContent = separateUser
-    ? "A client token cannot manage tokens or become you: the turns it runs cannot read the server's own files, where the tokens are kept. It can still open, change and delete every session, and its turns can read every session's working folder."
+    ? "A client gets a space of its own: its sessions run as a separate user, with a home and working folders of its own, and it sees only the sessions it created. Its turns cannot read your sessions and files, another client's, the server's own files (where the tokens are kept) or the Claude login: their model calls go through the server, which adds the login. A client still spends your Claude account's usage, and its turns can reach the network. You see every client's sessions."
     : "Give one only to a client you trust as much as yourself: on this server Claude Code runs as the server's own user, so a turn a client runs can read the server's files, your login token included.";
   $<HTMLDialogElement>("tokens").showModal();
   void renderTokens();

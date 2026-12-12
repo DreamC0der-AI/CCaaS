@@ -17,19 +17,25 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      # shielded (default): no turn can read the Claude Code login. direct: your own sessions
+      # keep it, and with it your claude.ai connectors; client tokens never get it. See the README.
+      CCAAS_OWNER_LOGIN: ${CCAAS_OWNER_LOGIN:-shielded}
     ports:
       # Bound to this machine only. On a server, put HTTPS (Caddy) in front
       # before changing CCAAS_BIND to 0.0.0.0.
       - "${CCAAS_BIND:-127.0.0.1}:${CCAAS_PORT:-8787}:8787"
     volumes:
-      - home:/home/node          # Claude Code login, settings and conversation history
+      - home:/home/node          # the owner's Claude Code settings and conversation history
       - data:/data               # CCaaS sessions, event logs, tokens: the server's user only
-      - workspace:/workspace     # one working folder per session
+      - workspace:/workspace     # the owner's sessions: one working folder each
+      - spaces:/spaces           # a home and workspace per client token, and the Claude Code login
     # --- sandbox ---
-    # Two users inside: the server ("ccaas") and Claude Code ("node"). The container
-    # starts as root with only the capabilities below, hands /data to the server's user,
-    # and drops to it; the server keeps SETUID, SETGID and KILL to start and stop Claude
-    # Code as "node", which gets none. See docker/entrypoint.sh.
+    # Users inside: the server ("ccaas"), Claude Code for the owner ("node"), one user
+    # per client token, and "claude-login", which keeps the Claude Code login. The
+    # container starts as root with only the capabilities below, sets the folders up,
+    # and drops to the server's user; the server keeps SETUID, SETGID and KILL to start
+    # and stop Claude Code as those users, which get none. See docker/entrypoint.sh.
     user: "0:0"
     cap_add: [CHOWN, SETUID, SETGID, SETPCAP, KILL]
     read_only: true
@@ -62,4 +68,5 @@ volumes:
   home: {}
   data: {}
   workspace: {}
+  spaces: {}
   caddy: {}

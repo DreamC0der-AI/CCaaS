@@ -49,7 +49,8 @@ Open <http://localhost:8787>, paste the token, and start a session.
 
 Create a file named `.env` next to `compose.yaml` containing `ANTHROPIC_API_KEY=...`
 and run `./ccaas up` again. A token from `claude setup-token` works the same way as
-`CLAUDE_CODE_OAUTH_TOKEN=...`.
+`CLAUDE_CODE_OAUTH_TOKEN=...`. Either stays with the server: Claude Code is not given
+it (see [The Claude credential](#the-claude-credential-and-the-gateway)).
 
 ## Behind a proxy
 
@@ -120,10 +121,13 @@ On a server with direct internet access none of this is needed.
   sessions are told about it, so Claude can render a page or chart to a PNG or PDF and
   check its own pages.
 - **Sandbox**: a read-only root filesystem, no privilege escalation, and memory, CPU
-  and process limits. Only three volumes are writable. Inside, the server and Claude
-  Code are two unprivileged users: the server (`ccaas`) keeps `/data` to itself, and
-  Claude Code (`node`) has `/home/node` and `/workspace`, no Linux capabilities, and
-  cannot read `/data`. See [Security notes](#security-notes-for-v1).
+  and process limits. Only four volumes are writable. Inside, the server and Claude
+  Code are separate unprivileged users: the server (`ccaas`) keeps `/data` to itself;
+  Claude Code runs as `node` for your own sessions (`/home/node`, `/workspace`) and as
+  a user of its own for each client token (`/spaces/c…`), with no Linux capabilities.
+  No turn can read `/data`, another client's files, or the Claude credential, which
+  the server keeps and adds to model calls itself. See
+  [Security notes](#security-notes-for-v1).
 
 ## Commands
 
@@ -151,8 +155,10 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | unset | API key for Claude Code, instead of `./ccaas login` |
-| `CLAUDE_CODE_OAUTH_TOKEN` | unset | Subscription token from `claude setup-token` |
+| `ANTHROPIC_API_KEY` | unset | API key for Claude, instead of `./ccaas login`. The server keeps it; Claude Code never sees it |
+| `CLAUDE_CODE_OAUTH_TOKEN` | unset | Subscription token from `claude setup-token`. Kept by the server in the same way |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Where the gateway sends model calls, for example a gateway of your own |
+| `CCAAS_OWNER_LOGIN` | `shielded` | `shielded`: no turn can read the Claude Code login. `direct`: your own sessions keep it, and with it the connectors of your claude.ai account; client tokens never get it. See [The Claude credential](#the-claude-credential-and-the-gateway) |
 | `CCAAS_TOKEN` | generated | Login token for the web client and API (16+ characters) |
 | `CCAAS_CORS_ORIGINS` | unset | Origins of other web front ends that may call the API from a browser, comma-separated (`https://app.example.com,http://localhost:3000`), or `*`. They authenticate with a token in `Authorization`, not the cookie |
 | `CCAAS_PORT` | `8787` | Port on the host |
@@ -206,10 +212,11 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 
 | Volume | Mounted at | Holds |
 | --- | --- | --- |
-| `ccaas_home` | `/home/node` | Claude Code login, settings, conversation history |
+| `ccaas_home` | `/home/node` | Your own sessions: Claude Code settings and conversation history |
+| `ccaas_spaces` | `/spaces` | The Claude Code login (`/spaces/login`), and a home and workspace per client token (`/spaces/c…`) |
 | `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token, the usage ledger, unsent login mails |
 | `ccaas_caddy` | Caddy's `/data` | HTTPS certificates |
-| `ccaas_workspace` | `/workspace` | One working folder per session |
+| `ccaas_workspace` | `/workspace` | Your own sessions: one working folder each |
 
 `./ccaas down` keeps them. `docker compose down -v` deletes them.
 
@@ -229,20 +236,58 @@ browser in for 30 days. Only that one address can get a link. The login token ke
   user and starts the server as that user with three of them (SETUID, SETGID, KILL), which
   it needs to start and stop Claude Code as the other user. Claude Code gets none.
   `node scripts/isolation-test.mjs http://localhost:8787 "$(./ccaas token)" --turns`
-  checks this in the running container, with one real turn.
-- All turns share one user. A turn can read and change every session's working folder,
-  Claude Code's conversation history, and the Claude Code login in `/home/node`. A
-  client token can therefore see other clients' work, though not the server's data.
-- `docker exec` enters the container as root (with only the capabilities above). Use
-  `./ccaas shell`, `./ccaas claude` and `./ccaas login`, which enter as `node`; a plain
-  `docker exec ccaas-ccaas-1 claude auth login` would not find the login.
-- Upgrading from a version with one user: start with this version's `compose.yaml`
-  (`./ccaas up`). The first start hands the existing `/data` to the server's user;
-  sessions, history and the Claude Code login are kept.
+  checks this in the running container, with real turns.
+- Each client token has a Linux user, a home and a workspace of its own
+  (`/spaces/c20001`, ...), closed to everyone else, and the API shows a client only the
+  sessions it created. A turn of one client cannot read another client's or your
+  working folders, uploads or conversations. You see all sessions. Clients still share
+  your Claude account's usage, the machine's resources, the network and the process
+  list (not each other's prompts or environment).
+- `docker exec` enters the container as root (with only the capabilities above, so it
+  cannot even read the other users' folders). Use `./ccaas shell` and `./ccaas claude`,
+  which enter as `node`, and `./ccaas login`, `logout` and `status`, which run where
+  the login is kept.
+- Upgrading from an earlier version: start with this version's `compose.yaml`
+  (`./ccaas up`), which adds the `spaces` volume. The first start hands an old `/data`
+  to the server's user and moves the Claude Code login from `/home/node` to
+  `/spaces/login`. Sessions and history are kept, and you stay logged in.
 - HTML written by a session is rendered with a `Content-Security-Policy: sandbox` header,
   so its scripts run in an origin of their own and cannot use your login. Such a page can
   still load things from the internet, like any web page.
-- Client tokens have names and can be revoked, but no scopes: each reaches every session.
+- Client tokens have names and can be revoked, and each is kept to its own sessions and
+  space. Within that there are no scopes yet (which tools, which permission mode) and no
+  usage limit per client.
+
+### The Claude credential and the gateway
+
+Claude Code is not given your Claude Code login or API key. The server keeps it, and
+runs a small gateway on a port inside the container. Each turn's Claude Code is started
+with the gateway's address and a key that is good for that turn only; it sends its model
+calls there, and the gateway puts the real credential on them on the way out. It passes
+model calls only. So a turn can use Claude, but a prompt that tricks it cannot read or
+copy your login.
+
+- A Claude Code login (`./ccaas login`) is kept in `/spaces/login`, under a user of its
+  own. Its access token lasts some hours; when it is about to end, the server lets
+  Claude Code renew it there (`claude mcp list`, which costs no model usage).
+- An API key or a `claude setup-token` token in `.env` stays in the server's process.
+- **What this costs:** a session can no longer load the connectors of your claude.ai
+  account (Notion, Gmail, ...), because they need the login inside the session. Set
+  `CCAAS_OWNER_LOGIN=direct` in `.env` and run `./ccaas up` to keep the login in your
+  own sessions' home: your sessions then have the connectors again, and a turn of
+  yours can read the login again. Client tokens go through the gateway either way.
+  Switching moves the login between the two places; you stay logged in.
+- `./ccaas claude` (an interactive Claude Code in the container) asks the server for a
+  gateway key that lasts 12 hours.
+- With Bedrock, Vertex or Foundry credentials (`CLAUDE_CODE_USE_BEDROCK` and the like)
+  the gateway is not used, and Claude Code holds those credentials as before.
+- **Subscriptions and other people.** Anthropic's terms let you use your subscription
+  login for your own Claude Code, also on a server you run. They do not allow routing
+  other people's requests through it. Before you give client tokens to other people's
+  agents, switch to an API key: set `ANTHROPIC_API_KEY` in `.env`. Nothing else changes.
+- `node scripts/gateway-test.mjs` checks what the gateway sends out, against a stand-in
+  for the API; `node scripts/isolation-test.mjs ... --turns` checks with real turns that
+  neither your own nor a client's turn can read the credential or another's files.
 
 ## Development
 

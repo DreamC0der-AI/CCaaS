@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { config } from "./config.js";
 
 interface ModelUse { costUsd: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }
-interface UsageRow { ts: string; sessionId: string; costUsd: number; durationMs: number; models: Record<string, ModelUse> }
+interface UsageRow { ts: string; sessionId: string; /** The client token whose space the turn ran in; unset for the owner's. */ space?: string; costUsd: number; durationMs: number; models: Record<string, ModelUse> }
 
 const file = () => join(config.dataDir, "usage.jsonl");
 
@@ -24,8 +24,8 @@ function rowOf(ts: string, sessionId: string, result: any): UsageRow {
   return { ts, sessionId, costUsd: Number(result.total_cost_usd) || 0, durationMs: Number(result.duration_ms) || 0, models };
 }
 
-export function recordUsage(sessionId: string, result: any): void {
-  appendFileSync(file(), JSON.stringify(rowOf(new Date().toISOString(), sessionId, result)) + "\n");
+export function recordUsage(sessionId: string, result: any, space?: string): void {
+  appendFileSync(file(), JSON.stringify({ ...rowOf(new Date().toISOString(), sessionId, result), space }) + "\n");
 }
 
 /** First start with this feature: build the ledger from the event logs that exist. */
@@ -47,13 +47,15 @@ export interface DayUsage extends ModelUse { day: string; turns: number; session
  * Totals per calendar day, newest first. `tzOffsetMin` is what JavaScript's
  * getTimezoneOffset() returns in the viewer's browser, so days match their clock.
  */
-export function usageByDay(tzOffsetMin: number, days: number): DayUsage[] {
+export function usageByDay(tzOffsetMin: number, days: number, space?: string): DayUsage[] {
   if (!existsSync(file())) return [];
   const byDay = new Map<string, DayUsage & { ids: Set<string> }>();
   for (const line of readFileSync(file(), "utf8").split("\n")) {
     if (!line) continue;
     let row: UsageRow;
     try { row = JSON.parse(line); } catch { continue; }
+    // A client is shown the turns of its own space; the owner all of them.
+    if (space !== undefined && row.space !== space) continue;
     const day = new Date(Date.parse(row.ts) - tzOffsetMin * 60_000).toISOString().slice(0, 10);
     let d = byDay.get(day);
     if (!d) {
