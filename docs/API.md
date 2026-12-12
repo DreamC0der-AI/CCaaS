@@ -470,7 +470,9 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
 - **The same track-id continues.** A later request with a track-id that exists goes on
   in the same conversation, with what was said before. A new track-id starts with
   nothing. `fresh: true` starts an existing track-id over; the earlier conversation is
-  kept as an ordinary session without the track-id.
+  kept as an ordinary session without the track-id. `fresh` must be `true` or `false`;
+  anything else is a 400, so a mistyped value never continues or restarts by accident.
+  Track-ids are exact, capitals included, and the rule holds across a server restart.
 - **In parallel, up to a limit.** Up to `CCAAS_MAX_CONCURRENT_TURNS` requests (default
   5) run at once, counted over all sessions and tasks. A request over the limit is not
   refused: it waits for a free place, roughly in the order of arrival, and `queuedMs`
@@ -503,7 +505,10 @@ curl -sS -X POST http://localhost:8787/api/v1/tasks \
   -d '{"trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"},"systemPrompt":"Each request is a birth time. Reply with the reading as JSON."}'
 ```
 
-`node scripts/tasks-test.mjs` checks all of this with real turns.
+`node scripts/tasks-test.mjs` checks all of this with real turns. `node scripts/trackid-test.mjs`
+checks the track-id rule alone: continuing, starting with nothing, `fresh`, five track-ids
+at once that must not see each other, a deleted track-id, and (with
+`--restart="./ccaas restart"`) a restart of the server.
 
 ## Events
 

@@ -438,6 +438,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
       // Same track-id: the same conversation goes on. `fresh` starts it over; the earlier
       // conversation is kept as an ordinary session, without the track-id.
+      if ("fresh" in body && typeof body.fresh !== "boolean") throw new HttpError(400, "fresh must be true or false");
       let session = find(trackId);
       if (session && body.fresh === true) {
         if (session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
