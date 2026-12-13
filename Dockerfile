@@ -7,7 +7,8 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY scripts ./scripts
 COPY server ./server
-COPY web ./web
+COPY console ./console
+COPY applications ./applications
 RUN npm run typecheck && npm run build
 
 FROM node:22-bookworm-slim

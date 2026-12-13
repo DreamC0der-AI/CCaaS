@@ -170,8 +170,13 @@ const SECURITY_HEADERS = {
 };
 
 function serveStatic(res: ServerResponse, path: string): void {
-  const rel = normalize(path === "/" ? "/index.html" : path);
+  // The console is at /, each application that comes with CCaaS in a folder of its own under /apps.
+  const rel = normalize(path.endsWith("/") ? `${path}index.html` : path);
   const file = join(config.webDir, rel);
+  if (file.startsWith(config.webDir) && existsSync(file) && statSync(file).isDirectory()) {
+    res.writeHead(302, { Location: `${rel}/`, ...SECURITY_HEADERS });
+    return void res.end();
+  }
   if (!file.startsWith(config.webDir) || !existsSync(file) || !statSync(file).isFile()) {
     throw new HttpError(404, "not found");
   }

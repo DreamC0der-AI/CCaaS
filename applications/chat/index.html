@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CCaaS</title>
-  <link rel="stylesheet" href="/style.css">
+  <title>CCaaS chat (demo application)</title>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div id="login" class="login" hidden>
@@ -29,7 +29,7 @@
       <div class="brand"><span class="mark" data-icon="sparkle"></span>CCaaS</div>
       <button id="new-session" class="nav-btn" data-icon="plus">New session</button>
       <button id="toggle-board" class="nav-btn" data-icon="columns" title="Show up to four sessions next to each other. Click sessions in the list to add or remove them.">Side by side</button>
-      <button id="console-open" class="nav-btn" data-icon="table" title="Applications, their users' credit, what runs cost, and prices">Console</button>
+      <a id="console-link" class="nav-btn" href="/" data-icon="table" title="The CCaaS console: applications, credit, costs and prices">Console</a>
       <button id="nav-artifacts" class="nav-btn" data-icon="grid" title="What Claude made in the open session, and its working folder">Artifacts</button>
       <input id="session-search" class="search" type="search" placeholder="Search sessions">
       <nav id="session-list" class="session-list"></nav>
@@ -180,23 +180,7 @@
     <div class="dialog-foot"><button type="button" id="tokens-close">Close</button></div>
   </dialog>
 
-  <dialog id="console" class="dialog xwide">
-    <header class="console-head">
-      <h2>Console</h2>
-      <div id="console-tabs" class="tabs">
-        <button type="button" class="tab" data-tab="apps" title="The application registry">Applications</button>
-        <button type="button" class="tab" data-tab="credit" title="The quota manager: credit per application and user token">Users and credit</button>
-        <button type="button" class="tab" data-tab="costs" title="The dispatch manager's record: what runs cost">Costs</button>
-        <button type="button" class="tab" data-tab="prices" title="The price table and the backends">Prices</button>
-      </div>
-      <span class="spacer"></span>
-      <button type="button" id="console-refresh" class="iconbtn" data-icon="refresh" title="Refresh"></button>
-      <button type="button" id="console-close" class="iconbtn" data-icon="x" title="Close"></button>
-    </header>
-    <div id="console-body" class="console-body"></div>
-  </dialog>
-
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

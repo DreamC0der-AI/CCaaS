@@ -43,7 +43,8 @@ is stored in a Docker volume, so you do this once.
 ./ccaas token
 ```
 
-Open <http://localhost:8787>, paste the token, and start a session.
+Open <http://localhost:8787> and paste the token: that is the console. The chat page, a
+demo application, is at <http://localhost:8787/apps/chat/> ("Chat demo" in the console).
 
 ### Using an API key instead of the interactive login
 
@@ -73,7 +74,13 @@ On a server with direct internet access none of this is needed.
 
 ## What you get
 
-- **Web client** at `/`: session list, streaming replies, cost and timing per turn, a
+- **Console** at `/`, a page of its own behind the owner's login: the application registry (register, edit, switch on and off,
+  delete, the key shown once), users and their credit with top up by hand and the
+  latest movements, what runs cost per request next to the request's price in credits,
+  and the price table with the backends.
+
+  ![The console](page-console.png)
+- **Chat page** at `/apps/chat/`, a demo application that comes with CCaaS: session list, streaming replies, cost and timing per turn, a
   Stop button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
 - **Tool calls, folded**: what Claude does between two pieces of text is one line
   ("4 actions · Read, Write ×2"). Click it for one row per step, and a row for that
@@ -107,13 +114,6 @@ On a server with direct internet access none of this is needed.
   [assistant-ui](https://github.com/assistant-ui/assistant-ui): one centred column, a
   rounded message box, quiet one-line steps for tool calls. It is imitated in plain
   TypeScript and CSS; assistant-ui itself (React) is not a dependency.
-- **Console** in the web page ("Console" in the side bar, behind the same login as the
-  rest of the page): the application registry (register, edit, switch on and off,
-  delete, the key shown once), users and their credit with top up by hand and the
-  latest movements, what runs cost per request next to the request's price in credits,
-  and the price table with the backends.
-
-  ![The console](page-console.png)
 - **HTTP API** under `/api/v1`: create sessions, send prompts, stream events (SSE),
   resume. The web client uses only this API, and other clients (another front end, a
   CLI, an agent) can use all of it: each gets a token of its own (`./ccaas add-token
@@ -384,7 +384,9 @@ npm run dev
 `npm run dev` runs the server directly on this machine (port 8787) with the local
 `claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
 uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
-client in `web/`.
+client is in two parts: the console in `console/`, and the applications that come with
+CCaaS in `applications/` (today one, the chat page in `applications/chat/`, served under
+`/apps/chat/`).
 
 ## Roadmap
 

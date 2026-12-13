@@ -1,0 +1,135 @@
+/* The CCaaS console. It shares its colours and its login screen with the chat page
+   (applications/chat). Sections: colours, base, login, page, tables, forms, small screens. */
+
+/* ---------- colours ---------- */
+:root {
+  --bg: #f0ece0; --rail: #eae4d3; --border: #dcd4c2; --card: #ffffff; --card-border: #e5e0d6;
+  --text: #1a1a18; --muted: #5b5950; --faint: #8a8780; --hover: rgba(26, 26, 24, .06);
+  --accent: #c96442; --accent-hover: #b1573a; --user: #e5e0d6;
+  --danger: #b3261e; --ok: #2e7d4f; --code: #e9e4d6; --add: #dff3e4; --del: #fbe3e1;
+  --hl-kw: #a626a4; --hl-str: #3d8a3c; --hl-num: #986801; --hl-com: #8a8780; --hl-fn: #3a6fd8; --hl-type: #a86f00;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --serif: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --thread: 768px;
+}
+/* Dark colours: when the system asks for them, unless the Theme button says light; or when it says dark. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #2b2a27; --rail: #252420; --border: #3b3934; --card: #1f1e1b; --card-border: #3d3a35;
+    --text: #eeeeee; --muted: #a3a098; --faint: #8a8780; --hover: rgba(255, 255, 255, .06);
+    --accent: #c96442; --accent-hover: #d97757; --user: #393937;
+    --danger: #f2877f; --ok: #7fc99b; --code: #1f1e1b; --add: #1f3a2a; --del: #47211f;
+    --hl-kw: #c678dd; --hl-str: #98c379; --hl-num: #d19a66; --hl-com: #7f848e; --hl-fn: #61afef; --hl-type: #e5c07b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #2b2a27; --rail: #252420; --border: #3b3934; --card: #1f1e1b; --card-border: #3d3a35;
+  --text: #eeeeee; --muted: #a3a098; --faint: #8a8780; --hover: rgba(255, 255, 255, .06);
+  --accent: #c96442; --accent-hover: #d97757; --user: #393937;
+  --danger: #f2877f; --ok: #7fc99b; --code: #1f1e1b; --add: #1f3a2a; --del: #47211f;
+  --hl-kw: #c678dd; --hl-str: #98c379; --hl-num: #d19a66; --hl-com: #7f848e; --hl-fn: #61afef; --hl-type: #e5c07b;
+  color-scheme: dark;
+}
+
+/* ---------- base ---------- */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { min-height: 100dvh; background: var(--bg); color: var(--text); font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+code, pre { font-family: var(--mono); font-size: 13px; }
+.error { color: var(--danger); }
+.hint { color: var(--faint); font-size: 12.5px; }
+.info { color: var(--faint); font-size: 13px; white-space: nowrap; }
+.spacer { flex: 1; }
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Buttons: a plain one, the accent one, and quiet ones made of an icon or a word. */
+button { font: inherit; cursor: pointer; color: var(--text); background: transparent; border: 1px solid var(--card-border); border-radius: 8px; padding: 6px 12px; }
+button:hover { background: var(--hover); }
+button:disabled { opacity: .5; cursor: default; pointer-events: none; }
+button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 500; }
+button.primary:hover { background: var(--accent-hover); }
+.iconbtn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; text-decoration: none; }
+.iconbtn:hover, .iconbtn.active { background: var(--hover); color: var(--text); }
+.iconbtn.active { color: var(--accent); }
+.iconbtn.small { width: 26px; height: 26px; }
+.iconbtn.small .ic { width: 14px; height: 14px; }
+.textbtn, button.link { border: 0; background: none; color: var(--muted); padding: 4px 8px; border-radius: 6px; font-size: 13px; }
+.textbtn:hover, button.link:hover { background: var(--hover); color: var(--text); }
+.phone-only, .embed-only { display: none; }
+input[type="text"], input[type="email"], input[type="password"], input[type="search"], textarea { font: inherit; color: var(--text); }
+
+
+/* ---------- login ---------- */
+.login { height: 100%; display: grid; place-items: center; padding: 20px; }
+.login-card { width: min(380px, 100%); background: var(--card); border: 1px solid var(--card-border); border-radius: 16px; padding: 28px; display: grid; gap: 12px; }
+.login-card h1 { margin: 0; font: 500 26px var(--serif); display: flex; align-items: center; gap: 10px; }
+.login-card p { margin: 0; color: var(--muted); }
+.login-card input { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--card-border); background: var(--bg); outline: none; }
+.login-card input:focus { border-color: var(--accent); }
+.login-card button { padding: 9px 12px; }
+.login-part { display: grid; gap: 12px; }
+.login-part .or { text-align: center; }
+.mark { display: inline-flex; color: var(--accent); }
+.mark .ic { width: 20px; height: 20px; stroke-width: 2.6; }
+
+/* ---------- page ---------- */
+.top { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 22px; background: var(--rail); border-bottom: 1px solid var(--border); }
+.brand { display: flex; align-items: center; gap: 8px; font: 500 20px var(--serif); }
+.brand small { font: 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--faint); margin-left: 2px; }
+.top a.link { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); text-decoration: none; font-size: 13.5px; padding: 5px 8px; border-radius: 6px; }
+.top a.link:hover { background: var(--hover); color: var(--text); }
+.top a.link .ic { width: 14px; height: 14px; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 22px; }
+.card { background: var(--card); border: 1px solid var(--card-border); border-radius: 16px; padding: 20px 22px; }
+.tabs { display: flex; gap: 2px; background: var(--hover); border-radius: 8px; padding: 2px; }
+.tab { border: 0; border-radius: 6px; padding: 3px 10px; font-size: 13px; color: var(--muted); }
+.tab:hover { background: none; color: var(--text); }
+.tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.pick { appearance: none; -webkit-appearance: none; font: inherit; font-size: 13.5px; color: var(--muted); height: 32px; flex: 0 1 auto; min-width: 0; max-width: 190px; text-overflow: ellipsis; border: 0; border-radius: 6px; padding: 0 22px 0 10px; cursor: pointer; outline: none; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8780' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") right 6px center / 12px no-repeat; }
+.pick:hover, .pick:focus-visible { color: var(--text); background-color: var(--hover); }
+.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13.5px; z-index: 10; max-width: 80vw; }
+.token-new { border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 13.5px; display: grid; gap: 6px; }
+.token-secret { display: flex; align-items: center; gap: 6px; }
+.token-secret code { overflow-wrap: anywhere; user-select: all; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+
+/* ---------- tables ---------- */
+.table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.table th { text-align: left; color: var(--faint); font-weight: 500; font-size: 12.5px; }
+.table th, .table td { padding: 6px 8px; border-bottom: 1px solid var(--card-border); white-space: nowrap; }
+.table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.body { display: grid; gap: 12px; align-content: start; }
+.body h3 { margin: 10px 0 0; font: 500 16px var(--serif); }
+.body p { margin: 0; }
+.body .table-wrap { overflow-x: auto; }
+.table td.wrap { white-space: normal; min-width: 120px; }
+.table td.hint { white-space: normal; }
+.table .acts { display: flex; gap: 4px; align-items: center; }
+.table .acts button { padding: 2px 8px; font-size: 12.5px; }
+.table .acts input { width: 76px; padding: 3px 7px; }
+.table .warn { color: var(--danger); }
+.console-bar, .console-foot { display: flex; gap: 8px; align-items: center; }
+.console-form { display: grid; gap: 12px; }
+.console-form h3 { margin: 0; }
+.console-form textarea.mono { font: 12.5px/1.5 var(--mono); white-space: pre; }
+.console-form.inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 12px; border: 1px solid var(--card-border); border-radius: 10px; font-size: 13.5px; }
+.console-form.inline input[type="text"] { width: 130px; flex: 0 1 auto; }
+.console-form.inline strong { margin-right: 6px; font-weight: 500; }
+
+/* ---------- forms ---------- */
+.body label { display: grid; gap: 5px; font-size: 13.5px; }
+.body label.check { display: block; }
+.body input[type="text"], .body textarea { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--card-border); background: var(--bg); min-width: 0; outline: none; }
+.body input[type="text"]:focus, .body textarea:focus { border-color: var(--accent); }
+.body input:disabled { color: var(--faint); }
+.body textarea { resize: vertical; }
+
+/* ---------- small screens ---------- */
+@media (max-width: 720px) {
+  .top { padding: 8px 12px; gap: 8px; }
+  .wrap { padding: 10px; }
+  .card { padding: 14px 12px; }
+}

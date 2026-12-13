@@ -26,17 +26,15 @@ await build({
   sourcemap: true,
 });
 
-await build({
-  entryPoints: ["web/src/app.ts"],
-  outfile: "dist/web/app.js",
-  bundle: true,
-  platform: "browser",
-  target: "es2022",
-  format: "iife",
-  minify: true,
-  sourcemap: true,
-});
+// The pages: the console at /, and the applications that come with CCaaS under /apps/<name>/.
+const page = (entry, outfile) => build({ entryPoints: [entry], outfile, bundle: true, platform: "browser", target: "es2022", format: "iife", minify: true, sourcemap: true });
 
-await cp("web/index.html", "dist/web/index.html");
-await cp("web/style.css", "dist/web/style.css");
+await page("console/src/console.ts", "dist/web/console.js");
+await cp("console/index.html", "dist/web/index.html");
+await cp("console/style.css", "dist/web/style.css");
+
+await mkdir("dist/web/apps/chat", { recursive: true });
+await page("applications/chat/src/app.ts", "dist/web/apps/chat/app.js");
+await cp("applications/chat/index.html", "dist/web/apps/chat/index.html");
+await cp("applications/chat/style.css", "dist/web/apps/chat/style.css");
 console.log("built dist/");
