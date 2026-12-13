@@ -143,9 +143,9 @@ $("logout").addEventListener("click", async () => {
 
 // ---------- the four pages ----------
 
-type ConsoleTab = "apps" | "credit" | "costs" | "prices";
+type ConsoleTab = "apps" | "credit" | "models";
 let consoleTab: ConsoleTab = "apps";
-/** The application the credit and costs pages are narrowed to, or "" for all. */
+/** The application the credit page is narrowed to, or "" for all. */
 let consoleApp = "";
 /** The part of a user token the credit page is narrowed to. */
 let consoleUser = "";
@@ -154,6 +154,20 @@ let consoleSeq = 0;
 const consoleBody = () => $("body");
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
 const usd = (n: unknown) => (typeof n === "number" ? `$${n < 0.01 ? n.toFixed(5) : n < 1 ? n.toFixed(4) : n.toFixed(2)}` : "");
+/**
+ * Each application counts in a credit of its own, written $ and its name ($bazi): an amount
+ * of one application's credit is never added to another's.
+ */
+const unit = (application: string) => `$${application}`;
+/** What one credit is worth: cents as they are written, smaller amounts as they are. */
+const rateUsd = (n: number) => `$${n >= 0.01 ? n.toFixed(2) : n.toPrecision(2)}`;
+const credits = (n: unknown, application: string) => (typeof n === "number" ? `${n} ${unit(application)}` : "");
+/** A small amount of an application's credit: a cost turned from dollars at its rate. */
+const fewCredits = (n: unknown, application: string) => {
+  if (typeof n !== "number") return "";
+  const text = n === 0 ? "0" : n < 0.01 ? n.toPrecision(2) : n < 10 ? n.toFixed(3).replace(/\.?0+$/, "") : n.toFixed(1).replace(/\.0$/, "");
+  return `${text} ${unit(application)}`;
+};
 
 function tableOf(heads: string[], rows: (string | HTMLElement | [string, string])[][], cls = "table"): HTMLElement {
   const wrap = el("div", "table-wrap");
@@ -215,7 +229,7 @@ async function showConsole(tab: ConsoleTab = consoleTab): Promise<void> {
   const body = consoleBody();
   if (!body.childElementCount) body.replaceChildren(el("div", "info", "Loading…"));
   try {
-    const parts = await (tab === "apps" ? appsPage() : tab === "credit" ? creditPage() : tab === "costs" ? costsPage() : pricesPage());
+    const parts = await (tab === "apps" ? (openApp ? applicationPage(openApp) : appsPage()) : tab === "credit" ? creditPage() : modelCostPage());
     // A slower answer for a page the owner has left is dropped.
     if (seq === consoleSeq) body.replaceChildren(...parts);
   } catch (err) {
@@ -225,8 +239,11 @@ async function showConsole(tab: ConsoleTab = consoleTab): Promise<void> {
 
 // ----- applications -----
 
+/** The application whose page is open on the Applications tab, or "" for the list. */
+let openApp = "";
+
 const NEW_REQUESTS = {
-  example: { credit: 1, systemPrompt: "Say what this request does and how the reply is shaped.", tools: [], subAgents: false, limits: { modelCalls: 5, costUsd: 0.05, minutes: 3 } },
+  example: { credit: 1, model: "claude-haiku-5-5", systemPrompt: "Say what this request does and how the reply is shaped.", tools: [], subAgents: false, limits: { modelCalls: 5, costUsd: 0.05, minutes: 3 } },
 };
 
 async function appsPage(fresh?: { name: string; key: string; topUp?: boolean }): Promise<HTMLElement[]> {
@@ -246,10 +263,10 @@ async function appsPage(fresh?: { name: string; key: string; topUp?: boolean }):
       : `Key of the application ${fresh.name}. Copy it now: it is not shown again. The application sends it as its Bearer token.`), line);
     parts.push(box);
   }
-  parts.push(el("p", "hint", "Only a registered application can send tasks, only from its domain, only the requests listed here, and only with the models listed here. Each request has its price in credits."));
+  parts.push(el("p", "hint", "Only a registered application can send tasks, only from its domain and only the requests listed here. Each request runs on its own model and has its price in the application's own credit ($ and its name). Open an application to see what its requests cost."));
   if (!applications.length) parts.push(el("div", "info", "No applications yet."));
   else {
-    parts.push(tableOf(["Application", "On", "Domain", "Models", "Requests (credits)", "Changed", ""], applications.map((a: any) => {
+    parts.push(tableOf(["Application", "On", "Domain", "Requests: model, price", "1 credit is worth", "Changed", ""], applications.map((a: any) => {
       const on = el("input");
       on.type = "checkbox";
       on.checked = a.enabled;
@@ -257,34 +274,24 @@ async function appsPage(fresh?: { name: string; key: string; topUp?: boolean }):
       on.disabled = filed;
       on.title = filed ? "Defined by a file: change the file and restart CCaaS" : a.enabled ? "Switch the application off: its key is refused until it is on again" : "Switch the application on";
       on.addEventListener("change", async () => {
-        try { await api("PUT", `/applications/${encodeURIComponent(a.name)}`, { title: a.title, domain: a.domain, models: a.models, requests: a.requests, enabled: on.checked }); }
+        try { await api("PUT", `/applications/${encodeURIComponent(a.name)}`, { title: a.title, domain: a.domain, requests: a.requests, enabled: on.checked }); }
         catch (err) { toast((err as Error).message); }
         void showConsole("apps");
       });
       const acts = el("div", "acts");
+      acts.append(button("Open", () => { openApp = a.name; return showConsole("apps"); }, "primary"));
       if (!filed) acts.append(button("Edit", () => consoleBody().replaceChildren(appEditor(a))));
-      acts.append(
-        button("Credit", () => { consoleApp = a.name; creditUser = undefined; creditOffset = 0; return showConsole("credit"); }),
-        button("Costs", () => { consoleApp = a.name; return showConsole("costs"); }),
-        button(a.topupTokenId ? "New top-up key" : "Top-up key", async () => {
-          if (a.topupTokenId && !confirm(`Make a new top-up key for ${a.name}? The one it has now stops working at once.`)) return;
-          const made = await api("POST", `/applications/${encodeURIComponent(a.name)}/topup-key`, {});
-          consoleBody().replaceChildren(...await appsPage({ name: a.name, key: made.key, topUp: true }));
-        }),
-      );
-      if (!filed || a.fileMissing) acts.append(
-        button("Delete", async () => {
-          if (!confirm(`Delete the application ${a.name}? Its key stops working at once. Its users' credit and its record of runs are kept.`)) return;
-          await api("DELETE", `/applications/${encodeURIComponent(a.name)}`);
-          await showConsole("apps");
-        }),
-      );
       const name = el("div");
-      name.append(el("strong", undefined, a.name));
+      const open = el("button", "plain-link strong", a.name);
+      open.type = "button";
+      open.title = "Open: its requests, their models and what they cost";
+      open.addEventListener("click", () => { openApp = a.name; void showConsole("apps"); });
+      name.append(open);
       if (a.title) name.append(el("div", "hint", a.title));
       if (filed) name.append(el("div", "hint", a.fileMissing ? "from a file that is gone" : "from a file"));
-      const requests = Object.entries<any>(a.requests).map(([n, r]) => `${n} (${r.credit})`).join(", ");
-      return [name, on, [a.domain.join(", "), "wrap"], [a.models.map((m: string) => m.replace(/^claude-/, "")).join(", "), "wrap"], [requests, "wrap"], when(a.updatedAt), acts];
+      const requests = el("div", "req-list");
+      for (const [n, r] of Object.entries<any>(a.requests)) requests.append(el("div", undefined, `${n} · ${shortModel(r.model)} · ${credits(r.credit, a.name)}`));
+      return [name, on, [a.domain.join(", "), "wrap"], requests, a.creditUsd ? `${rateUsd(a.creditUsd)} per ${unit(a.name)}` : el("span", "hint", "not set"), when(a.updatedAt), acts];
     })));
   }
   const foot = el("div", "console-foot");
@@ -299,7 +306,6 @@ function appEditor(app?: any): HTMLElement {
   name.disabled = Boolean(app);
   const title = textInput(app?.title ?? "", "optional");
   const domain = textInput((app?.domain ?? ["172.16.0.0/12"]).join(", "));
-  const models = textInput((app?.models ?? ["claude-haiku-5-5"]).join(", "));
   const requests = el("textarea", "mono");
   requests.rows = 16;
   requests.spellcheck = false;
@@ -320,8 +326,7 @@ function appEditor(app?: any): HTMLElement {
     field("Name (small letters, digits, . _ -). It cannot be changed later.", name),
     field("Title", title),
     field("Application domain", domain, "Where its calls may come from, separated by commas: IP addresses, ranges such as 10.0.0.0/8, domain names of a deployed site, or * for anywhere. From this Mac, calls reach the container as 172.16.0.0/12."),
-    field("Allowed models", models, "Separated by commas. The first is the default."),
-    field("Allowed requests", requests, "One entry per request name. credit is the price of one call. Optional: systemPrompt, model, tools (the only tools the agent may use, [] for none), subAgents (true to allow them), limits with modelCalls, costUsd and minutes, input (the format a call's input must fit: type, properties, required, enum, ...), text (false: no free text next to the input)."),
+    field("Allowed requests", requests, "One entry per request name. credit is the price of one call, in the application's credit. model is the model it always runs on: a request for another model is another request, for example chat-opus-5-5. Optional: systemPrompt, tools (the only tools the agent may use, [] for none), subAgents (true to allow them), limits with modelCalls, costUsd and minutes, input (the format a call's input must fit: type, properties, required, enum, ...), text (false: no free text next to the input)."),
     check, error, foot,
   );
   form.addEventListener("submit", async (e) => {
@@ -331,7 +336,7 @@ function appEditor(app?: any): HTMLElement {
     try {
       let parsed: unknown;
       try { parsed = JSON.parse(requests.value); } catch (err) { throw new Error(`Allowed requests is not valid JSON: ${(err as Error).message}`); }
-      const body = { title: title.value.trim() || undefined, domain: list(domain.value), models: list(models.value), requests: parsed, enabled: enabled.checked };
+      const body = { title: title.value.trim() || undefined, domain: list(domain.value), requests: parsed, enabled: enabled.checked };
       if (app) {
         await api("PUT", `/applications/${encodeURIComponent(app.name)}`, body);
         await showConsole("apps");
@@ -396,8 +401,8 @@ function giveCreditDialog(names: string[], to?: { application: string; userToken
   const app = el("select", "pick boxed");
   setOptions(app, names.map((n): [string, string] => [n, n]), to?.application ?? (consoleApp || names[0]!));
   const user = textInput(to?.userToken ?? "", "the application's id for the user");
-  const credits = textInput("", "for example 50, or -10 to take back");
-  credits.inputMode = "numeric";
+  const amount = textInput("", "for example 50, or -10 to take back");
+  amount.inputMode = "numeric";
   const note = textInput("", "optional, kept in the movements");
   if (to) { app.disabled = true; user.disabled = true; }
   const error = el("p", "error");
@@ -409,10 +414,15 @@ function giveCreditDialog(names: string[], to?: { application: string; userToken
   foot.append(cancel, go);
   form.append(el("h3", undefined, to ? "Give credit to this user" : "Give credit to a user"),
     field("Application", app), field("User token", user, to ? undefined : "A user who has no credit yet appears in the list once given some."),
-    field("Credits", credits, "A number below 0 takes credit back."), field("Note", note), error, foot);
+    field("Credits", amount, "A number below 0 takes credit back."), field("Note", note), error, foot);
+  // The amount is in the chosen application's own credit.
+  const label = amount.parentElement!.firstChild!;
+  const relabel = () => { label.textContent = `Credits, in ${unit(app.value)}`; };
+  app.addEventListener("change", relabel);
+  relabel();
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const n = Number(credits.value);
+    const n = Number(amount.value);
     error.hidden = true;
     if (!user.value.trim()) { error.textContent = "Enter the user token."; error.hidden = false; return; }
     if (!Number.isInteger(n) || n === 0) { error.textContent = "Enter a whole number of credits other than 0."; error.hidden = false; return; }
@@ -420,7 +430,7 @@ function giveCreditDialog(names: string[], to?: { application: string; userToken
     try {
       await api("POST", "/quotas", { application: app.value, userToken: user.value.trim(), credits: n, note: note.value.trim() || undefined });
       dialog.close();
-      toast(n > 0 ? `${n} credits given.` : `${-n} credits taken back.`);
+      toast(n > 0 ? `${credits(n, app.value)} given.` : `${credits(-n, app.value)} taken back.`);
       creditUser = { application: app.value, userToken: user.value.trim() };
       void showConsole("credit");
     } catch (err) { error.textContent = (err as Error).message; error.hidden = false; }
@@ -430,7 +440,7 @@ function giveCreditDialog(names: string[], to?: { application: string; userToken
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
-  (to ? credits : user).focus();
+  (to ? amount : user).focus();
 }
 
 /** A movements table that can fetch older lines. */
@@ -452,7 +462,7 @@ function movementsBlock(query: Record<string, string>, showWho: boolean): HTMLEl
         token.addEventListener("click", () => { creditUser = { application: e.application, userToken: e.userToken }; void showConsole("credit"); });
         who.push(e.application, token);
       }
-      return [when(e.ts), KIND[e.kind] ?? e.kind, ...who, [signed(e.credits), `num ${e.credits > 0 ? "plus" : e.credits < 0 ? "minus" : ""}`], [String(e.balance ?? ""), "num"], e.request ?? "", [noteOf(e), "hint"]];
+      return [when(e.ts), KIND[e.kind] ?? e.kind, ...who, [`${signed(e.credits)} ${unit(e.application)}`, `num ${e.credits > 0 ? "plus" : e.credits < 0 ? "minus" : ""}`], [credits(e.balance, e.application), "num"], e.request ?? "", [noteOf(e), "hint"]];
     })), more);
   };
   async function load() {
@@ -516,10 +526,14 @@ async function usersPage(names: string[]): Promise<HTMLElement[]> {
     // The totals come with the first page of users, also when movements are shown.
     const page = await api("GET", `/quotas?${q}&limit=${CREDIT_PAGE}&offset=${creditOffset}&sort=${creditSort}`);
     const scope = [consoleApp || "all applications", consoleUser ? `tokens with “${consoleUser}”` : ""].filter(Boolean).join(", ");
+    // Each application's credit is its own: the totals are given per application, never added up.
+    const per = (key: "available" | "reserved") => page.byApplication.length
+      ? page.byApplication.map((b: any) => credits(b[key], b.application)).join(" · ")
+      : "0";
     stats.replaceChildren(
       stat("Users", String(page.total), scope),
-      stat("Credit available", String(page.totals.available), "what these users can still spend"),
-      stat("Set aside", String(page.totals.reserved), "held for requests that are running"),
+      stat("Credit available", per("available"), "what these users can still spend"),
+      stat("Set aside", per("reserved"), "held for requests that are running"),
     );
     if (creditView === "movements") return list.replaceChildren(movementsBlock(Object.fromEntries(q), true));
     if (!page.quotas.length) {
@@ -527,7 +541,7 @@ async function usersPage(names: string[]): Promise<HTMLElement[]> {
       return;
     }
     const table = tableOf(["User token", "Application", "Available", "Set aside", "Balance", "Last change"], page.quotas.map((u: any) => [
-      [u.userToken, "mono"], u.application, [String(u.available), "num strong"], [u.reserved ? String(u.reserved) : "", "num"], [String(u.balance), "num"], [ago(u.updatedAt), "hint"],
+      [u.userToken, "mono"], u.application, [credits(u.available, u.application), "num strong"], [u.reserved ? credits(u.reserved, u.application) : "", "num"], [credits(u.balance, u.application), "num"], [ago(u.updatedAt), "hint"],
     ]), "table rows");
     // A whole row opens that user.
     table.querySelectorAll("tr").forEach((tr, i) => {
@@ -569,63 +583,176 @@ async function userPage(names: string[], who: { application: string; userToken: 
   if (give.disabled) give.title = "This application was deleted: its credit stays on record but cannot change.";
   head.append(title, el("span", "spacer"), give);
   const stats = el("div", "stats");
-  stats.append(stat("Available", String(u.available), "what this user can still spend"), stat("Set aside", String(u.reserved), "held for requests that are running"), stat("Balance", String(u.balance), "available and set aside together"));
+  const c = (n: number) => credits(n, who.application);
+  stats.append(stat("Available", c(u.available), "what this user can still spend"), stat("Set aside", c(u.reserved), "held for requests that are running"), stat("Balance", c(u.balance), "available and set aside together"));
   return [back, head, stats, el("h3", undefined, "Movements"), movementsBlock(Object.fromEntries(q), false)];
 }
 
-// ----- costs -----
+// ----- one application: its requests, their models and what they cost -----
 
-async function costsPage(): Promise<HTMLElement[]> {
+const shortModel = (m: unknown) => String(m ?? "").replace(/^claude-/, "");
+const OUTCOME: Record<string, string> = { completed: "completed", over_limit: "over limit", timed_out: "timed out", not_started: "not started" };
+
+/** The dialog that sets what one credit of an application is worth in dollars. */
+function rateDialog(app: any): void {
+  const dialog = el("dialog", "console-dialog");
+  const form = el("form", "console-form");
+  form.method = "dialog";
+  const value = textInput(app.creditUsd ? String(app.creditUsd) : "", "for example 0.10");
+  value.inputMode = "decimal";
+  const error = el("p", "error");
+  error.hidden = true;
+  const go = el("button", "primary", "Save");
+  go.type = "submit";
+  const foot = el("div", "dialog-foot");
+  foot.append(button("Cancel", () => dialog.close()));
+  if (app.creditUsd) foot.append(button("Clear", async () => { await api("PUT", `/applications/${encodeURIComponent(app.name)}/credit-rate`, { creditUsd: null }); dialog.close(); void showConsole("apps"); }));
+  foot.append(go);
+  form.append(el("h3", undefined, `What 1 ${unit(app.name)} is worth`),
+    field("US dollars", value, `Usually what the application sells one credit for. With it, what each request costs is shown in ${unit(app.name)} next to its price.`), error, foot);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const n = Number(value.value);
+    if (!Number.isFinite(n) || n <= 0) { error.textContent = "Enter a number of dollars above 0."; error.hidden = false; return; }
+    try {
+      await api("PUT", `/applications/${encodeURIComponent(app.name)}/credit-rate`, { creditUsd: n });
+      dialog.close();
+      void showConsole("apps");
+    } catch (err) { error.textContent = (err as Error).message; error.hidden = false; }
+  });
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  value.focus();
+}
+
+async function applicationPage(name: string): Promise<HTMLElement[]> {
   const { applications } = await api("GET", "/applications");
-  const names: string[] = applications.map((a: any) => a.name);
-  if (consoleApp && !names.includes(consoleApp)) consoleApp = "";
-  // Only registered applications: the runs of deleted ones stay on record but are not shown.
-  const query = consoleApp ? `application=${encodeURIComponent(consoleApp)}` : "registered=1";
-  const [{ summary }, { runs }] = await Promise.all([api("GET", `/runs/summary?${query}`), api("GET", `/runs?limit=50&${query}`)]);
-  const parts: HTMLElement[] = [];
-  const bar = el("div", "console-bar");
-  bar.append(appPicker(names, () => void showConsole("costs")));
-  parts.push(bar, el("p", "hint", "What each request would have cost through the API, counted from the tokens of every model call at the prices of the price table. On a Claude subscription this is not what you are billed. Compare the cost of a request with its price in credits to decide what a credit must sell for."));
+  const app = applications.find((a: any) => a.name === name);
+  if (!app) { openApp = ""; return appsPage(); }
+  const q = `application=${encodeURIComponent(name)}`;
+  const [{ summary }, { runs }] = await Promise.all([api("GET", `/runs/summary?${q}`), api("GET", `/runs?limit=50&${q}`)]);
+  const rate: number | undefined = app.creditUsd;
+  const inCredits = (dollars: unknown) => (rate && typeof dollars === "number" ? fewCredits(dollars / rate, name) : "");
 
-  const creditOf = (application: string, request: string): number | undefined => applications.find((a: any) => a.name === application)?.requests?.[request]?.credit;
-  if (!summary.length) parts.push(el("div", "info", "No runs yet."));
-  else {
-    parts.push(tableOf(["Application", "Request", "Runs", "Completed", "Over limit", "Other", "Average", "Median", "9 in 10 under", "Highest", "All runs", "Price", "Cost per credit"], summary.map((s: any) => {
-      const credit = creditOf(s.application, s.request);
-      return [
-        s.application, s.request, [String(s.runs), "num"], [String(s.completed), "num"], [String(s.overLimit), "num"], [String(s.other), "num"],
-        [usd(s.cost?.average), "num"], [usd(s.cost?.median), "num"], [usd(s.cost?.p90), "num"], [usd(s.cost?.max), "num"], [usd(s.costOfAllRuns), "num"],
-        [credit === undefined ? "" : `${credit} cr`, "num"],
-        [credit && typeof s.cost?.p90 === "number" ? usd(s.cost.p90 / credit) : "", "num"],
-      ];
-    })));
-    parts.push(el("p", "hint", "Cost per credit is the cost that 9 in 10 runs stay under, divided by the request's price. Sell a credit for more than the highest figure in that column and 9 in 10 runs are covered."));
+  const back = el("button", "back-link", "← All applications");
+  back.type = "button";
+  back.addEventListener("click", () => { openApp = ""; void showConsole("apps"); });
+  const head = el("div", "user-head");
+  const title = el("div", "user-title");
+  title.append(el("strong", "app-name", name), el("span", "chip", unit(name)));
+  if (app.title) title.append(el("span", "hint", app.title));
+  const filed = app.source === "file";
+  const acts = el("div", "acts");
+  acts.append(button(rate ? "Change rate" : "Set rate", () => rateDialog(app), rate ? undefined : "primary"));
+  if (!filed) acts.append(button("Edit", () => consoleBody().replaceChildren(appEditor(app))));
+  acts.append(
+    button("Credit", () => { consoleApp = name; creditUser = undefined; creditOffset = 0; openApp = ""; return showConsole("credit"); }),
+    button(app.topupTokenId ? "New top-up key" : "Top-up key", async () => {
+      if (app.topupTokenId && !confirm(`Make a new top-up key for ${name}? The one it has now stops working at once.`)) return;
+      const made = await api("POST", `/applications/${encodeURIComponent(name)}/topup-key`, {});
+      openApp = "";
+      consoleBody().replaceChildren(...await appsPage({ name, key: made.key, topUp: true }));
+    }),
+  );
+  if (!filed || app.fileMissing) acts.append(button("Delete", async () => {
+    if (!confirm(`Delete the application ${name}? Its key stops working at once. Its users' credit and its record of runs are kept.`)) return;
+    await api("DELETE", `/applications/${encodeURIComponent(name)}`);
+    openApp = "";
+    await showConsole("apps");
+  }));
+  head.append(title, el("span", "spacer"), acts);
+
+  const stats = el("div", "stats");
+  const all = summary.reduce((n: number, s: any) => n + s.runs, 0);
+  const spent = summary.reduce((n: number, s: any) => n + s.costOfAllRuns, 0);
+  stats.append(
+    stat("1 credit is worth", rate ? rateUsd(rate) : "not set", rate ? `1 ${unit(name)}` : "set it to see costs in credits"),
+    stat("Runs", String(all), "every request, every result"),
+    stat("Cost of all runs", rate ? fewCredits(spent / rate, name) : usd(spent), rate ? usd(spent) : "at API prices"),
+  );
+
+  // One row per request: its one model, its price, and what its runs cost, in the application's credit.
+  const rows: any[] = [];
+  for (const [request, def] of Object.entries<any>(app.requests)) {
+    const s = summary.find((x: any) => x.request === request && x.model === def.model);
+    rows.push({ request, def, s, current: true });
   }
+  // Runs of requests that are gone or ran on another model before the model was fixed.
+  for (const s of summary) if (!rows.some((r) => r.s === s)) rows.push({ request: s.request, def: app.requests[s.request], s, current: false });
+  const table = tableOf(["Request", "Model", "Price", "Runs", "Over limit", "Average cost", "9 in 10 under", "Highest", "Average in USD", "Price covers"], rows.map(({ request, def, s, current }) => {
+    const cost = s?.cost;
+    const covers = rate && def && cost?.average ? `${Math.round((def.credit * rate) / cost.average)}×` : "";
+    const nameCell = el("div");
+    nameCell.append(el("span", current ? "strong" : undefined, request));
+    if (!current) nameCell.append(el("div", "hint", def ? `earlier runs on ${shortModel(s.model)}` : "no longer a request"));
+    return [
+      nameCell, current ? shortModel(def.model) : shortModel(s.model),
+      [def && current ? credits(def.credit, name) : "", "num"],
+      [String(s?.runs ?? 0), "num"], [s?.overLimit ? String(s.overLimit) : "", "num"],
+      [rate ? inCredits(cost?.average) : usd(cost?.average), "num strong"],
+      [rate ? inCredits(cost?.p90) : usd(cost?.p90), "num"],
+      [rate ? inCredits(cost?.max) : usd(cost?.max), "num"],
+      [usd(cost?.average), "num hint"],
+      [covers, "num"],
+    ];
+  }));
+  const parts: HTMLElement[] = [back, head, stats, el("h3", undefined, "Requests")];
+  parts.push(table, el("p", "hint", rate
+    ? `Costs are what the runs would cost through the API at the model costs, turned into ${unit(name)} at ${rateUsd(rate)} each, over completed runs. Price covers: how many times the price pays for the average run.`
+    : `Costs are what the runs would cost through the API at the model costs, over completed runs. Set what 1 ${unit(name)} is worth to see them in ${unit(name)} next to the price.`));
 
   parts.push(el("h3", undefined, "Latest runs"));
-  if (!runs.length) parts.push(el("div", "info", "Nothing yet."));
-  else {
-    const OUTCOME: Record<string, string> = { completed: "completed", over_limit: "over limit", timed_out: "timed out", not_started: "not started" };
-    parts.push(tableOf(["When", "Application", "Request", "User token", "Model", "Backend", "Result", "Model calls", "Cost", "Charged", "Took"], runs.map((r: any) => {
-      const result = el("span", r.outcome === "completed" ? undefined : "warn", OUTCOME[r.outcome] ?? r.outcome);
-      if (r.overLimit) result.title = r.overLimit;
-      return [
-        when(r.ts), r.application, r.request, r.userToken, String(r.model ?? "").replace(/^claude-/, ""), r.backend ?? "", result,
-        [String(r.cost?.modelCalls ?? ""), "num"], [usd(r.cost?.simulatedUsd), "num"], [`${r.charged} of ${r.credit}`, "num"],
-        [typeof r.durationMs === "number" ? `${(r.durationMs / 1000).toFixed(1)}s` : "", "num"],
-      ];
-    })));
-  }
+  if (!runs.length) parts.push(el("div", "info", "No runs yet."));
+  else parts.push(tableOf(["When", "Request", "User token", "Model", "Result", "Model calls", "Cost", "Charged", "Took"], runs.map((r: any) => {
+    const result = el("span", r.outcome === "completed" ? undefined : "warn", OUTCOME[r.outcome] ?? r.outcome);
+    if (r.overLimit) result.title = r.overLimit;
+    const cost = rate && typeof r.cost?.simulatedUsd === "number" ? inCredits(r.cost.simulatedUsd) : usd(r.cost?.simulatedUsd);
+    return [
+      when(r.ts), r.request, [r.userToken, "mono"], shortModel(r.model), result,
+      [String(r.cost?.modelCalls ?? ""), "num"], [cost, "num"], [`${r.charged} of ${credits(r.credit, name)}`, "num"],
+      [typeof r.durationMs === "number" ? `${(r.durationMs / 1000).toFixed(1)}s` : "", "num"],
+    ];
+  })));
   return parts;
 }
 
-// ----- prices -----
+// ----- model cost -----
 
 const PRICE_FIELDS: [string, string][] = [["input", "Input"], ["output", "Output"], ["cacheRead", "Cache read"], ["cacheWrite5m", "Cache write, 5 min"], ["cacheWrite1h", "Cache write, 1 hour"]];
 
-async function pricesPage(): Promise<HTMLElement[]> {
-  const [{ prices }, { backends }] = await Promise.all([api("GET", "/prices"), api("GET", "/backends")]);
-  const parts: HTMLElement[] = [el("p", "hint", "Dollars per million tokens, for each model. The simulated cost of a run is counted with these. A price you set replaces the built-in one, and a model name also covers longer names that start with it.")];
+async function modelCostPage(): Promise<HTMLElement[]> {
+  const [{ prices }, { backends }, { applications }, { summary }] = await Promise.all([
+    api("GET", "/prices"), api("GET", "/backends"), api("GET", "/applications"), api("GET", "/runs/summary?registered=1"),
+  ]);
+  const parts: HTMLElement[] = [];
+
+  // Averages: what each request's runs cost in dollars, against its price in credits.
+  parts.push(el("h3", undefined, "Averages: credit against USD"));
+  const rows: any[] = [];
+  for (const app of applications) for (const [request, def] of Object.entries<any>(app.requests)) {
+    const s = summary.find((x: any) => x.application === app.name && x.request === request && x.model === def.model);
+    rows.push({ app, request, def, s });
+  }
+  rows.sort((a, b) => a.def.model.localeCompare(b.def.model) || a.app.name.localeCompare(b.app.name) || a.request.localeCompare(b.request));
+  if (!rows.length) parts.push(el("div", "info", "No requests yet."));
+  else parts.push(tableOf(["Model", "Application", "Request", "Runs", "Average cost", "Price", "1 credit is worth", "Price in USD", "Average cost in credit", "Price covers"], rows.map(({ app, request, def, s }) => {
+    const average: number | undefined = s?.cost?.average;
+    const rate: number | undefined = app.creditUsd;
+    return [
+      shortModel(def.model), app.name, request, [String(s?.runs ?? 0), "num"],
+      [usd(average), "num strong"],
+      [credits(def.credit, app.name), "num"],
+      [rate ? rateUsd(rate) : "not set", rate ? "num" : "num hint"],
+      [rate ? usd(def.credit * rate) : "", "num"],
+      [rate && average !== undefined ? fewCredits(average / rate, app.name) : "", "num"],
+      [rate && average ? `${Math.round((def.credit * rate) / average)}×` : "", "num"],
+    ];
+  })));
+  parts.push(el("p", "hint", "Average cost: what a completed run of the request would cost through the API, at the model costs below. On a Claude subscription this is not what you are billed. Price in USD: the request's price at what one credit of its application is worth, set on the application's page. Price covers: how many times the price pays for the average run."));
+
+  parts.push(el("h3", undefined, "Model costs"), el("p", "hint", "Dollars per million tokens, for each model. The cost of a run is counted with these. A cost you set replaces the built-in one, and a model name also covers longer names that start with it."));
   const editor = (line?: any) => {
     const form = el("form", "console-form inline");
     const model = textInput(line?.model ?? "", "model, for example gemini-3-pro");
@@ -636,10 +763,10 @@ async function pricesPage(): Promise<HTMLElement[]> {
       i.inputMode = "decimal";
       return [key, i] as const;
     });
-    const go = el("button", "primary", line ? "Save" : "Add price");
+    const go = el("button", "primary", line ? "Save" : "Add model");
     go.type = "submit";
-    form.append(el("strong", undefined, line ? `Price of ${line.model}` : "Price for another model"), model, ...inputs.map(([, i]) => i), go);
-    if (line) form.append(button("Cancel", () => showConsole("prices")));
+    form.append(el("strong", undefined, line ? `Cost of ${line.model}` : "Cost of another model"), model, ...inputs.map(([, i]) => i), go);
+    if (line) form.append(button("Cancel", () => showConsole("models")));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const body: Record<string, number> = {};
@@ -647,7 +774,7 @@ async function pricesPage(): Promise<HTMLElement[]> {
       try {
         if (!model.value.trim()) throw new Error("Enter the model's name.");
         await api("PUT", `/prices/${encodeURIComponent(model.value.trim())}`, body);
-        await showConsole("prices");
+        await showConsole("models");
       } catch (err) { toast((err as Error).message); }
     });
     return form;
@@ -657,7 +784,7 @@ async function pricesPage(): Promise<HTMLElement[]> {
   parts.push(tableOf(["Model", ...PRICE_FIELDS.map(([, label]) => label), "Set by", ""], prices.map((p: any) => {
     const acts = el("div", "acts");
     acts.append(button("Edit", () => { slot.replaceChildren(editor(p)); slot.scrollIntoView({ block: "nearest" }); }));
-    if (p.source === "owner") acts.append(button("Reset", async () => { await api("DELETE", `/prices/${encodeURIComponent(p.model)}`); await showConsole("prices"); }));
+    if (p.source === "owner") acts.append(button("Reset", async () => { await api("DELETE", `/prices/${encodeURIComponent(p.model)}`); await showConsole("models"); }));
     return [p.model, ...PRICE_FIELDS.map(([key]): [string, string] => [`$${p[key]}`, "num"]), p.source === "owner" ? "you" : "built in", acts];
   })), slot);
   parts.push(el("h3", undefined, "Backends"), tableOf(["Backend", "What it is", "Runs agents"], backends.map((b: any) => [b.name, [b.title ?? "", "wrap"], b.agent ? "yes" : "no"])));
@@ -684,11 +811,12 @@ applyTheme();
 
 // ---------- start ----------
 
-const TABS: ConsoleTab[] = ["apps", "credit", "costs", "prices"];
+const TABS: ConsoleTab[] = ["apps", "credit", "models"];
 const go = (tab: ConsoleTab) => {
   consoleBody().replaceChildren();
   // The tab of the credit page leads back to its list.
   if (tab === "credit") { creditUser = undefined; creditOffset = 0; }
+  if (tab === "apps") openApp = "";
   history.replaceState(null, "", `#${tab}`);
   return showConsole(tab);
 };

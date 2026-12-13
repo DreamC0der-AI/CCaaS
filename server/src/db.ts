@@ -188,7 +188,7 @@ export type BalanceOrder = "recent" | "most" | "least" | "token";
  * whole list, not only the page.
  */
 export function pageOfBalances(filter: { application?: string; applications?: string[]; search?: string }, order: BalanceOrder, limit: number, offset: number):
-  { rows: { application: string; userToken: string; balance: number; updatedAt: string }[]; total: number; sum: number } {
+  { rows: { application: string; userToken: string; balance: number; updatedAt: string }[]; total: number; sum: number; byApplication: { application: string; users: number; balance: number }[] } {
   const where: string[] = [];
   const values: SQLInputValue[] = [];
   if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
@@ -202,6 +202,9 @@ export function pageOfBalances(filter: { application?: string; applications?: st
   return {
     rows: rows.map((r) => ({ application: String(r.application), userToken: String(r.user_token), balance: Number(r.balance), updatedAt: String(r.updated_at) })),
     total: Number(count.n), sum: Number(count.s),
+    // Each application counts in its own credits: sums are only meaningful per application.
+    byApplication: db.prepare(`SELECT application, count(*) AS n, coalesce(sum(balance), 0) AS s FROM balances ${w} GROUP BY application ORDER BY application`).all(...values)
+      .map((r) => ({ application: String(r.application), users: Number(r.n), balance: Number(r.s) })),
   };
 }
 

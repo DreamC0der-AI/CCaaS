@@ -200,12 +200,11 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
   "name": "bazi",                    // 1 to 40 small letters, digits or . _ - ; cannot be changed
   "title": "BaZi fortune telling",   // optional
   "domain": ["172.16.0.0/12"],       // where calls may come from; see below
-  "models": ["claude-haiku-5-5", "claude-fable-5-2"],   // the models it may use; the first is the default
   "requests": {                      // the requests it may make, by name
     "reading": {
-      "credit": 5,                   // required: the price of one call, a whole number from 0
+      "credit": 5,                   // required: the price of one call in the application's credit ($bazi), a whole number from 0
+      "model": "claude-haiku-5-5",   // required: the model the request always runs on
       "systemPrompt": "…",           // optional: how the request is treated and its reply shaped
-      "model": "claude-haiku-5-5",   // optional: the model when the caller names none
       "tools": ["Read", "Write"],    // optional: the tools the agent may use
       "subAgents": false,            // optional
       "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 },  // optional
@@ -215,21 +214,38 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
     }
   },
   "enabled": true,                   // false switches the application off without removing it
+  "models": ["claude-haiku-5-5"],    // set by the server: the models of its requests, each once
+  "creditUsd": 0.1,                  // set with PUT /applications/:name/credit-rate: what one credit is worth in dollars
   "tokenId": "tok_…", "createdAt": "…", "updatedAt": "…",  // set by the server
   "source": "file"                   // set by the server, only for an application that comes from a file; see below
 }
 ```
 
-`credit` is what the [quota manager](#quotas) charges for one call. `tools`, `subAgents`
+Each application counts in a credit of its own, written `$` and its name (`$bazi`,
+`$chat-demo`): the quota manager keeps one application's credit apart from another's, and
+the console never adds them up. `credit` is what the [quota manager](#quotas) charges for
+one call, in that credit.
+
+A request runs on one model, always: a call cannot choose another. A request that should
+run on another model is another request, for example `chat` and `chat-opus-5-5`, each with
+its own price. So each request has one cost. A definition may still list `models`, as
+before; a request that names no model then gets the first, and a request's model must be
+one of them. Definitions saved before this get their first model on each request that
+named none.
+
+What one credit is worth in dollars is the owner's setting, not part of the definition,
+so it can be set also for an application from a file. With it the console shows what
+each request costs in the application's credit next to its price. `tools`, `subAgents`
 and `limits` say what a run of the request may do; the
 [dispatch manager](#dispatch-backends-limits-cost-and-the-record-of-runs) enforces them.
 
 | Call | Body | Result |
 | --- | --- | --- |
 | `GET /applications` | | `{ applications: [Application], files: { folder, problems: [{ file, application?, message }] } }`. `files` is about [applications from files](#applications-from-files) |
-| `POST /applications` | `{ name, title?, domain, models, requests, enabled? }` | `201 { application, key }`. `key` is the application's key, to send as `Authorization: Bearer`; it is shown this once. `400 invalid_application` says what is wrong with the definition; `409 name_taken`. At most 100 applications |
+| `POST /applications` | `{ name, title?, domain, requests, enabled? }` | `201 { application, key }`. `key` is the application's key, to send as `Authorization: Bearer`; it is shown this once. `400 invalid_application` says what is wrong with the definition; `409 name_taken`. At most 100 applications |
 | `GET /applications/:name` | | `{ application }`, or `404 application_not_found` |
-| `PUT /applications/:name` | `{ title?, domain, models, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition. `409 defined_by_file` for an application that comes from a file |
+| `PUT /applications/:name/credit-rate` | `{ creditUsd }` | Owner only. `{ application }`. What one credit of the application is worth in dollars, above 0; `null` clears it. Works also for an application from a file, and is kept across restarts |
+| `PUT /applications/:name` | `{ title?, domain, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition. `409 defined_by_file` for an application that comes from a file |
 | `DELETE /applications/:name` | | `{ ok: true }`. The key stops working at once. The application's tasks stay as sessions, for the owner to look at or delete. `409 defined_by_file` for an application whose file is there |
 
 The same from the machine that runs CCaaS: `./ccaas apps`, `./ccaas add-app <file.json>`,
@@ -496,7 +512,7 @@ settled.
 | Call | Result |
 | --- | --- |
 | `GET /runs` | `{ runs: [Run] }`, newest first. `?application=`, `?request=`, `?userToken=`, `?limit=` (default 100, at most 1000) |
-| `GET /runs/summary` | `{ summary: [Summary] }`: cost against credit for each request of each application. The same filters, and `?last=N` to count only the newest N runs of each request |
+| `GET /runs/summary` | `{ summary: [Summary] }`: cost against credit for each request of each application, one summary per model it ran on. The same filters, `?registered=1` to leave out applications that were deleted, and `?last=N` to count only the newest N runs of each request |
 
 ```jsonc
 // Run
@@ -507,7 +523,7 @@ settled.
   "durationMs": 5210, "credit": 5, "charged": 5, "cost": { … } }
 
 // Summary
-{ "application": "bazi", "request": "reading",
+{ "application": "bazi", "request": "reading", "model": "claude-haiku-5-5",
   "runs": 30, "completed": 28, "overLimit": 1, "other": 1,
   "creditsCharged": 140,
   "cost": { "total": 1.12, "average": 0.04, "median": 0.035, "p90": 0.07, "max": 0.10 },   // simulated dollars over the completed runs; null when there are none
@@ -769,7 +785,7 @@ its application's key and names one of the application's requests.
   "trackId": "bazi-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
   "text": "…",                      // a question or instruction in words
   "input": { "birth": "1990-05-17T08:30", "sex": "f" },  // or a request in a fixed format: any JSON
-  "model": "claude-fable-5-2",      // optional: one of the application's models
+  "model": "claude-haiku-5-5",      // optional: if given, it must be the request's own model
   "fresh": false,                   // optional: true starts this track-id over
   "wait": true,                     // optional: false answers at once (202)
   "application": "bazi"             // only with the owner's token: which application the call is for
@@ -789,7 +805,7 @@ task exists:
 | `403 application_disabled` | the application is switched off |
 | `403 domain_not_allowed` | the call does not come from a place in the application's domain |
 | `403 request_not_allowed` | `request` is missing or is not one of the application's requests |
-| `403 model_not_allowed` | `model` is not one of the application's models |
+| `400 model_fixed` | `model` is given and is not the request's model: a request always runs on its own model |
 | `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
 | `400 invalid_input` | the request has a [format](#the-format-of-a-request) and `input` is missing or does not fit it, or it carries `text` where the request takes none |
 | `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
@@ -797,8 +813,7 @@ task exists:
 | `402 quota_exceeded` | the user has less credit available than the request costs; see [Quotas](#quotas) |
 
 How the request runs is the registry's word: the system prompt of the registered
-request, and the model the caller named, else the request's `model`, else the
-application's first model. A track-id may be continued with another request of the
+request, and its model. A track-id may be continued with another request of the
 same application; that request then runs by its own definition.
 
 With the owner's token the same calls work for any application, named as `application`

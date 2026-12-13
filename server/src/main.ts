@@ -18,7 +18,7 @@ import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
 import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  givenKey, keyVariable, originIsRegistered, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  givenKey, keyVariable, originIsRegistered, setCreditRate, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
   type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
@@ -399,6 +399,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       // The key is shown this once; only its hash is kept.
       return json(res, 201, { application, key });
     }
+    if (parts[2] && parts[3] === "credit-rate" && parts.length === 4 && req.method === "PUT") {
+      // What one credit of the application is worth in dollars: an owner's setting, kept
+      // also for an application defined by a file.
+      if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can set a credit rate", "owner_required");
+      const body = await readJson(req);
+      const usd = body.creditUsd === null ? undefined : body.creditUsd;
+      return json(res, 200, { application: setCreditRate(decodeURIComponent(parts[2]), usd as number | undefined) });
+    }
     if (parts[2] && parts[3] === "topup-key" && parts.length === 4) {
       // The key the application's server uses to add credit after it took a payment.
       // Making one again replaces the one before, which stops working.
@@ -680,8 +688,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (!requestName || !def) {
         throw new HttpError(403, `${requestName ? `${requestName.slice(0, 60)} is not a request of the application ${app.name}` : "request is required"}; its requests are: ${Object.keys(app.requests).join(", ")}`, "request_not_allowed");
       }
-      const model = ("model" in body ? checkedModel(body.model) : undefined) ?? def.model ?? app.models[0]!;
-      if (!app.models.includes(model)) throw new HttpError(403, `the application ${app.name} may not use the model ${model}; its models are: ${app.models.join(", ")}`, "model_not_allowed");
+      // A request always runs on its own model; a call may name it, but not another.
+      const model = def.model;
+      const asked = "model" in body ? checkedModel(body.model) : undefined;
+      if (asked && asked !== model) throw new HttpError(400, `the request ${requestName} always runs on ${model}. A request for another model is another request in the application's definition`, "model_fixed");
       // The dispatch manager: the model decides which backend runs the request.
       const backend = backendFor(model);
       if (!backend) throw new HttpError(501, `no backend serves the model ${model} yet; the backends are: ${listBackends().map((b) => b.name).join(", ")}`, "no_backend");

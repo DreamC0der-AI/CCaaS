@@ -60,10 +60,10 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
   "name": "myapp",
   "title": "My application",
   "domain": ["app"],                    // who may call: the compose service name of the application
-  "models": ["claude-haiku-5-5"],       // the models it may use; the first is the default
   "requests": {                         // every kind of call the application makes, by name
     "answer": {
-      "credit": 1,                      // the price of one call, in credits, charged to the end user
+      "credit": 1,                      // the price of one call, in the application's credit ($myapp), charged to the end user
+      "model": "claude-haiku-5-5",      // the model it always runs on; another model is another request
       "systemPrompt": "…",              // what the request is and how the reply must be shaped
       "tools": [],                      // the tools the agent may use; [] means none
       "subAgents": false,

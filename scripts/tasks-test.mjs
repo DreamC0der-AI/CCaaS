@@ -32,7 +32,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // to check that two applications are apart. The owner names the application in its calls.
 const APP = `tasks-test-${run}`;
 const CALC = "Each request is a JSON object with an operation and numbers. Reply with a JSON object {\"answer\": <number>} and nothing else.";
-const definition = { domain: ["*"], models: [model, "claude-no-such-model-for-the-tasks-test"], requests: { ask: { credit: 1 }, calc: { credit: 2, systemPrompt: CALC } } };
+const definition = { domain: ["*"], requests: { ask: { credit: 1, model }, calc: { credit: 2, model, systemPrompt: CALC }, broken: { credit: 1, model: "claude-no-such-model-for-the-tasks-test" } } };
 
 async function call(method, path, { token = owner, body, headers = {} } = {}) {
   if (path.startsWith("/tasks")) {
@@ -156,7 +156,7 @@ try {
   section("A failing request");
   const bad = id("bad");
   made.tracks.add(bad);
-  r = await call("POST", "/tasks", { body: { trackId: bad, model: "claude-no-such-model-for-the-tasks-test", text: "hi" } });
+  r = await call("POST", "/tasks", { body: { trackId: bad, request: "broken", text: "hi" } });
   check("502 turn_failed, ok false, still with the track-id", r.status === 502 && r.body.code === "turn_failed" && r.body.ok === false && r.body.trackId === bad && typeof r.body.error === "string", r.body);
 
   section("Track-ids of different applications are apart");

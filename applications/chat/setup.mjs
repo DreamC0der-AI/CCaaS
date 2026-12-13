@@ -44,6 +44,10 @@ else if (r.status === 409) {
   }
 } else fail("could not register the application", r);
 
+// What one credit sells for in this demo (10 for $1.00), so the console shows its costs in its own credits.
+const rate = await call("PUT", `/applications/${definition.name}/credit-rate`, { creditUsd: 0.1 });
+if (rate.status !== 200) fail("could not set the credit rate", rate);
+
 r = await call("POST", `/applications/${definition.name}/topup-key`, {});
 if (r.status !== 201) fail("could not make the top-up key", r);
 

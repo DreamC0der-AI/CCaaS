@@ -175,3 +175,8 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
   .wrap { padding: 10px; }
   .card { padding: 14px 12px; }
 }
+
+/* Applications: a request per line, and one application's page */
+.req-list { display: grid; gap: 2px; white-space: nowrap; }
+.plain-link.strong, .table td .strong { font-weight: 600; }
+.app-name { font-size: 1.2rem; }

@@ -39,8 +39,9 @@ export const quotaOf = describe;
 
 /** One page of balances with what is set aside, and the count and sums of the whole list. */
 export function pageOfQuotas(filter: { application?: string; applications?: string[]; search?: string }, order: BalanceOrder, limit: number, offset: number) {
-  const { rows, total, sum } = pageOfBalances(filter, order, limit, offset);
+  const { rows, total, sum, byApplication } = pageOfBalances(filter, order, limit, offset);
   let held = 0;
+  const heldBy = new Map<string, number>();
   for (const [key, n] of reserved) {
     const cut = key.indexOf("\n");
     const application = key.slice(0, cut), userToken = key.slice(cut + 1);
@@ -48,10 +49,12 @@ export function pageOfQuotas(filter: { application?: string; applications?: stri
     if (filter.applications !== undefined && !filter.applications.includes(application)) continue;
     if (filter.search && !userToken.toLowerCase().includes(filter.search.toLowerCase())) continue;
     held += n;
+    heldBy.set(application, (heldBy.get(application) ?? 0) + n);
   }
   return {
     quotas: rows.map((r) => ({ ...describe(r.application, r.userToken), updatedAt: r.updatedAt })),
     total, totals: { balance: sum, reserved: held, available: sum - held },
+    byApplication: byApplication.map((b) => ({ ...b, reserved: heldBy.get(b.application) ?? 0, available: b.balance - (heldBy.get(b.application) ?? 0) })),
   };
 }
 
