@@ -314,8 +314,20 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   /** The application this caller's token is the key of. Such a caller sends tasks and reads what they made, nothing else. */
   const keyOf = who.kind === "client" ? applicationOfToken(who.id) : undefined;
   if (route === "GET /whoami") return json(res, 200, { client: who, application: keyOf?.name ?? null });
-  if (keyOf && parts[1] !== "tasks" && method !== "GET") {
-    throw new HttpError(403, "an application key sends tasks (POST /tasks) and reads their results; it cannot do this", "tasks_only");
+  const fromAddress = callerAddress(req);
+  /** An application's calls count only while it is switched on and when they come from a place in its domain. */
+  const gate = async (app: Application): Promise<void> => {
+    if (!app.enabled) throw new HttpError(403, `the application ${app.name} is switched off`, "application_disabled");
+    if (!(await comesFromDomain(app, fromAddress, req.headers.origin))) {
+      throw new HttpError(403, `calls for the application ${app.name} may not come from ${fromAddress || "this address"}${req.headers.origin ? ` (origin ${String(req.headers.origin).slice(0, 200)})` : ""}`, "domain_not_allowed");
+    }
+  };
+  if (keyOf) {
+    // Every call with an application's key is held to this, the reading ones too.
+    await gate(keyOf);
+    if (parts[1] !== "tasks" && method !== "GET") {
+      throw new HttpError(403, "an application key sends tasks (POST /tasks) and reads their results; it cannot do this", "tasks_only");
+    }
   }
 
   // The application registry: which programs may send tasks, and what each may ask for. Only the owner changes it.
@@ -453,7 +465,6 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   // ---------- tasks: one call in, one reply out, both named by the caller's track-id ----------
   if (parts[1] === "tasks") {
     // Whose tasks: the application the caller's key belongs to, or, for the owner, the one named.
-    const fromAddress = callerAddress(req);
     const admit = async (name: unknown): Promise<Application> => {
       let app = keyOf;
       if (who.kind === "owner") {
@@ -461,10 +472,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         app = getApplication(name);
       }
       if (!app) throw new HttpError(403, who.kind === "owner" ? `no application named ${String(name).slice(0, 60)} is registered` : "this token is not the key of a registered application", "application_not_registered");
-      if (!app.enabled) throw new HttpError(403, `the application ${app.name} is switched off`, "application_disabled");
-      if (!(await comesFromDomain(app, fromAddress, req.headers.origin))) {
-        throw new HttpError(403, `calls for the application ${app.name} may not come from ${fromAddress || "this address"}${req.headers.origin ? ` (origin ${String(req.headers.origin).slice(0, 200)})` : ""}`, "domain_not_allowed");
-      }
+      if (who.kind === "owner") await gate(app);
       return app;
     };
     // The owner may also look at and delete tasks from before there was a registry: those have no application.

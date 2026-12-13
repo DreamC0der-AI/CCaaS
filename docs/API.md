@@ -252,7 +252,8 @@ of the list is one of:
 - `"*"`: any place.
 
 A call from elsewhere answers `403 domain_not_allowed`, and the message names the
-address it came from. Three things to know:
+address it came from. This holds for every call made with the application's key, the
+reading ones included, as does `403 application_disabled` while it is switched off. Three things to know:
 
 - A program that is not a browser can write any `Origin`. The domain is a filter, not
   a proof of who calls; the key is the proof, and a call needs both.

@@ -143,6 +143,8 @@ try {
   console.log(`        the server sees this machine as ${seen}`);
   r = await call("GET", "/tasks", { token: keyA });
   check("reading tasks from there is refused too", refused(r, 403, "domain_not_allowed"), r);
+  r = await call("GET", "/sessions", { token: keyA });
+  check("and so is every other call with the key (GET /sessions)", refused(r, 403, "domain_not_allowed"), r);
   r = await task({ request: "calc" }, { token: keyA, headers: { "X-Forwarded-For": "203.0.113.9" } });
   check("writing the allowed address into X-Forwarded-For does not help", refused(r, 403, "domain_not_allowed"), r);
   r = await task({ application: A, request: "calc" });
@@ -171,6 +173,8 @@ try {
   await call("PUT", `/applications/${A}`, { body: definition({ enabled: false }) });
   r = await task({ request: "calc" }, { token: keyA });
   check("its calls: 403 application_disabled", refused(r, 403, "application_disabled"), r);
+  r = await call("GET", "/sessions", { token: keyA });
+  check("its key cannot read either", refused(r, 403, "application_disabled"), r);
   r = await call("PUT", `/applications/${A}`, { body: definition() });
   check("switched on again", r.body.application?.enabled === true, r.body);
 
