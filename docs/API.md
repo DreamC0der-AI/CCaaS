@@ -212,7 +212,8 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
     }
   },
   "enabled": true,                   // false switches the application off without removing it
-  "tokenId": "tok_…", "createdAt": "…", "updatedAt": "…"   // set by the server
+  "tokenId": "tok_…", "createdAt": "…", "updatedAt": "…",  // set by the server
+  "source": "file"                   // set by the server, only for an application that comes from a file; see below
 }
 ```
 
@@ -222,11 +223,11 @@ and `limits` say what a run of the request may do; the
 
 | Call | Body | Result |
 | --- | --- | --- |
-| `GET /applications` | | `{ applications: [Application] }` |
+| `GET /applications` | | `{ applications: [Application], files: { folder, problems: [{ file, application?, message }] } }`. `files` is about [applications from files](#applications-from-files) |
 | `POST /applications` | `{ name, title?, domain, models, requests, enabled? }` | `201 { application, key }`. `key` is the application's key, to send as `Authorization: Bearer`; it is shown this once. `400 invalid_application` says what is wrong with the definition; `409 name_taken`. At most 100 applications |
 | `GET /applications/:name` | | `{ application }`, or `404 application_not_found` |
-| `PUT /applications/:name` | `{ title?, domain, models, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition |
-| `DELETE /applications/:name` | | `{ ok: true }`. The key stops working at once. The application's tasks stay as sessions, for the owner to look at or delete |
+| `PUT /applications/:name` | `{ title?, domain, models, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition. `409 defined_by_file` for an application that comes from a file |
+| `DELETE /applications/:name` | | `{ ok: true }`. The key stops working at once. The application's tasks stay as sessions, for the owner to look at or delete. `409 defined_by_file` for an application whose file is there |
 
 The same from the machine that runs CCaaS: `./ccaas apps`, `./ccaas add-app <file.json>`,
 `./ccaas set-app <name> <file.json>`, `./ccaas remove-app <name>`.
@@ -264,6 +265,39 @@ reading ones included, as does `403 application_disabled` while it is switched o
 - Behind a proxy (Caddy) every call arrives from the proxy. Name the proxy in
   `CCAAS_TRUSTED_PROXIES` (addresses or ranges, separated by commas); from those, the
   address in `X-Forwarded-For` is used. From anyone else that header is ignored.
+
+### Applications from files
+
+For a deployed application the registry is filled from files, so that what the
+application may ask for lives in the application's own repository
+([DEPLOY.md](DEPLOY.md) is the guide). When the server starts it reads every `*.json`
+file in the folder `CCAAS_APPS_DIR` (`/apps` in the Docker image; no folder, no files).
+Each file holds one application, in the format of `POST /applications` with its `name`.
+
+- **The key** is given by the deployment, not made by the server: the environment
+  variable `CCAAS_APP_KEY_<NAME>` (the name in capitals, `_` for every other sign:
+  `my-app` reads `CCAAS_APP_KEY_MY_APP`), or else a file `<name>.key` next to the JSON
+  file. At least 32 characters; not the owner's login token; not the key of another
+  application. Only its hash is kept. A new value at the next start replaces the old.
+- A file application has `"source": "file"`. The file is where it is changed:
+  `PUT` and `DELETE` answer `409 defined_by_file`, and the console shows it without
+  Edit. Credit, runs and costs work as for any application.
+- At each start a new file is registered, a changed one replaces the definition (name,
+  key id, users' credit and tasks stay), an unchanged one is left alone. A file with
+  the name of an application made in the console takes that application over.
+- A file that is wrong (not JSON, a setting that does not pass, no key) is not used;
+  what was registered from it before stays in force. The start log says so, and
+  `GET /applications` lists it under `files.problems`.
+- When a file is gone, its application is switched off (`enabled: false`,
+  `fileMissing: true`) and keeps its users' credit; it can then be deleted, or comes
+  back with the file. Nothing is switched off while any file of the folder is wrong.
+- `node /opt/ccaas/server.js check-apps [folder]` checks the files of a folder without
+  starting anything: one line per file, exit status 1 when one is wrong.
+
+A domain name in `domain` may be the name of a container in the same Docker network
+(the compose service name of the application): the call must then arrive from that
+container. When the container is made anew and has a new address, the name is looked up
+again.
 
 ## Quotas
 
@@ -467,7 +501,7 @@ is logged in and what a session may be set to.
 
 ```jsonc
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "apiVersion": "v1",
   "claude": {
     "installed": true,
@@ -1095,8 +1129,13 @@ Things a client author should know about the current version:
 
 ## Changes
 
-**Unreleased**
+**0.3.0** (API `v1`)
 
+- **Applications from files.** The folder `CCAAS_APPS_DIR` is read at start; keys come
+  from `CCAAS_APP_KEY_<NAME>` or `<name>.key`. Applications have `source` and
+  `fileMissing`; `GET /applications` has `files`. New error code `defined_by_file`
+  (`409`). New command `check-apps`. The image is published as
+  `ghcr.io/dreamc0der-ai/ccaas`. See [DEPLOY.md](DEPLOY.md).
 - **The dispatch manager.** A registered request's `tools`, `subAgents` and `limits`
   are enforced; a run stopped at a limit has the new outcome `over_limit`
   (`409 over_limit`). `turn_end` events and `POST /tasks` replies carry `cost` (tokens,

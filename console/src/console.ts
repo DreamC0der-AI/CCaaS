@@ -227,8 +227,10 @@ const NEW_REQUESTS = {
 };
 
 async function appsPage(fresh?: { name: string; key: string }): Promise<HTMLElement[]> {
-  const { applications } = await api("GET", "/applications");
+  const { applications, files } = await api("GET", "/applications");
   const parts: HTMLElement[] = [];
+  // Application files that could not be used when the server started.
+  for (const p of files?.problems ?? []) parts.push(el("div", "info", `Application file ${p.file}${p.application ? ` (${p.application})` : ""}: ${p.message}`));
   if (fresh) {
     // The key is shown this once; the server keeps only its hash.
     const box = el("div", "token-new");
@@ -246,17 +248,21 @@ async function appsPage(fresh?: { name: string; key: string }): Promise<HTMLElem
       const on = el("input");
       on.type = "checkbox";
       on.checked = a.enabled;
-      on.title = a.enabled ? "Switch the application off: its key is refused until it is on again" : "Switch the application on";
+      const filed = a.source === "file";
+      on.disabled = filed;
+      on.title = filed ? "Defined by a file: change the file and restart CCaaS" : a.enabled ? "Switch the application off: its key is refused until it is on again" : "Switch the application on";
       on.addEventListener("change", async () => {
         try { await api("PUT", `/applications/${encodeURIComponent(a.name)}`, { title: a.title, domain: a.domain, models: a.models, requests: a.requests, enabled: on.checked }); }
         catch (err) { toast((err as Error).message); }
         void showConsole("apps");
       });
       const acts = el("div", "acts");
+      if (!filed) acts.append(button("Edit", () => consoleBody().replaceChildren(appEditor(a))));
       acts.append(
-        button("Edit", () => consoleBody().replaceChildren(appEditor(a))),
         button("Credit", () => { consoleApp = a.name; return showConsole("credit"); }),
         button("Costs", () => { consoleApp = a.name; return showConsole("costs"); }),
+      );
+      if (!filed || a.fileMissing) acts.append(
         button("Delete", async () => {
           if (!confirm(`Delete the application ${a.name}? Its key stops working at once. Its users' credit and its record of runs are kept.`)) return;
           await api("DELETE", `/applications/${encodeURIComponent(a.name)}`);
@@ -266,6 +272,7 @@ async function appsPage(fresh?: { name: string; key: string }): Promise<HTMLElem
       const name = el("div");
       name.append(el("strong", undefined, a.name));
       if (a.title) name.append(el("div", "hint", a.title));
+      if (filed) name.append(el("div", "hint", a.fileMissing ? "from a file that is gone" : "from a file"));
       const requests = Object.entries<any>(a.requests).map(([n, r]) => `${n} (${r.credit})`).join(", ");
       return [name, on, [a.domain.join(", "), "wrap"], [a.models.map((m: string) => m.replace(/^claude-/, "")).join(", "), "wrap"], [requests, "wrap"], when(a.updatedAt), acts];
     })));

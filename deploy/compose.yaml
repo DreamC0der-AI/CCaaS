@@ -1,0 +1,63 @@
+# An application with CCaaS beside it ("side by side"). Copy this file, the folder
+# ccaas/ and env.example into the application's repository; docs/DEPLOY.md in the CCaaS
+# repository says what to change.
+#
+# The application runs in its own container from its own image. CCaaS runs next to it
+# from the published image and is not rebuilt. The two talk over HTTP inside this
+# compose network: the application calls http://ccaas:8787/api/v1 with its key.
+
+services:
+  # ---- your application: replace this service with your own ----
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      CCAAS_URL: http://ccaas:8787/api/v1
+      CCAAS_KEY: ${CCAAS_APP_KEY:?put CCAAS_APP_KEY in .env, see env.example}
+    depends_on:
+      ccaas:
+        condition: service_healthy
+
+  # ---- CCaaS: keep as it is, apart from the three marked lines ----
+  ccaas:
+    image: ${CCAAS_IMAGE:-ghcr.io/dreamc0der-ai/ccaas:0.3}   # (1) the version you tested with
+    restart: unless-stopped
+    init: true
+    environment:
+      # (2) one line per application file in ccaas/apps: CCAAS_APP_KEY_<NAME>, the name in
+      # capitals with _ for every other sign (my-app -> CCAAS_APP_KEY_MY_APP).
+      CCAAS_APP_KEY_MYAPP: ${CCAAS_APP_KEY:?put CCAAS_APP_KEY in .env, see env.example}
+      # The owner's login for the console and for topping up credit.
+      CCAAS_TOKEN: ${CCAAS_TOKEN:?put CCAAS_TOKEN in .env, see env.example}
+      # The Claude credential. Unset: log Claude Code in once, see docs/DEPLOY.md.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      # (3) the console, for the owner, on this machine only. The application does not need
+      # this line: it reaches CCaaS inside the network.
+      - "127.0.0.1:${CCAAS_PORT:-8787}:8787"
+    volumes:
+      - ./ccaas/apps:/apps:ro            # the application files, read when CCaaS starts
+      - ccaas-home:/home/node
+      - ccaas-data:/data                 # credit, the record of runs, tasks
+      - ccaas-workspace:/workspace
+      - ccaas-spaces:/spaces             # each application's working files, and the Claude Code login
+    # The sandbox CCaaS expects. It starts as root with these capabilities only, sets its
+    # folders up and drops to users of its own; agents get no capability at all.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, SETPCAP, KILL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${CCAAS_MEMORY:-4g}
+    cpus: ${CCAAS_CPUS:-2}
+    pids_limit: 1024
+    shm_size: 512m
+
+volumes:
+  ccaas-home: {}
+  ccaas-data: {}
+  ccaas-workspace: {}
+  ccaas-spaces: {}

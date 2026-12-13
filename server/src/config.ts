@@ -91,6 +91,13 @@ export const config = {
    * Only from these is X-Forwarded-For believed, when an application's domain is checked.
    */
   trustedProxies: (env.CCAAS_TRUSTED_PROXIES ?? "").split(",").map((o) => o.trim()).filter(Boolean),
+  /**
+   * A folder of application files (one JSON file each). They are registered when the
+   * server starts, with the key the deployment gives in CCAAS_APP_KEY_<NAME> or in
+   * <name>.key next to the file. Unset, or no such folder: applications come from the
+   * console and the API only. The Docker image sets /apps.
+   */
+  appsDir: env.CCAAS_APPS_DIR ? resolve(env.CCAAS_APPS_DIR) : undefined,
   /** Email-link login: the one address that may log in. Unset turns the feature off. */
   loginEmail: env.CCAAS_LOGIN_EMAIL?.trim() || undefined,
   /** Where login mails are sent through, e.g. smtps://user:password@smtp.example.com. Unset: written to <data>/outbox. */

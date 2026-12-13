@@ -1,0 +1,239 @@
+# Deploying CCaaS beside an application
+
+This guide is written for the agent (or person) that works in an application's
+repository and has to give that application a CCaaS. Follow it from top to bottom. Every
+step ends with a check; do not go on while a check fails.
+
+## What you are building
+
+Two containers in one compose project, "side by side":
+
+```
+  the application's container  ── HTTP, with the application's key ──▶  the CCaaS container
+  (its own image, its own code)                                         (the published image, unchanged)
+```
+
+- The application keeps its own image. Nothing of CCaaS is copied or built into it.
+- CCaaS runs from the published image `ghcr.io/dreamc0der-ai/ccaas:<version>`. You do
+  not rebuild it and you do not change its files.
+- The application calls `http://ccaas:8787/api/v1` inside the compose network and sends
+  its key as `Authorization: Bearer <key>`.
+- What the application may ask for is written in one file in the application's
+  repository, `ccaas/apps/<name>.json`. CCaaS reads it when it starts. That file is
+  where the application is changed; the console shows it and cannot edit it.
+
+Do not extend the CCaaS image (`FROM ghcr.io/…/ccaas`) to put the application inside
+it. The application would then run inside the sandbox that is meant for the agents, and
+every new CCaaS version would mean rebuilding the application.
+
+## Rules for you
+
+- Never write a secret into a file that is committed. Secrets go into `.env`, and
+  `.env` must be in `.gitignore`.
+- You make the application's key and the owner's token yourself (random values). You do
+  not make the Claude credential: the owner of the deployment puts `ANTHROPIC_API_KEY`
+  into `.env`, or logs Claude Code in (step 6). Ask them; do not look for a key elsewhere.
+- Do not print secrets into logs or chat.
+- Do not change the sandbox lines of the `ccaas` service (`user`, `cap_drop`, `cap_add`,
+  `read_only`, `tmpfs`, `security_opt`). CCaaS does not start correctly without them.
+
+## Step 1. Copy the template
+
+From the CCaaS repository (<https://github.com/DreamC0der-AI/CCaaS>), folder `deploy/`,
+copy into the root of the application's repository:
+
+| From | To | What it is |
+| --- | --- | --- |
+| `deploy/compose.yaml` | `compose.yaml` (or merge the `ccaas` service and the volumes into the one that exists) | both containers |
+| `deploy/ccaas/apps/myapp.json` | `ccaas/apps/<name>.json` | what the application may ask for |
+| `deploy/env.example` | `env.example` | the list of secrets, without values |
+
+Check: `.gitignore` contains a line `.env`.
+
+## Step 2. Describe the application
+
+Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and for
+`"name"` (small letters, digits, `. _ -`).
+
+```jsonc
+{
+  "name": "myapp",
+  "title": "My application",
+  "domain": ["app"],                    // who may call: the compose service name of the application
+  "models": ["claude-haiku-5-5"],       // the models it may use; the first is the default
+  "requests": {                         // every kind of call the application makes, by name
+    "answer": {
+      "credit": 1,                      // the price of one call, in credits, charged to the end user
+      "systemPrompt": "…",              // what the request is and how the reply must be shaped
+      "tools": [],                      // the tools the agent may use; [] means none
+      "subAgents": false,
+      "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 }   // a run past a limit is stopped
+    }
+  }
+}
+```
+
+- `domain`: keep the compose service name of the application (`app` in the template;
+  change it if the service has another name). CCaaS then accepts the key only from that
+  container. A call with the right key from anywhere else is refused.
+- `requests`: one entry for each kind of work the application hands over. A call that
+  names a request that is not here is refused. Give every request a `systemPrompt` that
+  says what comes in and what must go out, the smallest set of `tools` that does the
+  work, and `limits`.
+- The full list of settings is in [API.md, Applications](API.md#applications).
+
+Check, before anything is started:
+
+```bash
+docker run --rm -v "$PWD/ccaas/apps:/apps:ro" ghcr.io/dreamc0der-ai/ccaas:0.3 node /opt/ccaas/server.js check-apps
+```
+
+It prints `ok` for each file and ends with status 0, or says what is wrong with which
+setting. A line "no key yet" is expected here.
+
+## Step 3. Fit the compose file
+
+In `compose.yaml`:
+
+1. Replace the `app` service with the application's own service. Keep its two
+   environment lines (`CCAAS_URL`, `CCAAS_KEY`) and its `depends_on`.
+2. In the `ccaas` service, the key variable must carry the application's name:
+   `CCAAS_APP_KEY_<NAME>`, the name in capitals with `_` for every other sign
+   (`myapp` gives `CCAAS_APP_KEY_MYAPP`, `my-app` gives `CCAAS_APP_KEY_MY_APP`).
+3. Pin the image to the version you test with (`:0.3`, or `:0.3.0` for one exact build).
+   Do not deploy `:latest`.
+
+## Step 4. Make the secrets
+
+```bash
+cp env.example .env
+```
+
+Fill `.env`: `CCAAS_APP_KEY` and `CCAAS_TOKEN` each with the output of
+`openssl rand -hex 32`. Leave `ANTHROPIC_API_KEY` for the owner.
+
+The key is the same value in both containers: the application sends it, CCaaS accepts
+it. CCaaS keeps only its hash. To change the key later, change `.env` and start both
+containers again.
+
+## Step 5. Call CCaaS from the application
+
+One call does a piece of work:
+
+```
+POST {CCAAS_URL}/tasks
+Authorization: Bearer {CCAAS_KEY}
+Content-Type: application/json
+
+{
+  "request": "answer",            // one of the requests in the application's file
+  "userToken": "u-48213",         // the application's own id for the end user; their credit is charged
+  "trackId": "order-2026-000123", // the application's name for this piece of work; the reply carries it
+  "input": { "question": "…" }    // the request itself, any JSON; or "text": "…"
+}
+```
+
+The reply, when the work is done (`200`):
+
+```jsonc
+{ "ok": true, "trackId": "order-2026-000123", "request": "answer",
+  "result": "…",                  // the agent's answer
+  "charged": 1, "creditLeft": 9 }
+```
+
+What the application must handle:
+
+| Answer | Meaning | What to do |
+| --- | --- | --- |
+| `200` with `ok: true` | done | use `result` |
+| `402 quota_exceeded` | this end user has too little credit | tell the user; the owner tops up |
+| `403 request_not_allowed`, `model_not_allowed` | the call is not in the application's file | fix the call or the file |
+| `403 domain_not_allowed` | the call did not come from the application's container | fix `domain` in the file |
+| `401` | wrong key | the two containers do not have the same `CCAAS_APP_KEY` |
+| `409 over_limit`, `502`, `504` | the run was stopped, failed or took too long; nothing was charged | try again or report |
+| `429 queue_full` | too many requests are waiting | try again later |
+
+The same `trackId` sent again continues that conversation; a new `trackId` starts a new
+one. `"wait": false` answers at once with `202`, and `GET {CCAAS_URL}/tasks/{trackId}`
+reads the result later. Everything else is in [API.md, Tasks by track-id](API.md#tasks-by-track-id).
+
+## Step 6. Start and check
+
+```bash
+docker compose up -d --wait
+```
+
+Checks, in this order:
+
+```bash
+docker compose logs ccaas | grep "Application file"
+```
+
+must show `Application file <name>.json (<name>): registered`. A line with `NOT USED`
+says what is wrong with the file or the key.
+
+```bash
+docker compose exec app sh -c 'curl -sS -H "Authorization: Bearer $CCAAS_KEY" "$CCAAS_URL/whoami"'
+```
+
+must answer with `"application":"<name>"`. (Use the application's own HTTP client if its
+image has no `curl`.)
+
+**The Claude credential.** With `ANTHROPIC_API_KEY` in `.env` there is nothing more to
+do. Without it, the owner logs Claude Code in once, by hand, and the login stays in a
+volume:
+
+```bash
+docker compose exec -u 0 ccaas /opt/ccaas/claude-login.sh auth login
+```
+
+A Claude subscription login is for the owner's own use only. An application that serves
+other people needs an API key.
+
+**Credit.** Every end user starts with zero credit, so the first real call answers
+`402 quota_exceeded` until the owner has topped that user up, in the console
+(<http://localhost:8787>, login with `CCAAS_TOKEN`) or with the owner's token:
+
+```bash
+docker compose exec ccaas sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS_TOKEN" -H "Content-Type: application/json" -d "{\"application\":\"myapp\",\"userToken\":\"test-user\",\"credits\":10}" http://127.0.0.1:8787/api/v1/quotas'
+```
+
+The application's key cannot top up credit; only the owner's token can.
+
+Last check, one real call from the application's container (it costs one request):
+
+```bash
+docker compose exec app sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS_KEY" -H "Content-Type: application/json" -d "{\"request\":\"answer\",\"userToken\":\"test-user\",\"trackId\":\"deploy-check-1\",\"input\":{\"question\":\"Say hello.\"}}" "$CCAAS_URL/tasks"'
+```
+
+must answer `"ok":true` with a `result`.
+
+## Changing things later
+
+| To change | Do |
+| --- | --- |
+| a request, a price, a limit, a model | edit `ccaas/apps/<name>.json`, run the check of step 2, then `docker compose restart ccaas` |
+| the key | new value in `.env`, then `docker compose up -d` |
+| the CCaaS version | new tag in `compose.yaml`, then `docker compose up -d`; credit and records stay in the volumes |
+| switch the application off | `"enabled": false` in the file, restart |
+
+If the file is taken away, CCaaS switches the application off at the next start and
+keeps its users' credit. A file that is wrong is not used, and what was registered from
+it before stays in force.
+
+## What lives where
+
+| Thing | Where | Committed? |
+| --- | --- | --- |
+| what the application may ask for | `ccaas/apps/<name>.json` | yes |
+| the application's key, the owner's token, the Claude credential | `.env` | never |
+| credit, the record of runs, tasks, the Claude Code login | Docker volumes `ccaas-data`, `ccaas-spaces`, … | no; back them up |
+
+The published image contains the CCaaS server and Claude Code and nothing else: no
+login, no key, no data.
+
+## A server on the internet
+
+The template publishes only the console, and only on the machine itself (`127.0.0.1`).
+Keep it that way and reach the console through an SSH tunnel, or put HTTPS in front
+before opening it. End users talk to the application, never to CCaaS.
