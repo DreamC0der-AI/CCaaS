@@ -7,6 +7,15 @@
     "answer": {
       "credit": 1,
       "systemPrompt": "Each request is a JSON object {\"question\": \"...\"}. Reply with a JSON object {\"answer\": \"...\"} and nothing else.",
+      "input": {
+        "type": "object",
+        "required": ["question"],
+        "additionalProperties": false,
+        "properties": {
+          "question": { "type": "string", "minLength": 1, "maxLength": 2000 }
+        }
+      },
+      "text": false,
       "tools": [],
       "subAgents": false,
       "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 }

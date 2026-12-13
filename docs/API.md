@@ -208,7 +208,10 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
       "model": "claude-haiku-5-5",   // optional: the model when the caller names none
       "tools": ["Read", "Write"],    // optional: the tools the agent may use
       "subAgents": false,            // optional
-      "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }   // optional
+      "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 },  // optional
+      "input": { "type": "object", "required": ["birth"], "properties": { "birth": { "type": "string" } } },
+                                     // optional: the format of the call's input; see "The format of a request"
+      "text": false                  // optional, with "input": the call may not carry free text
     }
   },
   "enabled": true,                   // false switches the application off without removing it
@@ -265,6 +268,40 @@ reading ones included, as does `403 application_disabled` while it is switched o
 - Behind a proxy (Caddy) every call arrives from the proxy. Name the proxy in
   `CCAAS_TRUSTED_PROXIES` (addresses or ranges, separated by commas); from those, the
   address in `X-Forwarded-For` is used. From anyone else that header is ignored.
+
+### The format of a request
+
+A request may say what its `input` must look like. A call to `POST /tasks` whose input
+does not fit is refused with `400 invalid_input` before a task exists and before any
+credit is set aside; the message names the field (`input.birth is required`,
+`input.tags[1] must be string, and is number`). Without `input` in the definition,
+any JSON is taken as before.
+
+There are two places that speak about the format, and they do different work:
+`systemPrompt` tells the agent what comes in and how the reply must be shaped;
+`input` is checked by CCaaS itself, without a model.
+
+The format is written in a small part of JSON Schema. These words are understood, and a
+definition that uses any other word is refused (`400 invalid_application`), so that
+nothing looks checked that is not:
+
+| Word | Meaning |
+| --- | --- |
+| `type` | `string`, `number`, `integer`, `boolean`, `object`, `array`, `null`, or a list of them |
+| `enum` | the value must be one of the list |
+| `properties` | the fields of an object, each with a format of its own |
+| `required` | the fields an object must have |
+| `additionalProperties` | `false`: fields that are not in `properties` are refused. Default: let through |
+| `items` | the format of every item of a list |
+| `minItems`, `maxItems` | how many items a list may have |
+| `minLength`, `maxLength` | how many characters a text may have |
+| `pattern` | a regular expression the text must fit. All patterns of one call share 100 ms; past that the call is refused |
+| `minimum`, `maximum` | the range of a number |
+| `description` | a note for people; not checked |
+
+At most 8 levels deep and 20000 characters. With a format, the call must carry `input`.
+`"text": false` also refuses free `text` next to it, for a request that should take its
+fixed fields and nothing else. The format of the reply is not checked.
 
 ### Applications from files
 
@@ -737,6 +774,7 @@ task exists:
 | `403 request_not_allowed` | `request` is missing or is not one of the application's requests |
 | `403 model_not_allowed` | `model` is not one of the application's models |
 | `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
+| `400 invalid_input` | the request has a [format](#the-format-of-a-request) and `input` is missing or does not fit it, or it carries `text` where the request takes none |
 | `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
 | `501 no_backend` | no backend serves the model yet |
 | `402 quota_exceeded` | the user has less credit available than the request costs; see [Quotas](#quotas) |
@@ -1130,6 +1168,11 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**Unreleased**
+
+- **The format of a request.** A registered request may carry `input` (a format in a
+  small part of JSON Schema) and `text: false`. New error code `invalid_input` (`400`).
 
 **0.3.0** (API `v1`)
 

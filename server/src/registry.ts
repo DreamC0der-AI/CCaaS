@@ -11,6 +11,7 @@ import type { IncomingMessage } from "node:http";
 import { BlockList, isIP } from "node:net";
 import { join } from "node:path";
 import { config } from "./config.js";
+import { checkedFormat, type Format } from "./format.js";
 
 export class RegistryError extends Error {
   constructor(public status: number, message: string, public code: string) { super(message); }
@@ -32,6 +33,13 @@ export interface RequestDef {
   tools?: string[];
   subAgents?: boolean;
   limits?: RequestLimits;
+  /**
+   * The format of the call's `input`, in a small part of JSON Schema (see format.ts). With
+   * it a call must carry an input that fits, or it is refused before it runs or is charged.
+   */
+  input?: Format;
+  /** false: the call may not carry free `text` next to its input. */
+  text?: boolean;
 }
 
 export interface Application {
@@ -143,7 +151,7 @@ const positive = (v: unknown, what: string, whole: boolean): number | undefined 
 function checkedRequest(name: string, v: unknown, models: string[]): RequestDef {
   const at = `requests.${name}`;
   if (!isObject(v)) throw bad(`${at} must be an object`);
-  const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "limits"];
+  const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "limits", "input", "text"];
   const extra = Object.keys(v).find((k) => !known.includes(k));
   if (extra) throw bad(`${at}.${extra} is not a setting of a request (${known.join(", ")})`);
   if (typeof v.credit !== "number" || !Number.isInteger(v.credit) || v.credit < 0 || v.credit > 1_000_000) throw bad(`${at}.credit is required: the price of one call, a whole number from 0`);
@@ -175,6 +183,14 @@ function checkedRequest(name: string, v: unknown, models: string[]): RequestDef 
       minutes: positive(v.limits.minutes, `${at}.limits.minutes`, false),
     };
     if (Object.values(limits).some((n) => n !== undefined)) def.limits = JSON.parse(JSON.stringify(limits));
+  }
+  if (v.input !== undefined && v.input !== null) {
+    try { def.input = checkedFormat(v.input, `${at}.input`); } catch (err) { throw bad((err as Error).message); }
+  }
+  if (v.text !== undefined && v.text !== null) {
+    if (typeof v.text !== "boolean") throw bad(`${at}.text must be true or false`);
+    if (v.text === false && !def.input) throw bad(`${at}.text can only be false for a request that has an input format`);
+    if (v.text === false) def.text = false;
   }
   return def;
 }
