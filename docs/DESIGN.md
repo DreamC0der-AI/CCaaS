@@ -1,6 +1,6 @@
 # CCaaS: the new definition (proposal)
 
-Status: **agreed by the owner on 2026-12-13. Steps 1 to 3 of the build order are
+Status: **agreed by the owner on 2026-12-13. Steps 1 to 4 of the build order are
 built**: the application registry, the quota manager, and the dispatch manager with
 Claude Code as its one backend (see [API.md](API.md#applications)). The console pages,
 the API backends and payment are not yet. Second version, with the

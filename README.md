@@ -107,6 +107,13 @@ On a server with direct internet access none of this is needed.
   [assistant-ui](https://github.com/assistant-ui/assistant-ui): one centred column, a
   rounded message box, quiet one-line steps for tool calls. It is imitated in plain
   TypeScript and CSS; assistant-ui itself (React) is not a dependency.
+- **Console** in the web page ("Console" in the side bar, behind the same login as the
+  rest of the page): the application registry (register, edit, switch on and off,
+  delete, the key shown once), users and their credit with top up by hand and the
+  latest movements, what runs cost per request next to the request's price in credits,
+  and the price table with the backends.
+
+  ![The console](page-console.png)
 - **HTTP API** under `/api/v1`: create sessions, send prompts, stream events (SSE),
   resume. The web client uses only this API, and other clients (another front end, a
   CLI, an agent) can use all of it: each gets a token of its own (`./ccaas add-token
