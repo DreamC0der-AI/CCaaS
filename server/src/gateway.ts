@@ -4,14 +4,17 @@
 // address and a key that is good for that one turn; it sends its model calls here, and
 // the gateway puts the real credential on them on the way out. So a turn can use Claude
 // but cannot read or copy the credential.
-// The gateway knows which space and session every call belongs to (the turn's key says
-// so), which is where usage records or limits per client can be added later.
+// The gateway knows which turn every call belongs to (the turn's key says so). For the
+// dispatch manager it counts each turn's model calls and tokens, puts a price on them
+// (prices.ts), and refuses the next call once the turn has reached a limit of its
+// request. Calls of sub-agents carry the same key, so they count and are stopped too.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import { join } from "node:path";
 import { config } from "./config.js";
+import { costOf, noTokens, type Tokens, tokensOfUsage } from "./prices.js";
 import { gatewayOn, launch, runAs, type Space, spaceEnv } from "./spaces.js";
 
 // ---------- where the Claude Code login is kept ----------
@@ -153,7 +156,87 @@ export async function hasCredential(): Promise<boolean> {
 
 // ---------- keys: what a turn is given instead of the credential ----------
 
-export interface KeyInfo { space: string; session?: string; expiresAt?: number }
+/** What one turn has used so far, and where it has to stop. */
+export interface Meter {
+  modelCalls: number;
+  tokens: Tokens;
+  /** The cost at list prices, of the calls whose model has a price. */
+  costUsd: number;
+  /** Models that were called and have no line in the price table: their cost is not in costUsd. */
+  unpriced: string[];
+  /** Tokens and cost by model. */
+  models: Record<string, { calls: number; tokens: Tokens; costUsd: number }>;
+  limits: { modelCalls?: number; costUsd?: number };
+  /** Set once a limit is reached: which one. From then on no call of the turn passes. */
+  over?: string;
+  onOver?: (reason: string) => void;
+}
+export const newMeter = (limits: Meter["limits"] = {}, onOver?: Meter["onOver"]): Meter => ({
+  modelCalls: 0, tokens: noTokens(), costUsd: 0, unpriced: [], models: Object.create(null), limits, onOver,
+});
+
+/** Adds one model call's usage to the meter. */
+function count(meter: Meter, model: string, usage: unknown): void {
+  const t = tokensOfUsage(usage);
+  const cost = costOf(model, t);
+  const per = (meter.models[model] ??= { calls: 0, tokens: noTokens(), costUsd: 0 });
+  per.calls++;
+  for (const k of Object.keys(t) as (keyof Tokens)[]) { meter.tokens[k] += t[k]; per.tokens[k] += t[k]; }
+  if (cost === undefined) { if (!meter.unpriced.includes(model)) meter.unpriced.push(model); }
+  else { meter.costUsd += cost; per.costUsd += cost; }
+}
+
+/** Why the turn may not make another model call, or undefined when it may. */
+function limitReached(meter: Meter): string | undefined {
+  if (meter.over) return meter.over;
+  const { modelCalls, costUsd } = meter.limits;
+  if (modelCalls !== undefined && meter.modelCalls >= modelCalls) return `it has made ${meter.modelCalls} model calls, the limit of its request`;
+  if (costUsd !== undefined && meter.costUsd >= costUsd) return `it has cost $${meter.costUsd.toFixed(4)} at list prices, over the limit of $${costUsd} of its request`;
+  return undefined;
+}
+
+/**
+ * Reads the usage out of a model answer as it passes: a JSON body, or a stream of
+ * events (the input side is in message_start, the output count in the last message_delta).
+ */
+function watchUsage(answer: IncomingMessage, meter: Meter): void {
+  const stream = String(answer.headers["content-type"] ?? "").includes("text/event-stream");
+  let model = "";
+  let usage: Record<string, unknown> | undefined;
+  let pending = "";
+  const body: Buffer[] = [];
+  let size = 0;
+  const line = (text: string) => {
+    if (!text.startsWith("data:") || !(text.includes('"message_start"') || text.includes('"message_delta"'))) return;
+    try {
+      const event = JSON.parse(text.slice(5));
+      if (event.type === "message_start") { model = String(event.message?.model ?? ""); usage = { ...event.message?.usage }; }
+      else if (event.type === "message_delta" && event.usage) usage = { ...usage, ...event.usage };
+    } catch { /* not ours to judge */ }
+  };
+  answer.on("data", (chunk: Buffer) => {
+    if (stream) {
+      pending += chunk.toString("utf8");
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const one of lines) line(one.trimEnd());
+      // A line that long is content, not one of the two small events looked for.
+      if (pending.length > 4_000_000) pending = "";
+    } else if (size < 16_000_000) { body.push(chunk); size += chunk.length; }
+  });
+  const done = () => {
+    if (!stream) {
+      try { const parsed = JSON.parse(Buffer.concat(body).toString("utf8")); model = String(parsed.model ?? ""); usage = parsed.usage; } catch { /* no usage to read */ }
+    } else if (pending) line(pending.trimEnd());
+    if (usage) count(meter, model || "unknown", usage);
+    usage = undefined;
+  };
+  // A stream cut off in the middle (the turn was stopped) still counts what it had got to.
+  answer.once("end", done);
+  answer.once("close", done);
+}
+
+export interface KeyInfo { space: string; session?: string; expiresAt?: number; meter?: Meter }
 const keys = new Map<string, KeyInfo>();
 
 /** A key for the gateway. A turn's key is revoked when the turn ends. */
@@ -189,7 +272,8 @@ export function gatewayEnv(key: string): Record<string, string> {
 /** Model calls only. The credential is not lent to anything else of the API. */
 const ALLOWED = new Set(["/v1/messages", "/v1/messages/count_tokens"]);
 const MAX_BODY = 256 * 1024 * 1024;
-const DROPPED = new Set(["host", "connection", "keep-alive", "authorization", "x-api-key", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection", "upgrade"]);
+// accept-encoding is dropped so that answers come uncompressed and their usage can be read.
+const DROPPED = new Set(["host", "connection", "keep-alive", "authorization", "x-api-key", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection", "upgrade", "accept-encoding"]);
 
 const upstream = new URL(config.gatewayUpstream);
 // `proxyEnv` makes the agent follow HTTPS_PROXY and NO_PROXY (Node 22.21 and later).
@@ -238,7 +322,8 @@ function send(req: IncomingMessage, path: string, body: Buffer, cred: Credential
 const refused = new Set<string>();
 
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!keyOf(req)) return fail(res, 401, "authentication_error", "this is not a valid key for the CCaaS gateway (a turn's key ends with the turn)");
+  const info = keyOf(req);
+  if (!info) return fail(res, 401, "authentication_error", "this is not a valid key for the CCaaS gateway (a turn's key ends with the turn)");
   const url = new URL(req.url ?? "/", "http://gateway");
   if (req.method !== "POST" || !ALLOWED.has(url.pathname)) {
     const what = `${req.method} ${url.pathname}`;
@@ -247,6 +332,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
   let body: Buffer;
   try { body = await readBody(req); } catch { return fail(res, 413, "request_too_large", "the request is too large for the CCaaS gateway"); }
+
+  // The hard stop: a turn that has reached a limit of its request gets no further model call.
+  const meter = url.pathname === "/v1/messages" ? info.meter : undefined;
+  if (meter) {
+    const reason = limitReached(meter);
+    if (reason) {
+      if (!meter.over) { meter.over = reason; meter.onOver?.(reason); }
+      return fail(res, 400, "invalid_request_error", `CCaaS stopped this request: ${reason}`);
+    }
+    meter.modelCalls++;
+  }
 
   let current: http.ClientRequest | undefined;
   res.on("close", () => { if (!res.writableFinished) current?.destroy(); });
@@ -266,6 +362,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (value !== undefined && !["connection", "keep-alive", "transfer-encoding"].includes(name)) headers[name] = value;
   }
   res.writeHead(answer.statusCode ?? 502, headers);
+  if (meter && answer.statusCode === 200) watchUsage(answer, meter);
   answer.on("error", () => res.destroy());
   answer.pipe(res);
 }

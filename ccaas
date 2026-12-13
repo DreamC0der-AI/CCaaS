@@ -124,6 +124,16 @@ case "${1:-help}" in
     if [ -n "${2:-}" ] && ! printf '%s' "$2" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then echo "Usage: ./ccaas quotas [application]" >&2; exit 1; fi
     api GET "/quotas${2:+?application=$2}"
     ;;
+  prices)
+    # The price table: dollars per million tokens for each model, used to put a cost on every run.
+    need_docker; api GET /prices ;;
+  runs|costs)
+    # ./ccaas runs [application]    the newest runs, with outcome, credits and cost
+    # ./ccaas costs [application]   cost against credit for each request: what setting a price needs
+    need_docker
+    if [ -n "${2:-}" ] && ! printf '%s' "$2" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then echo "Usage: ./ccaas $1 [application]" >&2; exit 1; fi
+    if [ "$1" = costs ]; then api GET "/runs/summary${2:+?application=$2}"; else api GET "/runs?limit=20${2:+&application=$2}"; fi
+    ;;
   topup)
     # ./ccaas topup bazi u-48213 100   adds 100 credits for that user of that application (a number below 0 takes back)
     need_docker
@@ -183,6 +193,9 @@ Usage: ./ccaas <command>
   remove-app <name>           remove an application; its key stops working
   quotas [application]        the credit each end user has left
   topup <application> <user token> <credits>   add credit for an end user
+  prices                      the price table (dollars per million tokens per model)
+  runs [application]          the newest runs, with outcome, credits and cost
+  costs [application]         cost against credit for each request
   claude [args]    run an interactive Claude Code in the container
   shell            open a shell in the container, as Claude's user
   build-multiarch [image:tag]   build for amd64 + arm64, pushing if a tag is given

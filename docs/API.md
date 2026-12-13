@@ -4,7 +4,7 @@ This is the contract between the CCaaS server and its clients. The web page that
 with CCaaS uses exactly this API and nothing else, so anything the page does, another
 client (a second front end, a CLI, another agent) can do too.
 
-Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) · [Applications](#applications) · [Quotas](#quotas) ·
+Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) · [Applications](#applications) · [Quotas](#quotas) · [Dispatch](#dispatch-backends-limits-cost-and-the-record-of-runs) ·
 [Other origins (CORS)](#other-origins-cors) · [Status](#status) ·
 [Sessions](#sessions) · [Turns](#turns) · [Tasks by track-id](#tasks-by-track-id) · [Events](#events) · [Event stream (SSE)](#event-stream-sse) ·
 [Tool approvals](#tool-approvals) · [Files](#files) · [Git](#git) · [Usage](#usage) ·
@@ -217,9 +217,8 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
 ```
 
 `credit` is what the [quota manager](#quotas) charges for one call. `tools`, `subAgents`
-and `limits` are kept and returned now; they are enforced by the dispatch manager, the
-next step of [the design](DESIGN.md). Until then a registered request runs with all
-tools and the server's own time limit.
+and `limits` say what a run of the request may do; the
+[dispatch manager](#dispatch-backends-limits-cost-and-the-record-of-runs) enforces them.
 
 | Call | Body | Result |
 | --- | --- | --- |
@@ -281,7 +280,7 @@ How a request is charged:
    setting aside are one step, so requests arriving together cannot spend more than is
    there.
 2. When the request completes, the price is spent.
-3. When it fails, is stopped, times out or never starts, the price is given back and
+3. When it fails, is stopped, times out, reaches a limit of its request or never starts, the price is given back and
    nothing is charged. The same holds when the server stops while the request runs.
 4. When the task is deleted while its request runs, the price is spent: the caller
    could have read the answer as it came.
@@ -332,6 +331,107 @@ Things to know:
   started, and is charged if it completes.
 - Balances are kept by application name. They stay when an application is deleted and
   are there again if one of that name is registered later.
+
+## Dispatch: backends, limits, cost and the record of runs
+
+The dispatch manager takes an accepted task request, picks the backend for its model,
+runs it inside the limits of its registered request, counts what it used, and keeps a
+record of the run.
+
+### Backends
+
+A backend is one way of running an agent on a model. `GET /backends` (owner only)
+lists them: `{ backends: [{ name, title, agent }] }`. Today there is one,
+`claude-code`, which serves every model whose id starts with `claude-`. A task whose
+model no backend serves answers `501 no_backend` before anything is charged; an
+application may already list such a model for a backend that comes later.
+
+### What a registered request may do
+
+Set on the request in the [registry](#applications), enforced on every run:
+
+| Setting | What it does |
+| --- | --- |
+| `tools` | The built-in tools the agent gets, by Claude Code's names (`Read`, `Write`, `Edit`, `Bash`, `WebSearch`, ...). `[]`: none. Left out: all of them |
+| `subAgents` | Unless `true`, the tools that start sub-agents (`Task`, `Agent`, `Workflow`) are taken away, whatever `tools` says |
+| `limits.modelCalls` | How many calls to the model one run may make. Every step of the agent is one call; sub-agents and Claude Code's own small helper calls count too |
+| `limits.costUsd` | What one run may cost at list prices. It is checked before every model call, so a run can pass it by the cost of one call |
+| `limits.minutes` | How long one run may take |
+
+A run that reaches a limit is stopped: its outcome is `over_limit`, `POST /tasks`
+answers `409 over_limit` with the limit in `error`, and nothing is charged to the
+user. The cost of the stopped run is the owner's.
+
+The limits on model calls and cost are enforced where every model call of the run
+passes, in the gateway that also holds the Claude credential. It does not depend on
+the agent's cooperation, and a sub-agent's calls pass the same place. This needs the
+Docker image; on a development run without the gateway only `tools`, `subAgents`,
+`limits.minutes` and Claude Code's own budget stop (`limits.costUsd`) apply.
+
+### Cost
+
+Every run gets a cost in dollars as if all of its model calls had been paid at the
+provider's list price, also when the run was covered by a subscription login.
+`turn_end` events and the replies of `POST /tasks` carry it:
+
+```jsonc
+"cost": {
+  "modelCalls": 3,               // counted by the gateway; absent on a development run
+  "tokens": { "input": 14, "output": 212, "cacheRead": 77830, "cacheWrite5m": 0, "cacheWrite1h": 38915 },
+  "simulatedUsd": 0.0087,        // at list prices
+  "realUsd": 0,                  // what was really paid: 0 on a subscription login, the same as simulatedUsd on an API key
+  "unpriced": ["some-model"],    // only when a model that was called has no line in the price table
+  "countedBy": "gateway"         // or "claude-code": taken from Claude Code's own report at the end of the turn
+}
+```
+
+The **price table** holds, per model, dollars per million tokens. Owner only.
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /prices` | | `{ prices: [{ model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, source }] }`. `source` is `"default"` (built in) or `"owner"` |
+| `PUT /prices/:model` | `{ input, output, cacheRead?, cacheWrite5m?, cacheWrite1h? }` | `{ price }`. Left out, the cache prices follow from `input`: reads 0.1 times, writes 1.25 times (five minutes) and 2 times (one hour). `400 invalid_price` |
+| `DELETE /prices/:model` | | `{ ok, price }`: back to the built-in line, or `null` when there is none. `404 price_not_found` |
+
+A model id with a date at its end is priced by the line it starts with. The built-in
+lines are Anthropic's list prices at the time of writing; check them against the
+provider's price page and correct them with `PUT` when prices change. Past runs keep
+the cost they were given.
+
+### The record of runs
+
+One line per request of a task, written when the request has ended and its credit is
+settled.
+
+| Call | Result |
+| --- | --- |
+| `GET /runs` | `{ runs: [Run] }`, newest first. `?application=`, `?request=`, `?userToken=`, `?limit=` (default 100, at most 1000) |
+| `GET /runs/summary` | `{ summary: [Summary] }`: cost against credit for each request of each application. The same filters, and `?last=N` to count only the newest N runs of each request |
+
+```jsonc
+// Run
+{ "ts": "…", "application": "bazi", "request": "reading", "userToken": "u-48213", "trackId": "bazi-2026-000123",
+  "sessionId": "8c1f…", "model": "claude-haiku-5-5", "backend": "claude-code",
+  "outcome": "completed",          // or failed, interrupted, timed_out, over_limit, deleted, not_started
+  "overLimit": "…",                // which limit stopped it, on over_limit
+  "durationMs": 5210, "credit": 5, "charged": 5, "cost": { … } }
+
+// Summary
+{ "application": "bazi", "request": "reading",
+  "runs": 30, "completed": 28, "overLimit": 1, "other": 1,
+  "creditsCharged": 140,
+  "cost": { "total": 1.12, "average": 0.04, "median": 0.035, "p90": 0.07, "max": 0.10 },   // simulated dollars over the completed runs; null when there are none
+  "costOfAllRuns": 1.25,           // the runs that were not charged included
+  "modelCalls": { "average": 4.2, "max": 9 } }
+```
+
+The owner sees everything; an application's key sees its own application's runs. The
+summary is what setting a price needs: put `limits.costUsd` just above `cost.max` of
+normal runs, and the credit between `cost.average` and that limit (see "How to set a
+price per call" in [the design](DESIGN.md)). The same from the machine that runs
+CCaaS: `./ccaas prices`, `./ccaas runs [application]`, `./ccaas costs [application]`.
+
+`node scripts/dispatch-test.mjs` checks all of this with real turns.
 
 ## Other origins (CORS)
 
@@ -602,6 +702,7 @@ task exists:
 | `403 model_not_allowed` | `model` is not one of the application's models |
 | `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
 | `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
+| `501 no_backend` | no backend serves the model yet |
 | `402 quota_exceeded` | the user has less credit available than the request costs; see [Quotas](#quotas) |
 
 How the request runs is the registry's word: the system prompt of the registered
@@ -627,6 +728,8 @@ The answer, when the request has finished:
   "credit": 5,                // the registered price of this request
   "charged": 5,               // what this run was charged: the price when it completed, else 0
   "creditLeft": 7,            // what the user has available now
+  "backend": "claude-code",
+  "cost": { "modelCalls": 3, "simulatedUsd": 0.0087, "realUsd": 0, "tokens": { … }, "countedBy": "gateway" },   // see Dispatch
   "model": "claude-haiku-5-5",
   "result": "…",              // Claude's final text
   "outcome": "completed",
@@ -642,7 +745,8 @@ The answer, when the request has finished:
 
 The `X-Track-Id` response header repeats the track-id. `?events=1` adds `events`, this
 request's events; its `prompt` and `turn_end` events carry `trackId`. A request that
-did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
+did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over_limit`
+(it reached a limit of its registered request) or
 `504 turn_timed_out` with the same body plus `error` and `code`, as
 [`POST …/messages?wait=1`](#send-a-prompt) does.
 
@@ -993,6 +1097,13 @@ Things a client author should know about the current version:
 
 **Unreleased**
 
+- **The dispatch manager.** A registered request's `tools`, `subAgents` and `limits`
+  are enforced; a run stopped at a limit has the new outcome `over_limit`
+  (`409 over_limit`). `turn_end` events and `POST /tasks` replies carry `cost` (tokens,
+  model calls, simulated and real dollars); replies also `backend`. New:
+  `GET /backends`, `GET /prices`, `PUT/DELETE /prices/:model`, `GET /runs`,
+  `GET /runs/summary`. New error codes `over_limit`, `no_backend` (`501`),
+  `invalid_price`, `price_not_found`.
 - **The quota manager.** `GET/POST /quotas`, `GET /quotas/ledger`. `POST /tasks` now
   needs `userToken` and charges the request's `credit` to that user of the application;
   its replies carry `userToken`, `charged` and `creditLeft`, and tasks carry

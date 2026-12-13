@@ -89,6 +89,13 @@ export function checkedName(v: unknown): string {
   return v;
 }
 
+/** The registered request a task's session runs by, or undefined for a session that is no task of an application. */
+export function requestOfTask(session: { application?: string; request?: string }): RequestDef | undefined {
+  if (!session.application || !session.request) return undefined;
+  const app = getApplication(session.application);
+  return app && Object.hasOwn(app.requests, session.request) ? app.requests[session.request] : undefined;
+}
+
 // ---------- reading a definition ----------
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

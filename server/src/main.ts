@@ -8,15 +8,18 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
+import { backendFor, listBackends, readRuns, recordRun, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
+import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
 import { listQuotas, QuotaError, quotaOf, readLedger, setAside, topUp } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
   originIsRegistered, RegistryError, replaceApplication, type Application,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
+import type { RunCost } from "./runner.js";
 import {
   answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, openPermissions, queuedTasks, startTurn,
   startTurnWhenFree, stopAll, TurnError,
@@ -419,6 +422,40 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     throw new HttpError(404, "not found");
   }
 
+  // The dispatch manager's side for the owner: the backends, the price table, and the record of runs.
+  if (route === "GET /backends") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can see the backends", "owner_required");
+    return json(res, 200, { backends: listBackends() });
+  }
+  if (parts[1] === "prices") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can see and set prices", "owner_required");
+    if (route === "GET /prices") return json(res, 200, { prices: listPrices() });
+    if (parts[2] && parts.length === 3) {
+      const model = decodeURIComponent(parts[2]);
+      if (method === "PUT") return json(res, 200, { price: setPrice(model, await readJson(req)) });
+      if (method === "DELETE") {
+        if (!resetPrice(model)) throw new HttpError(404, "the owner has set no price for this model", "price_not_found");
+        return json(res, 200, { ok: true, price: listPrices().find((p) => p.model === model) ?? null });
+      }
+    }
+    throw new HttpError(404, "not found");
+  }
+  if (parts[1] === "runs") {
+    if (who.kind !== "owner" && !keyOf) throw new HttpError(403, "only the owner's login can see the record of runs", "owner_required");
+    const filter = {
+      application: keyOf ? keyOf.name : url.searchParams.get("application") ?? undefined,
+      request: url.searchParams.get("request") ?? undefined,
+      userToken: url.searchParams.get("userToken") ?? undefined,
+    };
+    const number = (name: string, fallback: number | undefined, max: number) => {
+      const n = Number.parseInt(url.searchParams.get(name) ?? "", 10);
+      return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback;
+    };
+    if (route === "GET /runs") return json(res, 200, { runs: readRuns(filter, number("limit", 100, 1000)!) });
+    if (route === "GET /runs/summary") return json(res, 200, { summary: summarizeRuns(filter, number("last", undefined, 100_000)) });
+    throw new HttpError(404, "not found");
+  }
+
   if (route === "GET /status") {
     return json(res, 200, {
       version: VERSION,
@@ -539,6 +576,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       }
       const model = ("model" in body ? checkedModel(body.model) : undefined) ?? def.model ?? app.models[0]!;
       if (!app.models.includes(model)) throw new HttpError(403, `the application ${app.name} may not use the model ${model}; its models are: ${app.models.join(", ")}`, "model_not_allowed");
+      // The dispatch manager: the model decides which backend runs the request.
+      const backend = backendFor(model);
+      if (!backend) throw new HttpError(501, `no backend serves the model ${model} yet; the backends are: ${listBackends().map((b) => b.name).join(", ")}`, "no_backend");
       for (const field of ["systemPrompt", "permissionMode"]) {
         if (field in body) throw new HttpError(400, `${field} is set by the registered request, not by the caller`, "set_by_registry");
       }
@@ -581,6 +621,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const id = session.id;
 
       const wait = !(body.wait === false || url.searchParams.get("wait") === "0");
+      const since = Date.now();
       const abort = new AbortController();
       if (wait) res.on("close", () => { if (!res.writableFinished) abort.abort(); });
       // Listen before the turn starts, so that none of its events is missed.
@@ -591,26 +632,45 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         if (m.kind === "deleted") { deleted = true; ended?.(); }
         else if (m.kind === "event") { events.push(m.event); if (m.event.type === "turn_end") ended?.(); }
       });
-      const started = startTurnWhenFree(id, text, by, abort.signal);
+      const started = backend.start({ sessionId: id, text, by, signal: abort.signal });
       // Settling the credit does not depend on the caller still waiting: it is spent when
       // this request's turn ends well and given back when it fails, is stopped or never
       // starts. A task deleted while its request runs is charged: otherwise a caller could
       // read the answer as it comes and delete the task just before the end.
       {
         let startSeq: number | undefined;
+        let startedAt: number | undefined;
         let gone = false;
+        let recorded = false;
         const ends: StoredEvent[] = [];
-        const settle = (end: StoredEvent) => { stop(); if (end.outcome === "completed") hold.spend(); else hold.giveBack(String(end.outcome ?? "failed")); };
+        // Every request leaves one line in the dispatch manager's record of runs, written when its credit is settled.
+        const record = (outcome: string, end?: StoredEvent) => {
+          if (recorded) return;
+          recorded = true;
+          recordRun({
+            application: app.name, request: requestName, userToken, trackId, sessionId: id, model, backend: backend.name, outcome,
+            overLimit: end?.overLimit as string | undefined, durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
+            credit: def.credit, charged: hold.settled()?.charged ?? 0, cost: end?.cost as RunCost | undefined,
+          });
+        };
+        const settle = (end: StoredEvent) => {
+          stop();
+          const outcome = String(end.outcome ?? "failed");
+          if (outcome === "completed") hold.spend(); else hold.giveBack(outcome);
+          record(outcome, end);
+        };
+        const deletedWhileRunning = () => { hold.spend(); record("deleted"); };
         const stop = subscribe(id, (m) => {
-          if (m.kind === "deleted") { stop(); gone = true; if (startSeq !== undefined) hold.spend(); }
+          if (m.kind === "deleted") { stop(); gone = true; if (startSeq !== undefined) deletedWhileRunning(); }
           else if (m.kind === "event" && m.event.type === "turn_end") { if (startSeq === undefined) ends.push(m.event); else if (m.event.seq > startSeq) settle(m.event); }
         });
-        started.then(({ seq }) => {
+        started.then(({ seq, queuedMs }) => {
           startSeq = seq;
+          startedAt = since + queuedMs;
           const end = ends.find((e) => e.seq > seq);
           if (end) settle(end);
-          else if (gone) hold.spend();
-        }, () => { stop(); hold.giveBack("not_started"); });
+          else if (gone) deletedWhileRunning();
+        }, () => { stop(); hold.giveBack("not_started"); record("not_started"); });
       }
       if (!wait) {
         unsubscribe();
@@ -635,7 +695,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const end = own.findLast((e) => e.type === "turn_end");
       const outcome = deleted ? "deleted" : String(end?.outcome ?? "failed");
       const reply = {
-        trackId, application: app.name, request: requestName, userToken, model,
+        trackId, application: app.name, request: requestName, userToken, model, backend: backend.name,
+        // What the run used, at list prices: see "Cost" in docs/API.md.
+        cost: end?.cost,
         // What the request costs, what was charged for this run (0 unless it completed), and what the user has left.
         credit: def.credit, charged: hold.settled()?.charged ?? 0, creditLeft: quotaOf(app.name, userToken).available,
         sessionId: id, created, outcome, result: message?.result ?? null, seq, queuedMs,
@@ -650,6 +712,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         outcome === "deleted" ? [410, "session_deleted", "the task was deleted while the request was running"]
         : outcome === "timed_out" ? [504, "turn_timed_out", `the request ran longer than ${config.turnTimeoutSec}s and was stopped`]
         : outcome === "interrupted" ? [409, "turn_interrupted", "the request was stopped before it finished"]
+        : outcome === "over_limit" ? [409, "over_limit", `the request was stopped: ${String(end?.overLimit ?? "it reached a limit of its request")}`]
         : [502, "turn_failed", String((message?.is_error && (message.result || message.subtype)) || end?.error || lastStderr?.slice(-2000) || "the request ended without a result")];
       return json(res, status as number, { ok: false, error, code, ...reply });
     }
@@ -831,7 +894,7 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError || err instanceof PriceError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     // `error` is for a person; `code` is for a program and does not change with the wording.

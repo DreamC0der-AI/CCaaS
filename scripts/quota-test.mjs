@@ -44,7 +44,7 @@ const refused = (r, status, code) => r.status === status && r.body?.code === cod
 
 const A = `quota-test-${run}`;
 const B = `${A}-b`;
-const BAD_MODEL = "no-such-model-for-the-quota-test";
+const BAD_MODEL = "claude-no-such-model-for-the-quota-test";
 const definition = { domain: ["*"], models: [model, BAD_MODEL], requests: { ask: { credit: 3 }, free: { credit: 0 } } };
 const made = { apps: new Set(), tokens: new Set(), sessions: new Set() };
 const topUp = (application, userToken, credits, note) => call("POST", "/quotas", { body: { application, userToken, credits, note } });

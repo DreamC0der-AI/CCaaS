@@ -175,6 +175,15 @@ curl -sS -X POST http://localhost:8787/api/v1/tasks \
 A request that completes costs its price; one that fails costs nothing. A user without
 enough credit is refused (`402 quota_exceeded`) before anything runs.
 
+A registered request can also say what a run of it may do, so that a fixed price is
+safe: which tools the agent gets (`"tools": ["Read", "Write"]`), whether it may start
+sub-agents (off unless `"subAgents": true`), and limits per run
+(`"limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }`). A run that reaches a
+limit is stopped and not charged. Every run is given a cost in dollars at the API's
+list prices, also while you run on a subscription login, and `./ccaas costs bazi`
+shows that cost against the credits taken for each request, which is what you need to
+set a price.
+
 About the domain: a call from a program on the same Mac reaches the container through
 Docker, and the server sees an address of Docker's own network for it (such as
 `172.19.0.1`), not `127.0.0.1`. That address can change when the container is made
@@ -189,8 +198,9 @@ conversation. A request can be words (`text`) or a fixed format (`input`, any JS
 how it is treated is the registered request's `systemPrompt`. Each application's
 track-ids and files are its own. Every task is also a session, so you can open it in
 the web page. See [Applications](docs/API.md#applications), [Quotas](docs/API.md#quotas) and
-[Tasks by track-id](docs/API.md#tasks-by-track-id). The whole plan, with the dispatch
-manager that comes next, is in [docs/DESIGN.md](docs/DESIGN.md).
+[Tasks by track-id](docs/API.md#tasks-by-track-id), and
+[Dispatch](docs/API.md#dispatch-backends-limits-cost-and-the-record-of-runs). The whole
+plan, with the API backends that come next, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Commands
 

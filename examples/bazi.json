@@ -1,0 +1,21 @@
+{
+  "name": "bazi",
+  "title": "BaZi fortune telling (test application)",
+  "domain": ["172.16.0.0/12"],
+  "models": ["claude-haiku-5-5", "claude-fable-5-2"],
+  "requests": {
+    "reading": {
+      "credit": 5,
+      "systemPrompt": "Each request is a JSON object with a birth time (birth) and sex. Work out the four pillars (year, month, day, hour) and reply with a JSON object {\"pillars\": {...}, \"reading\": \"...\"} and nothing else.",
+      "tools": [],
+      "subAgents": false,
+      "limits": { "modelCalls": 5, "costUsd": 0.05, "minutes": 3 }
+    },
+    "followup": {
+      "credit": 1,
+      "systemPrompt": "Answer the user's question about the reading given earlier in this conversation, in a few sentences.",
+      "tools": [],
+      "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 }
+    }
+  }
+}
