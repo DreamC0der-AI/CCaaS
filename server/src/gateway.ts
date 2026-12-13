@@ -14,7 +14,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import { join } from "node:path";
 import { config } from "./config.js";
-import { costOf, noTokens, type Tokens, tokensOfUsage } from "./prices.js";
+import { costOf, noTokens, priceOf, type Tokens, tokensOfUsage } from "./prices.js";
 import { gatewayOn, launch, runAs, type Space, spaceEnv } from "./spaces.js";
 
 // ---------- where the Claude Code login is kept ----------
@@ -169,11 +169,16 @@ export interface Meter {
   limits: { modelCalls?: number; costUsd?: number };
   /** Set once a limit is reached: which one. From then on no call of the turn passes. */
   over?: string;
+  /** Model calls of the turn that are on their way and not yet counted. */
+  inFlight: number;
   onOver?: (reason: string) => void;
 }
 export const newMeter = (limits: Meter["limits"] = {}, onOver?: Meter["onOver"]): Meter => ({
-  modelCalls: 0, tokens: noTokens(), costUsd: 0, unpriced: [], models: Object.create(null), limits, onOver,
+  modelCalls: 0, tokens: noTokens(), costUsd: 0, unpriced: [], models: Object.create(null), limits, inFlight: 0, onOver,
 });
+
+/** With a cost limit, the most model calls of one turn that may be on their way at once. */
+const MAX_CALLS_SIDE_BY_SIDE = 2;
 
 /** Adds one model call's usage to the meter. */
 function count(meter: Meter, model: string, usage: unknown): void {
@@ -341,7 +346,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       if (!meter.over) { meter.over = reason; meter.onOver?.(reason); }
       return fail(res, 400, "invalid_request_error", `CCaaS stopped this request: ${reason}`);
     }
+    if (meter.limits.costUsd !== undefined) {
+      // A cost limit only holds for calls whose cost can be counted, and counted before the
+      // next one starts: a model without a price is refused, and few calls run side by side.
+      let model = "";
+      try { model = String(JSON.parse(body.toString("utf8"))?.model ?? ""); } catch { /* refused below */ }
+      if (!priceOf(model)) return fail(res, 400, "invalid_request_error", `CCaaS stopped this call: the model ${JSON.stringify(model.slice(0, 80))} has no price in the price table, and this request has a cost limit`);
+      if (meter.inFlight >= MAX_CALLS_SIDE_BY_SIDE) return fail(res, 429, "rate_limit_error", "CCaaS: too many model calls of this request at once, try again");
+    }
     meter.modelCalls++;
+    meter.inFlight++;
+    res.once("close", () => { meter.inFlight--; });
   }
 
   let current: http.ClientRequest | undefined;

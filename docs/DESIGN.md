@@ -291,5 +291,11 @@ after each one.
 
 - Gemini and ChatGPT as agents: each provider's own agent tool, or one loop of our own.
   Decided at step 5.
+- Whether a run that is stopped (over its limit, timed out, interrupted) should cost the
+  user something. Today only a completed run is charged, and the caller gets no result
+  from a stopped one, but the model calls it made were still paid for by the operator.
+  With a cost limit, the gateway refuses a model that has no price and lets at most two
+  model calls of a run be on their way at once, so a run can pass its cost limit by the
+  cost of those calls at most.
 - Whether a user token should later be something CCaaS issues and checks itself,
   instead of an id the program sends. Only matters once programs are not all yours.
