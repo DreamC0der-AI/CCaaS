@@ -152,6 +152,17 @@ try {
     for (let i = 0; i < 240 && !((q = await quota(A, "dave"))?.reserved === 0); i++) await sleep(500);
     check("when the request has finished the credit is spent", q?.balance === 0 && q.reserved === 0, q);
 
+    section("Deleting a task while its request runs");
+    await topUp(A, "erin", 3);
+    r = await task({ trackId: id("del"), userToken: "erin", wait: false, text: "Use the Bash tool to run exactly: sleep 20 && echo done\nThen reply with only what it printed." });
+    let running;
+    for (let i = 0; i < 120 && !running; i++) { await sleep(250); running = (await call("GET", `/tasks/${id("del")}`, { token: keyA })).body.task?.status === "running"; }
+    await sleep(1500);
+    r = await call("DELETE", `/tasks/${id("del")}`, { token: keyA });
+    await sleep(500);
+    q = await quota(A, "erin");
+    check("is charged: the caller could have read the answer as it came", r.status === 200 && running && q?.balance === 0 && q.reserved === 0, [r.status, running, q]);
+
     section("The ledger");
     const lines = (await ledger(A, "alice")).reverse();
     const kinds = lines.map((l) => l.kind);

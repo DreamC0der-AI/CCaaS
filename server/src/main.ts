@@ -593,19 +593,23 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       });
       const started = startTurnWhenFree(id, text, by, abort.signal);
       // Settling the credit does not depend on the caller still waiting: it is spent when
-      // this request's turn ends well and given back in every other case.
+      // this request's turn ends well and given back when it fails, is stopped or never
+      // starts. A task deleted while its request runs is charged: otherwise a caller could
+      // read the answer as it comes and delete the task just before the end.
       {
         let startSeq: number | undefined;
+        let gone = false;
         const ends: StoredEvent[] = [];
         const settle = (end: StoredEvent) => { stop(); if (end.outcome === "completed") hold.spend(); else hold.giveBack(String(end.outcome ?? "failed")); };
         const stop = subscribe(id, (m) => {
-          if (m.kind === "deleted") { stop(); hold.giveBack("deleted"); }
+          if (m.kind === "deleted") { stop(); gone = true; if (startSeq !== undefined) hold.spend(); }
           else if (m.kind === "event" && m.event.type === "turn_end") { if (startSeq === undefined) ends.push(m.event); else if (m.event.seq > startSeq) settle(m.event); }
         });
         started.then(({ seq }) => {
           startSeq = seq;
           const end = ends.find((e) => e.seq > seq);
           if (end) settle(end);
+          else if (gone) hold.spend();
         }, () => { stop(); hold.giveBack("not_started"); });
       }
       if (!wait) {

@@ -148,6 +148,8 @@ How a request is charged:
    user arriving together cannot spend more than is there.
 2. When it finishes well, the credit is spent.
 3. When it fails, is stopped, times out or hits a limit, the credit is given back.
+4. When the caller deletes the task while the request runs, the credit is spent, so
+   that reading the answer as it comes and then deleting the task is not free.
 
 With too little credit the call is refused at once with `402 quota_exceeded`, with what
 is left and what the request costs. A user token with no top-up has zero credit.

@@ -281,9 +281,10 @@ How a request is charged:
    setting aside are one step, so requests arriving together cannot spend more than is
    there.
 2. When the request completes, the price is spent.
-3. When it fails, is stopped, times out, is deleted or never starts, the price is
-   given back and nothing is charged. The same holds when the server stops while the
-   request runs.
+3. When it fails, is stopped, times out or never starts, the price is given back and
+   nothing is charged. The same holds when the server stops while the request runs.
+4. When the task is deleted while its request runs, the price is spent: the caller
+   could have read the answer as it came.
 
 ```jsonc
 // Quota
