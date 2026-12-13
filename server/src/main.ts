@@ -14,7 +14,7 @@ import { inputProblem } from "./format.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
-import { listQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
+import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
   givenKey, keyVariable, originIsRegistered, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
@@ -472,10 +472,21 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (who.kind !== "owner" && !ownApp) throw new HttpError(403, "only the owner's login can manage quotas", "owner_required");
     const application = ownApp ? ownApp.name : url.searchParams.get("application") ?? undefined;
     const userToken = url.searchParams.get("userToken") ?? undefined;
-    if (route === "GET /quotas") return json(res, 200, { quotas: listQuotas(application, userToken) });
+    const search = url.searchParams.get("search")?.trim().slice(0, 200) || undefined;
+    // ?registered=1 leaves out the credit of applications that were deleted: it stays on record.
+    const applications = url.searchParams.get("registered") === "1" && application === undefined ? listApplications().map((a) => a.name) : undefined;
+    const whole = (name: string) => { const v = url.searchParams.get(name); if (v === null) return undefined; const n = Number.parseInt(v, 10); return Number.isSafeInteger(n) && n >= 0 ? n : undefined; };
+    if (route === "GET /quotas") {
+      // With ?limit= the answer is one page of a list that may be long, with its total.
+      const limit = whole("limit");
+      if (limit === undefined || userToken !== undefined) return json(res, 200, { quotas: listQuotas(application, userToken) });
+      const sort = url.searchParams.get("sort") ?? "recent";
+      if (!["recent", "most", "least", "token"].includes(sort)) throw new HttpError(400, "sort is recent, most, least or token", "invalid_sort");
+      return json(res, 200, pageOfQuotas({ application, applications, search }, sort as "recent", Math.min(Math.max(limit, 1), 200), whole("offset") ?? 0));
+    }
     if (route === "GET /quotas/ledger") {
-      const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get("limit") ?? "", 10) || 100, 1), 1000);
-      return json(res, 200, { entries: readLedger({ application, userToken }, limit) });
+      const limit = Math.min(Math.max(whole("limit") || 100, 1), 1000);
+      return json(res, 200, { entries: readLedger({ application, applications, userToken, search, before: whole("before") }, limit) });
     }
     if (route === "POST /quotas") {
       if (who.kind !== "owner" && !topupOf) throw new HttpError(403, "only the owner's login or the application's top-up key can top up", "owner_required");

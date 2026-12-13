@@ -9,7 +9,7 @@
 //
 // What is set aside lives in memory only. When the server stops, running requests stop
 // with it, and what was set aside for them is simply not spent.
-import { balanceOf, changeBalance, DuplicatePayment, listBalances, type LedgerEntry, readLedger as readLedgerRows } from "./db.js";
+import { balanceOf, type BalanceOrder, changeBalance, DuplicatePayment, listBalances, type LedgerEntry, pageOfBalances, readLedger as readLedgerRows } from "./db.js";
 
 export type { LedgerEntry } from "./db.js";
 
@@ -36,6 +36,24 @@ function describe(application: string, userToken: string): Quota {
 }
 
 export const quotaOf = describe;
+
+/** One page of balances with what is set aside, and the count and sums of the whole list. */
+export function pageOfQuotas(filter: { application?: string; applications?: string[]; search?: string }, order: BalanceOrder, limit: number, offset: number) {
+  const { rows, total, sum } = pageOfBalances(filter, order, limit, offset);
+  let held = 0;
+  for (const [key, n] of reserved) {
+    const cut = key.indexOf("\n");
+    const application = key.slice(0, cut), userToken = key.slice(cut + 1);
+    if (filter.application !== undefined && application !== filter.application) continue;
+    if (filter.applications !== undefined && !filter.applications.includes(application)) continue;
+    if (filter.search && !userToken.toLowerCase().includes(filter.search.toLowerCase())) continue;
+    held += n;
+  }
+  return {
+    quotas: rows.map((r) => ({ ...describe(r.application, r.userToken), updatedAt: r.updatedAt })),
+    total, totals: { balance: sum, reserved: held, available: sum - held },
+  };
+}
 
 /** The pairs that have a balance, of one application or of all. */
 export function listQuotas(application?: string, userToken?: string): Quota[] {

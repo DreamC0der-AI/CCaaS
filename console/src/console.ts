@@ -160,7 +160,7 @@ function tableOf(heads: string[], rows: (string | HTMLElement | [string, string]
   const table = el("table", cls);
   const head = el("tr");
   // A heading sits on the same side as its column: numbers are on the right.
-  heads.forEach((h, i) => { const first = rows[0]?.[i]; head.append(el("th", Array.isArray(first) && first[1] === "num" ? "num" : undefined, h)); });
+  heads.forEach((h, i) => { const first = rows[0]?.[i]; head.append(el("th", Array.isArray(first) && first[1].split(" ").includes("num") ? "num" : undefined, h)); });
   table.append(head);
   for (const row of rows) {
     const tr = el("tr");
@@ -264,7 +264,7 @@ async function appsPage(fresh?: { name: string; key: string; topUp?: boolean }):
       const acts = el("div", "acts");
       if (!filed) acts.append(button("Edit", () => consoleBody().replaceChildren(appEditor(a))));
       acts.append(
-        button("Credit", () => { consoleApp = a.name; return showConsole("credit"); }),
+        button("Credit", () => { consoleApp = a.name; creditUser = undefined; creditOffset = 0; return showConsole("credit"); }),
         button("Costs", () => { consoleApp = a.name; return showConsole("costs"); }),
         button(a.topupTokenId ? "New top-up key" : "Top-up key", async () => {
           if (a.topupTokenId && !confirm(`Make a new top-up key for ${a.name}? The one it has now stops working at once.`)) return;
@@ -349,87 +349,228 @@ function appEditor(app?: any): HTMLElement {
 
 // ----- users and credit -----
 
+// The page is laid out like the customer pages of payment dashboards: a list of users
+// that is searched, sorted and paged, so that it stays one screen high however many
+// users there are; a page of its own for one user, with their credit, a way to change it
+// and their movements; and the movements of everyone on a second view of the list.
+// Giving credit is a button that opens a small form, not a row that the list pushes down.
+
+const CREDIT_PAGE = 25;
+const MOVES_PAGE = 50;
+type CreditSort = "recent" | "most" | "least" | "token";
+let creditView: "users" | "movements" = "users";
+let creditSort: CreditSort = "recent";
+let creditOffset = 0;
+/** The user whose page is open, or undefined for the list. */
+let creditUser: { application: string; userToken: string } | undefined;
+
+const KIND: Record<string, string> = { topup: "top up", spent: "spent", returned: "given back", refused: "refused" };
+/** What a ledger line says about itself, each thing once. */
+function noteOf(e: any): string {
+  const source = e.source === "manual" ? "by hand" : e.source === "payment" || e.paymentId ? "" : e.source;
+  return [e.outcome, e.note, source, e.paymentId ? `payment ${e.paymentId}` : ""].filter(Boolean).join(", ");
+}
+const signed = (n: number) => (n > 0 ? `+${n}` : String(n ?? ""));
+const ago = (iso?: string) => {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
+  return new Date(iso).toLocaleDateString([], { dateStyle: "medium" });
+};
+
+function stat(label: string, value: string, sub?: string): HTMLElement {
+  const box = el("div", "stat");
+  box.append(el("div", "stat-label", label), el("div", "stat-value", value));
+  if (sub) box.append(el("div", "stat-sub", sub));
+  return box;
+}
+
+/** The form that gives or takes back credit, in a dialog over the page. */
+function giveCreditDialog(names: string[], to?: { application: string; userToken: string }): void {
+  const dialog = el("dialog", "console-dialog");
+  const form = el("form", "console-form");
+  form.method = "dialog";
+  const app = el("select", "pick boxed");
+  setOptions(app, names.map((n): [string, string] => [n, n]), to?.application ?? (consoleApp || names[0]!));
+  const user = textInput(to?.userToken ?? "", "the application's id for the user");
+  const credits = textInput("", "for example 50, or -10 to take back");
+  credits.inputMode = "numeric";
+  const note = textInput("", "optional, kept in the movements");
+  if (to) { app.disabled = true; user.disabled = true; }
+  const error = el("p", "error");
+  error.hidden = true;
+  const go = el("button", "primary", "Give credit");
+  go.type = "submit";
+  const cancel = button("Cancel", () => dialog.close());
+  const foot = el("div", "dialog-foot");
+  foot.append(cancel, go);
+  form.append(el("h3", undefined, to ? "Give credit to this user" : "Give credit to a user"),
+    field("Application", app), field("User token", user, to ? undefined : "A user who has no credit yet appears in the list once given some."),
+    field("Credits", credits, "A number below 0 takes credit back."), field("Note", note), error, foot);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const n = Number(credits.value);
+    error.hidden = true;
+    if (!user.value.trim()) { error.textContent = "Enter the user token."; error.hidden = false; return; }
+    if (!Number.isInteger(n) || n === 0) { error.textContent = "Enter a whole number of credits other than 0."; error.hidden = false; return; }
+    go.disabled = true;
+    try {
+      await api("POST", "/quotas", { application: app.value, userToken: user.value.trim(), credits: n, note: note.value.trim() || undefined });
+      dialog.close();
+      toast(n > 0 ? `${n} credits given.` : `${-n} credits taken back.`);
+      creditUser = { application: app.value, userToken: user.value.trim() };
+      void showConsole("credit");
+    } catch (err) { error.textContent = (err as Error).message; error.hidden = false; }
+    finally { go.disabled = false; }
+  });
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  (to ? credits : user).focus();
+}
+
+/** A movements table that can fetch older lines. */
+function movementsBlock(query: Record<string, string>, showWho: boolean): HTMLElement {
+  const box = el("div", "moves");
+  const more = button("Show older", () => load());
+  more.hidden = true;
+  let before: number | undefined;
+  let rows: any[] = [];
+  const draw = () => {
+    if (!rows.length) return box.replaceChildren(el("div", "info", "No movements."));
+    const heads = ["When", "What", ...(showWho ? ["Application", "User token"] : []), "Credits", "Balance after", "Request", "Note"];
+    box.replaceChildren(tableOf(heads, rows.map((e) => {
+      const who: (string | HTMLElement)[] = [];
+      if (showWho) {
+        const token = el("button", "plain-link mono", e.userToken);
+        token.type = "button";
+        token.title = "Open this user";
+        token.addEventListener("click", () => { creditUser = { application: e.application, userToken: e.userToken }; void showConsole("credit"); });
+        who.push(e.application, token);
+      }
+      return [when(e.ts), KIND[e.kind] ?? e.kind, ...who, [signed(e.credits), `num ${e.credits > 0 ? "plus" : e.credits < 0 ? "minus" : ""}`], [String(e.balance ?? ""), "num"], e.request ?? "", [noteOf(e), "hint"]];
+    })), more);
+  };
+  async function load() {
+    const q = new URLSearchParams({ ...query, limit: String(MOVES_PAGE) });
+    if (before !== undefined) q.set("before", String(before));
+    const { entries } = await api("GET", `/quotas/ledger?${q}`);
+    rows = rows.concat(entries);
+    before = entries.length ? entries[entries.length - 1].id : before;
+    more.hidden = entries.length < MOVES_PAGE;
+    draw();
+  }
+  box.append(el("div", "info", "Loading…"));
+  void load().catch((err) => box.replaceChildren(el("div", "error", (err as Error).message)));
+  return box;
+}
+
 async function creditPage(): Promise<HTMLElement[]> {
   const { applications } = await api("GET", "/applications");
   const names: string[] = applications.map((a: any) => a.name);
   if (consoleApp && !names.includes(consoleApp)) consoleApp = "";
-  const query = consoleApp ? `application=${encodeURIComponent(consoleApp)}` : "";
-  const [{ quotas }, { entries }] = await Promise.all([api("GET", `/quotas?${query}`), api("GET", `/quotas/ledger?limit=500&${query}`)]);
+  return creditUser ? userPage(names, creditUser) : usersPage(names);
+}
+
+/** The list: filters on top, the totals of what they select, then users or movements. */
+async function usersPage(names: string[]): Promise<HTMLElement[]> {
   const parts: HTMLElement[] = [];
-  // The two filters: one application, and a part of a user token. The user filter works
-  // as it is typed, on the balances and on the movements.
-  const bar = el("div", "console-bar filters");
-  const userFilter = textInput(consoleUser, "part of a user token");
-  const clear = button("Show all", () => { consoleApp = ""; consoleUser = ""; return showConsole("credit"); });
-  bar.append(el("label", undefined, "Application"), appPicker(names, () => void showConsole("credit")), el("label", undefined, "User"), userFilter, clear);
-  const balances = el("div");
-  const movements = el("div");
-  const wanted = (userToken: string) => !consoleUser || userToken.toLowerCase().includes(consoleUser.toLowerCase());
-  parts.push(bar, el("p", "hint", "Credit is counted per application and per user token, the id the application sends for its end user. A request sets its price aside when it is accepted, spends it when it completes, and gives it back when it does not."));
 
-  const topUpOf = (application: string, userToken: string, credits: number, note?: string) =>
-    api("POST", "/quotas", { application, userToken, credits, note }).then(() => showConsole("credit"));
-  // Credit of applications that were deleted stays on record, and cannot be topped up.
-  const showBalances = () => {
-  const shown = quotas.filter((q: any) => (consoleApp || names.includes(q.application)) && wanted(q.userToken));
-  if (!shown.length) balances.replaceChildren(el("div", "info", consoleUser ? "No user token contains that." : "No users with credit yet."));
-  else {
-    balances.replaceChildren(tableOf(["Application", "User token", "Balance", "Set aside", "Available", "Top up"], shown.map((q: any) => {
-      const amount = textInput("", "credits");
-      amount.inputMode = "numeric";
-      const add = el("div", "acts");
-      add.append(amount, button("Add", async () => {
-        const n = Number(amount.value);
-        if (!Number.isFinite(n) || n === 0) return toast("Enter a number of credits. A negative number takes credit away.");
-        await topUpOf(q.application, q.userToken, n);
-      }));
-      // A click on a user token narrows the page to that user.
-      const token = el("button", "plain-link", q.userToken);
-      token.type = "button";
-      token.title = "Show only this user";
-      token.addEventListener("click", () => { consoleUser = q.userToken; userFilter.value = q.userToken; showBalances(); showMovements(); });
-      return [q.application, token, [String(q.balance), "num"], [String(q.reserved), "num"], [String(q.available), "num"], names.includes(q.application) ? add : ""];
-    })));
+  const bar = el("div", "credit-bar");
+  const search = textInput(consoleUser, "Search user tokens");
+  search.classList.add("search");
+  const sort = el("select", "pick boxed");
+  setOptions(sort, [["recent", "Last change first"], ["most", "Most credit first"], ["least", "Least credit first"], ["token", "By user token"]], creditSort);
+  sort.addEventListener("change", () => { creditSort = sort.value as CreditSort; creditOffset = 0; void refresh(); });
+  const picker = appPicker(names, () => { creditOffset = 0; void showConsole("credit"); });
+  picker.classList.add("boxed");
+  const views = el("div", "tabs");
+  for (const [v, label] of [["users", "Users"], ["movements", "Movements"]] as const) {
+    const t = el("button", `tab${creditView === v ? " active" : ""}`, label);
+    t.type = "button";
+    t.addEventListener("click", () => { creditView = v; void showConsole("credit"); });
+    views.append(t);
   }
-  };
-  parts.push(balances);
+  const give = button("Give credit", () => giveCreditDialog(names), "primary");
+  give.disabled = !names.length;
+  bar.append(views, picker, search, ...(creditView === "users" ? [sort] : []), el("span", "spacer"), give);
 
-  if (names.length) {
-    const form = el("form", "console-form inline");
-    const app = el("select", "pick");
-    setOptions(app, names.map((n): [string, string] => [n, n]), consoleApp || names[0]!);
-    const user = textInput("", "user token");
-    const credits = textInput("", "credits");
-    credits.inputMode = "numeric";
-    const note = textInput("", "note (optional)");
-    const go = el("button", "primary", "Top up");
-    go.type = "submit";
-    form.append(el("strong", undefined, "Give credit to a user"), app, user, credits, note, go);
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const n = Number(credits.value);
-      if (!user.value.trim() || !Number.isFinite(n) || n === 0) return toast("Enter a user token and a number of credits.");
-      try { await topUpOf(app.value, user.value.trim(), n, note.value.trim() || undefined); } catch (err) { toast((err as Error).message); }
+  const stats = el("div", "stats");
+  const list = el("div", "credit-list");
+  parts.push(bar, stats, list);
+
+  let typing: ReturnType<typeof setTimeout> | undefined;
+  search.addEventListener("input", () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => { consoleUser = search.value.trim(); creditOffset = 0; void refresh(); }, 250);
+  });
+
+  async function refresh() {
+    const q = new URLSearchParams({ registered: "1" });
+    if (consoleApp) q.set("application", consoleApp);
+    if (consoleUser) q.set("search", consoleUser);
+    // The totals come with the first page of users, also when movements are shown.
+    const page = await api("GET", `/quotas?${q}&limit=${CREDIT_PAGE}&offset=${creditOffset}&sort=${creditSort}`);
+    const scope = [consoleApp || "all applications", consoleUser ? `tokens with “${consoleUser}”` : ""].filter(Boolean).join(", ");
+    stats.replaceChildren(
+      stat("Users", String(page.total), scope),
+      stat("Credit available", String(page.totals.available), "what these users can still spend"),
+      stat("Set aside", String(page.totals.reserved), "held for requests that are running"),
+    );
+    if (creditView === "movements") return list.replaceChildren(movementsBlock(Object.fromEntries(q), true));
+    if (!page.quotas.length) {
+      list.replaceChildren(el("div", "empty", page.total === 0 && !consoleUser ? "No user has credit yet. An application's users appear here once credit is given to them, by hand or after a payment." : "No user token matches."));
+      return;
+    }
+    const table = tableOf(["User token", "Application", "Available", "Set aside", "Balance", "Last change"], page.quotas.map((u: any) => [
+      [u.userToken, "mono"], u.application, [String(u.available), "num strong"], [u.reserved ? String(u.reserved) : "", "num"], [String(u.balance), "num"], [ago(u.updatedAt), "hint"],
+    ]), "table rows");
+    // A whole row opens that user.
+    table.querySelectorAll("tr").forEach((tr, i) => {
+      if (!i) return;
+      const u = page.quotas[i - 1];
+      tr.tabIndex = 0;
+      tr.title = "Open this user";
+      const open = () => { creditUser = { application: u.application, userToken: u.userToken }; void showConsole("credit"); };
+      tr.addEventListener("click", open);
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
     });
-    parts.push(form);
+    const pager = el("div", "pager");
+    const from = creditOffset + 1, to = creditOffset + page.quotas.length;
+    const prev = button("Previous", () => { creditOffset = Math.max(0, creditOffset - CREDIT_PAGE); return refresh(); });
+    const next = button("Next", () => { creditOffset += CREDIT_PAGE; return refresh(); });
+    prev.disabled = creditOffset === 0;
+    next.disabled = to >= page.total;
+    pager.append(el("span", "hint", `${from}–${to} of ${page.total}`), el("span", "spacer"), prev, next);
+    list.replaceChildren(table, pager);
   }
-
-  parts.push(el("h3", undefined, "Latest movements"), movements);
-  const showMovements = () => {
-  const some = entries.filter((e: any) => wanted(e.userToken)).slice(0, 50);
-  if (!some.length) movements.replaceChildren(el("div", "info", "Nothing yet."));
-  else {
-    const KIND: Record<string, string> = { topup: "top up", spent: "spent", returned: "given back", refused: "refused" };
-    movements.replaceChildren(tableOf(["When", "What", "Application", "User token", "Credits", "Balance", "Request", "Note"], some.map((e: any) => [
-      when(e.ts), KIND[e.kind] ?? e.kind, e.application, e.userToken, [e.credits > 0 ? `+${e.credits}` : String(e.credits ?? ""), "num"], [String(e.balance ?? ""), "num"],
-      e.request ?? "", [[e.outcome, e.note, e.source === "manual" ? "by hand" : e.source, e.paymentId ? `payment ${e.paymentId}` : ""].filter(Boolean).join(", "), "hint"],
-    ])));
-  }
-  };
-  userFilter.addEventListener("input", () => { consoleUser = userFilter.value.trim(); showBalances(); showMovements(); });
-  showBalances();
-  showMovements();
+  list.append(el("div", "info", "Loading…"));
+  await refresh();
   return parts;
+}
+
+/** One user: their credit, a way to change it, and their movements. */
+async function userPage(names: string[], who: { application: string; userToken: string }): Promise<HTMLElement[]> {
+  const q = new URLSearchParams({ application: who.application, userToken: who.userToken });
+  const { quotas } = await api("GET", `/quotas?${q}`);
+  const u = quotas[0] ?? { balance: 0, reserved: 0, available: 0 };
+  const back = el("button", "back-link", "← All users");
+  back.type = "button";
+  back.addEventListener("click", () => { creditUser = undefined; void showConsole("credit"); });
+  const head = el("div", "user-head");
+  const title = el("div", "user-title");
+  title.append(el("code", "user-token", who.userToken), el("span", "chip", who.application));
+  const give = button("Give credit", () => giveCreditDialog(names, who), "primary");
+  give.disabled = !names.includes(who.application);
+  if (give.disabled) give.title = "This application was deleted: its credit stays on record but cannot change.";
+  head.append(title, el("span", "spacer"), give);
+  const stats = el("div", "stats");
+  stats.append(stat("Available", String(u.available), "what this user can still spend"), stat("Set aside", String(u.reserved), "held for requests that are running"), stat("Balance", String(u.balance), "available and set aside together"));
+  return [back, head, stats, el("h3", undefined, "Movements"), movementsBlock(Object.fromEntries(q), false)];
 }
 
 // ----- costs -----
@@ -544,6 +685,8 @@ applyTheme();
 const TABS: ConsoleTab[] = ["apps", "credit", "costs", "prices"];
 const go = (tab: ConsoleTab) => {
   consoleBody().replaceChildren();
+  // The tab of the credit page leads back to its list.
+  if (tab === "credit") { creditUser = undefined; creditOffset = 0; }
   history.replaceState(null, "", `#${tab}`);
   return showConsole(tab);
 };
