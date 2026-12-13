@@ -219,7 +219,8 @@ must answer `"ok":true` with a `result`.
 
 If the file is taken away, CCaaS switches the application off at the next start and
 keeps its users' credit. A file that is wrong is not used, and what was registered from
-it before stays in force.
+it before stays in force. If the key is taken away, the application is switched off
+until it has a key again.
 
 ## What lives where
 

@@ -285,8 +285,10 @@ Each file holds one application, in the format of `POST /applications` with its 
 - At each start a new file is registered, a changed one replaces the definition (name,
   key id, users' credit and tasks stay), an unchanged one is left alone. A file with
   the name of an application made in the console takes that application over.
-- A file that is wrong (not JSON, a setting that does not pass, no key) is not used;
-  what was registered from it before stays in force. The start log says so, and
+- A file that is wrong (not JSON, a setting that does not pass) is not used; what was
+  registered from it before stays in force. A file whose key is missing or not accepted
+  is not used either, and an application registered from it before is switched off, so
+  that taking a key away never leaves the old key working. The start log says so, and
   `GET /applications` lists it under `files.problems`.
 - When a file is gone, its application is switched off (`enabled: false`,
   `fileMissing: true`) and keeps its users' credit; it can then be deleted, or comes

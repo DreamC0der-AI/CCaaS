@@ -300,9 +300,22 @@ export function syncApplicationFiles(dir: string, setKey: (name: string, key: st
     try {
       const key = givenKey(dir, name);
       const have = list.find((a) => a.name === name);
-      if (!key) throw new Error(`no key: set ${keyVariable(name)} (at least 32 random characters), or put it in ${name}.key next to the file`);
-      if (!have && list.length >= MAX_APPLICATIONS) throw new Error(`no more than ${MAX_APPLICATIONS} applications`);
-      const tokenId = setKey(name, key);
+      let tokenId: string;
+      try {
+        if (!key) throw new Error(`no key: set ${keyVariable(name)} (at least 32 random characters), or put it in ${name}.key next to the file`);
+        if (!have && list.length >= MAX_APPLICATIONS) throw new Error(`no more than ${MAX_APPLICATIONS} applications`);
+        tokenId = setKey(name, key);
+      } catch (err) {
+        // A key that was taken away or is no longer accepted must not leave the old key
+        // working: the application is switched off until a good key is given.
+        if (have && have.enabled) {
+          have.enabled = false;
+          have.updatedAt = now;
+          dirty = true;
+          throw new Error(`${(err as Error).message}. The application is switched off until it has a key`);
+        }
+        throw err;
+      }
       const next = { ...def, tokenId, source: "file" as const };
       if (!have) {
         list.push({ name, ...next, createdAt: now, updatedAt: now });

@@ -175,6 +175,16 @@ try {
   check("one key for two applications is refused", !appOf(list, "same") && /another/.test(problemOf(list, "same.json")?.message ?? ""), list.files);
   for (const f of ["short.json", "asowner.json", "same.json"]) drop(f);
 
+  section("A key that is taken away");
+  await start({ CCAAS_APP_KEY_MY_APP: KEY_C });
+  list = await listed();
+  check("alpha is switched off and the problem is reported", appOf(list, "alpha")?.enabled === false && /switched off/.test(problemOf(list, "alpha.json")?.message ?? ""), list.files);
+  check("its old key no longer sends tasks", refused(await task(KEY_A2), 403, "application_disabled"));
+  await start({ CCAAS_APP_KEY_ALPHA: "too-short", CCAAS_APP_KEY_MY_APP: KEY_C });
+  check("a key that is not accepted keeps it off", appOf(await listed(), "alpha")?.enabled === false);
+  await start({ CCAAS_APP_KEY_ALPHA: KEY_A2, CCAAS_APP_KEY_MY_APP: KEY_C });
+  check("with the key back it is on again", appOf(await listed(), "alpha")?.enabled === true && (await call("GET", "/whoami", { token: KEY_A2 })).body.application === "alpha");
+
   section("A file that is gone");
   drop("beta.json");
   await start({ CCAAS_APP_KEY_ALPHA: KEY_A2, CCAAS_APP_KEY_MY_APP: KEY_C });
