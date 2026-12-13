@@ -157,7 +157,8 @@ function tableOf(heads: string[], rows: (string | HTMLElement | [string, string]
   const wrap = el("div", "table-wrap");
   const table = el("table", cls);
   const head = el("tr");
-  for (const h of heads) head.append(el("th", undefined, h));
+  // A heading sits on the same side as its column: numbers are on the right.
+  heads.forEach((h, i) => { const first = rows[0]?.[i]; head.append(el("th", Array.isArray(first) && first[1] === "num" ? "num" : undefined, h)); });
   table.append(head);
   for (const row of rows) {
     const tr = el("tr");
