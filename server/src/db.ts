@@ -15,6 +15,8 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { config } from "./config.js";
 
 export class DbError extends Error {}
+/** A payment id that was used before for this application: the ledger line it made. */
+export class DuplicatePayment extends Error { constructor(public entry: LedgerEntry) { super("this payment was counted before"); } }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -42,7 +44,9 @@ CREATE TABLE IF NOT EXISTS ledger (
   request     TEXT,
   track_id    TEXT,
   price       INTEGER,
-  outcome     TEXT
+  outcome     TEXT,
+  -- The payment a top-up is for, as the application names it. One top-up per payment.
+  payment_id  TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ledger_by_user ON ledger (application, user_token, id);
 
@@ -80,6 +84,10 @@ function open(): DatabaseSync {
   // WAL: readers do not wait for the writer. FULL: a committed change survives a power cut.
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
+  // Databases made before a column existed get it here.
+  const columns = (table: string) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => String(c.name));
+  if (!columns("ledger").includes("payment_id")) db.exec("ALTER TABLE ledger ADD COLUMN payment_id TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS ledger_by_payment ON ledger (application, payment_id) WHERE payment_id IS NOT NULL");
   try { chmodSync(file, 0o600); } catch { /* not ours to change */ }
   handle = db;
   try { importFiles(db); } catch (err) { handle = undefined; db.close(); throw err; }
@@ -124,12 +132,14 @@ export interface LedgerEntry {
   price?: number;
   /** How the request ended, on a returned line. */
   outcome?: string;
+  /** The payment a top-up is for, as the application's server named it. */
+  paymentId?: string;
 }
 
-const INSERT_LEDGER = `INSERT INTO ledger (ts, kind, application, user_token, credits, balance, source, note, request, track_id, price, outcome)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const INSERT_LEDGER = `INSERT INTO ledger (ts, kind, application, user_token, credits, balance, source, note, request, track_id, price, outcome, payment_id)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 const ledgerValues = (e: LedgerEntry): SQLInputValue[] =>
-  [e.ts, e.kind, e.application, e.userToken, e.credits, e.balance, e.source ?? null, e.note ?? null, e.request ?? null, e.trackId ?? null, e.price ?? null, e.outcome ?? null];
+  [e.ts, e.kind, e.application, e.userToken, e.credits, e.balance, e.source ?? null, e.note ?? null, e.request ?? null, e.trackId ?? null, e.price ?? null, e.outcome ?? null, e.paymentId ?? null];
 
 const readBalance = (db: DatabaseSync, application: string, userToken: string): number =>
   Number((db.prepare("SELECT balance FROM balances WHERE application = ? AND user_token = ?").get(application, userToken) as { balance: number } | undefined)?.balance ?? 0);
@@ -155,6 +165,11 @@ export function listBalances(application?: string, userToken?: string): { applic
  */
 export function changeBalance(entry: Omit<LedgerEntry, "ts" | "balance">, allowed?: (balance: number) => void): number {
   return transaction((db) => {
+    if (entry.paymentId !== undefined) {
+      // Looked up inside the transaction that would add the credit: a payment counts once.
+      const earlier = db.prepare("SELECT * FROM ledger WHERE application = ? AND payment_id = ?").get(entry.application, entry.paymentId);
+      if (earlier) throw new DuplicatePayment(ledgerEntry(earlier));
+    }
     const before = readBalance(db, entry.application, entry.userToken);
     allowed?.(before);
     const after = before + entry.credits;
@@ -177,7 +192,11 @@ export function readLedger(filter: { application?: string; userToken?: string },
   if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
   if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
   const rows = open().prepare(`SELECT * FROM ledger ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...values, limit);
-  return rows.map((r) => {
+  return rows.map(ledgerEntry);
+}
+
+function ledgerEntry(r: Record<string, unknown>): LedgerEntry {
+  {
     const entry: LedgerEntry = { ts: String(r.ts), kind: r.kind as LedgerEntry["kind"], application: String(r.application), userToken: String(r.user_token), credits: Number(r.credits), balance: Number(r.balance) };
     if (r.source !== null) entry.source = String(r.source);
     if (r.note !== null) entry.note = String(r.note);
@@ -185,8 +204,9 @@ export function readLedger(filter: { application?: string; userToken?: string },
     if (r.track_id !== null) entry.trackId = String(r.track_id);
     if (r.price !== null) entry.price = Number(r.price);
     if (r.outcome !== null) entry.outcome = String(r.outcome);
+    if (r.payment_id !== null && r.payment_id !== undefined) entry.paymentId = String(r.payment_id);
     return entry;
-  });
+  }
 }
 
 // ---------- the record of runs ----------

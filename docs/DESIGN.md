@@ -299,6 +299,14 @@ after each one.
 5. **Claude through an API key**, then Gemini and ChatGPT, one pull request each.
 6. **Payment** as a source of top-ups.
 
+## Top-ups after a payment (built)
+
+Agreed with the owner on 2026-12-13: the application takes the payment, and its server
+tells CCaaS. For that each application can have a second key, the top-up key, that can
+add credit for the application's own users and nothing else; the application key still
+cannot. Every such top-up carries the payment's id, which counts once. CCaaS stays a
+meter: it knows credits and payment ids, not money. See API.md, Quotas.
+
 ## Still open
 
 - Gemini and ChatGPT as agents: each provider's own agent tool, or one loop of our own.

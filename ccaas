@@ -142,6 +142,15 @@ case "${1:-help}" in
     fi
     api POST /quotas "{\"application\":\"$2\",\"userToken\":\"$3\",\"credits\":$4}"
     ;;
+  topup-key)
+    # ./ccaas topup-key bazi          makes the key bazi's own server adds credit with after a payment; printed once.
+    #                                 Making one again replaces the one before. ./ccaas topup-key bazi remove takes it away.
+    need_docker
+    if ! printf '%s' "${2:-}" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then
+      echo "Usage: ./ccaas topup-key <application> [remove]" >&2; exit 1
+    fi
+    if [ "${3:-}" = remove ]; then api DELETE "/applications/$2/topup-key"; else api POST "/applications/$2/topup-key" "{}"; fi
+    ;;
   new-token)
     # Throw away the generated token and make a new one (logs every browser out).
     need_docker
@@ -193,6 +202,7 @@ Usage: ./ccaas <command>
   remove-app <name>           remove an application; its key stops working
   quotas [application]        the credit each end user has left
   topup <application> <user token> <credits>   add credit for an end user
+  topup-key <application> [remove]   the key the application's server tops up with after a payment; printed once
   prices                      the price table (dollars per million tokens per model)
   runs [application]          the newest runs, with outcome, credits and cost
   costs [application]         cost against credit for each request

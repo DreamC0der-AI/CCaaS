@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat demo</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="door" class="door" hidden>
+    <form id="door-form" class="card">
+      <h1>Chat demo</h1>
+      <p class="muted">An example application that runs beside CCaaS. It has its own users; make an account to try it.</p>
+      <input id="door-name" type="text" autocomplete="username" placeholder="Name" required>
+      <input id="door-password" type="password" autocomplete="current-password" placeholder="Password (8 characters or more)" required>
+      <button type="submit" id="door-login" class="primary">Log in</button>
+      <button type="button" id="door-signup">Create an account</button>
+      <p id="door-error" class="error" hidden></p>
+    </form>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="rail">
+      <div class="brand">Chat demo</div>
+      <button id="new" class="primary">New conversation</button>
+      <nav id="list" class="list"></nav>
+      <div class="wallet">
+        <div><strong id="credits">0</strong> credits</div>
+        <div id="price" class="muted small"></div>
+        <button id="buy">Buy credits</button>
+      </div>
+      <div class="who"><span id="name"></span> <button id="logout" class="quiet">Log out</button></div>
+    </aside>
+    <main class="main">
+      <div id="messages" class="messages"></div>
+      <form id="composer" class="composer">
+        <textarea id="text" rows="1" placeholder="Write a message" maxlength="8000"></textarea>
+        <button type="submit" id="send" class="primary">Send</button>
+      </form>
+      <p id="note" class="muted small note"></p>
+    </main>
+  </div>
+
+  <dialog id="shop" class="card shop">
+    <h2>Buy credits</h2>
+    <p class="muted">This payment is simulated. No money moves and no card is asked for.</p>
+    <div id="packs" class="packs"></div>
+    <div id="checkout" hidden>
+      <p id="checkout-text"></p>
+      <div class="row"><button id="pay" class="primary">Pay (simulated)</button><button id="cancel-pay">Back</button></div>
+    </div>
+    <p id="shop-note" class="muted small"></p>
+    <h3>Your orders</h3>
+    <div id="orders" class="orders"></div>
+    <div class="row end"><button id="shop-close">Close</button></div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

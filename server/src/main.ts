@@ -14,10 +14,11 @@ import { inputProblem } from "./format.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
-import { listQuotas, QuotaError, quotaOf, readLedger, setAside, topUp } from "./quota.js";
+import { listQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  givenKey, keyVariable, originIsRegistered, readApplicationFiles, RegistryError, replaceApplication, syncApplicationFiles, type Application, type FileReport,
+  givenKey, keyVariable, originIsRegistered, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import type { RunCost } from "./runner.js";
@@ -192,6 +193,11 @@ const SECURITY_HEADERS = {
 
 function serveStatic(res: ServerResponse, path: string): void {
   // The console is at /, each application that comes with CCaaS in a folder of its own under /apps.
+  // The owner's session page was at /apps/chat before it was named the workbench.
+  if (path === "/apps/chat" || path === "/apps/chat/") {
+    res.writeHead(302, { Location: "/apps/workbench/", ...SECURITY_HEADERS });
+    return void res.end();
+  }
   const rel = normalize(path.endsWith("/") ? `${path}index.html` : path);
   const file = join(config.webDir, rel);
   if (file.startsWith(config.webDir) && existsSync(file) && statSync(file).isDirectory()) {
@@ -349,7 +355,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   /** The application this caller's token is the key of. Such a caller sends tasks and reads what they made, nothing else. */
   const keyOf = who.kind === "client" ? applicationOfToken(who.id) : undefined;
-  if (route === "GET /whoami") return json(res, 200, { client: who, application: keyOf?.name ?? null });
+  /** The application this caller's token is the top-up key of. Such a caller adds credit after a payment, nothing else. */
+  const topupOf = who.kind === "client" ? topupApplicationOfToken(who.id) : undefined;
+  if (route === "GET /whoami") return json(res, 200, { client: who, application: keyOf?.name ?? null, topUpFor: topupOf?.name ?? null });
   const fromAddress = callerAddress(req);
   /** An application's calls count only while it is switched on and when they come from a place in its domain. */
   const gate = async (app: Application): Promise<void> => {
@@ -358,6 +366,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       throw new HttpError(403, `calls for the application ${app.name} may not come from ${fromAddress || "this address"}${req.headers.origin ? ` (origin ${String(req.headers.origin).slice(0, 200)})` : ""}`, "domain_not_allowed");
     }
   };
+  if (topupOf) {
+    await gate(topupOf);
+    if (parts[1] !== "quotas" || (method !== "GET" && route !== "POST /quotas")) {
+      throw new HttpError(403, "a top-up key adds credit after a payment (POST /quotas) and reads balances; it cannot do this", "topup_only");
+    }
+  }
   if (keyOf) {
     // Every call with an application's key is held to this, the reading ones too.
     await gate(keyOf);
@@ -384,6 +398,28 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       // The key is shown this once; only its hash is kept.
       return json(res, 201, { application, key });
     }
+    if (parts[2] && parts[3] === "topup-key" && parts.length === 4) {
+      // The key the application's server uses to add credit after it took a payment.
+      // Making one again replaces the one before, which stops working.
+      const app = getApplication(parts[2]);
+      if (!app) throw new HttpError(404, "no such application", "application_not_found");
+      const drop = (id: string | undefined) => { if (id) { revokeClientToken(id); stopWorker(id); } };
+      if (method === "POST") {
+        const tokenName = `topup:${app.name}`;
+        drop(app.topupTokenId);
+        if (listClientTokens().some((t) => t.name === tokenName)) throw new HttpError(409, `there is already a token named ${tokenName}; revoke it first`, "name_taken");
+        if (listClientTokens().length >= MAX_CLIENT_TOKENS) throw new HttpError(409, `no more than ${MAX_CLIENT_TOKENS} tokens`, "too_many_tokens");
+        const made = createClientToken(tokenName);
+        setTopupToken(app.name, made.token.id);
+        // Shown this once; only its hash is kept.
+        return json(res, 201, { application: getApplication(app.name), key: made.secret });
+      }
+      if (method === "DELETE") {
+        drop(setTopupToken(app.name, undefined));
+        return json(res, 200, { ok: true, application: getApplication(app.name) });
+      }
+      throw new HttpError(404, "not found");
+    }
     if (parts[2] && parts.length === 3) {
       let name: string;
       try { name = checkedName(decodeURIComponent(parts[2])); } catch { throw new HttpError(404, "no such application", "application_not_found"); }
@@ -399,6 +435,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         // Its key stops working with it. Its tasks stay, for the owner to look at or delete.
         revokeClientToken(gone.tokenId);
         stopWorker(gone.tokenId);
+        if (gone.topupTokenId) { revokeClientToken(gone.topupTokenId); stopWorker(gone.topupTokenId); }
         return json(res, 200, { ok: true });
       }
     }
@@ -408,7 +445,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   // Client tokens: one per named client. Only the owner makes, lists and revokes them.
   if (parts[1] === "tokens") {
     if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage tokens", "owner_required");
-    if (route === "GET /tokens") return json(res, 200, { tokens: listClientTokens().map((t) => ({ ...t, application: applicationOfToken(t.id)?.name })) });
+    if (route === "GET /tokens") return json(res, 200, { tokens: listClientTokens().map((t) => ({ ...t, application: applicationOfToken(t.id)?.name, topUpFor: topupApplicationOfToken(t.id)?.name })) });
     if (route === "POST /tokens") {
       const name = optString((await readJson(req)).name, "name")?.trim();
       if (!name || name.length > 60) throw new HttpError(400, "name is required, up to 60 characters");
@@ -418,6 +455,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, 201, createClientToken(name));
     }
     if (method === "DELETE" && parts[2] && parts.length === 3) {
+      const topsUp = topupApplicationOfToken(parts[2]);
+      if (topsUp) throw new HttpError(409, `this token is the top-up key of the application ${topsUp.name}; remove it there (DELETE /applications/${topsUp.name}/topup-key)`, "application_key");
       const used = applicationOfToken(parts[2]);
       if (used) throw new HttpError(409, `this token is the key of the application ${used.name}; delete the application instead`, "application_key");
       if (!revokeClientToken(parts[2])) throw new HttpError(404, "no such token", "token_not_found");
@@ -429,8 +468,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   // The quota manager: credit per application and user token. The owner tops up; an application's key may look at its own users.
   if (parts[1] === "quotas") {
-    if (who.kind !== "owner" && !keyOf) throw new HttpError(403, "only the owner's login can manage quotas", "owner_required");
-    const application = keyOf ? keyOf.name : url.searchParams.get("application") ?? undefined;
+    const ownApp = keyOf ?? topupOf;
+    if (who.kind !== "owner" && !ownApp) throw new HttpError(403, "only the owner's login can manage quotas", "owner_required");
+    const application = ownApp ? ownApp.name : url.searchParams.get("application") ?? undefined;
     const userToken = url.searchParams.get("userToken") ?? undefined;
     if (route === "GET /quotas") return json(res, 200, { quotas: listQuotas(application, userToken) });
     if (route === "GET /quotas/ledger") {
@@ -438,11 +478,22 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, 200, { entries: readLedger({ application, userToken }, limit) });
     }
     if (route === "POST /quotas") {
-      if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can top up", "owner_required");
+      if (who.kind !== "owner" && !topupOf) throw new HttpError(403, "only the owner's login or the application's top-up key can top up", "owner_required");
       const body = await readJson(req);
+      const note = optString(body.note, "note")?.slice(0, 200);
+      const paymentId = optString(body.paymentId, "paymentId")?.trim();
+      if (paymentId !== undefined && (!paymentId || paymentId.length > 200)) throw new HttpError(400, "paymentId must be 1 to 200 characters", "invalid_quota");
+      if (topupOf) {
+        // The application's server, after it took a payment: credit for its own users only,
+        // only added, and each payment once.
+        if (body.application !== undefined && body.application !== topupOf.name) throw new HttpError(403, `this key tops up the application ${topupOf.name} only`, "topup_only");
+        if (!paymentId) throw new HttpError(400, "paymentId is required: the id of the payment this credit is for. The same payment is counted once", "payment_id_required");
+        if (!Number.isSafeInteger(body.credits) || (body.credits as number) <= 0) throw new HttpError(400, "credits must be a whole number above 0; only the owner takes credit back", "invalid_quota");
+        return json(res, 200, topUpForPayment(topupOf.name, checkedUserToken(body.userToken), body.credits as number, paymentId, "payment", note));
+      }
       const app = typeof body.application === "string" ? getApplication(body.application) : undefined;
       if (!app) throw new HttpError(404, "application is required: the name of a registered application", "application_not_found");
-      const note = optString(body.note, "note")?.slice(0, 200);
+      if (paymentId) return json(res, 200, topUpForPayment(app.name, checkedUserToken(body.userToken), body.credits as number, paymentId, "manual", note));
       return json(res, 200, { quota: topUp(app.name, checkedUserToken(body.userToken), body.credits as number, "manual", note) });
     }
     throw new HttpError(404, "not found");

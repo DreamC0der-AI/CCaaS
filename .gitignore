@@ -4,3 +4,5 @@ dist/
 .dev/
 .DS_Store
 compose.override.yaml
+applications/*/data/
+.worktrees/

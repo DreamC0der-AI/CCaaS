@@ -226,7 +226,7 @@ const NEW_REQUESTS = {
   example: { credit: 1, systemPrompt: "Say what this request does and how the reply is shaped.", tools: [], subAgents: false, limits: { modelCalls: 5, costUsd: 0.05, minutes: 3 } },
 };
 
-async function appsPage(fresh?: { name: string; key: string }): Promise<HTMLElement[]> {
+async function appsPage(fresh?: { name: string; key: string; topUp?: boolean }): Promise<HTMLElement[]> {
   const { applications, files } = await api("GET", "/applications");
   const parts: HTMLElement[] = [];
   // Application files that could not be used when the server started.
@@ -238,7 +238,9 @@ async function appsPage(fresh?: { name: string; key: string }): Promise<HTMLElem
     btn.addEventListener("click", () => void copy(fresh.key, btn));
     const line = el("div", "token-secret");
     line.append(el("code", undefined, fresh.key), btn);
-    box.append(el("div", undefined, `Key of the application ${fresh.name}. Copy it now: it is not shown again. The application sends it as its Bearer token.`), line);
+    box.append(el("div", undefined, fresh.topUp
+      ? `Top-up key of the application ${fresh.name}. Copy it now: it is not shown again. Only the application's own server may hold it: after it has taken a payment it calls POST /api/v1/quotas with this key as its Bearer token and { userToken, credits, paymentId }. The key can add credit and read balances, nothing else.`
+      : `Key of the application ${fresh.name}. Copy it now: it is not shown again. The application sends it as its Bearer token.`), line);
     parts.push(box);
   }
   parts.push(el("p", "hint", "Only a registered application can send tasks, only from its domain, only the requests listed here, and only with the models listed here. Each request has its price in credits."));
@@ -261,6 +263,11 @@ async function appsPage(fresh?: { name: string; key: string }): Promise<HTMLElem
       acts.append(
         button("Credit", () => { consoleApp = a.name; return showConsole("credit"); }),
         button("Costs", () => { consoleApp = a.name; return showConsole("costs"); }),
+        button(a.topupTokenId ? "New top-up key" : "Top-up key", async () => {
+          if (a.topupTokenId && !confirm(`Make a new top-up key for ${a.name}? The one it has now stops working at once.`)) return;
+          const made = await api("POST", `/applications/${encodeURIComponent(a.name)}/topup-key`, {});
+          consoleBody().replaceChildren(...await appsPage({ name: a.name, key: made.key, topUp: true }));
+        }),
       );
       if (!filed || a.fileMissing) acts.append(
         button("Delete", async () => {
@@ -395,7 +402,7 @@ async function creditPage(): Promise<HTMLElement[]> {
     const KIND: Record<string, string> = { topup: "top up", spent: "spent", returned: "given back", refused: "refused" };
     parts.push(tableOf(["When", "What", "Application", "User token", "Credits", "Balance", "Request", "Note"], entries.map((e: any) => [
       when(e.ts), KIND[e.kind] ?? e.kind, e.application, e.userToken, [e.credits > 0 ? `+${e.credits}` : String(e.credits ?? ""), "num"], [String(e.balance ?? ""), "num"],
-      e.request ?? "", [[e.outcome, e.note, e.source === "manual" ? "by hand" : e.source].filter(Boolean).join(", "), "hint"],
+      e.request ?? "", [[e.outcome, e.note, e.source === "manual" ? "by hand" : e.source, e.paymentId ? `payment ${e.paymentId}` : ""].filter(Boolean).join(", "), "hint"],
     ])));
   }
   return parts;

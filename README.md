@@ -43,8 +43,11 @@ is stored in a Docker volume, so you do this once.
 ./ccaas token
 ```
 
-Open <http://localhost:8787> and paste the token: that is the console. The chat page, a
-demo application, is at <http://localhost:8787/apps/chat/> ("Chat demo" in the console).
+Open <http://localhost:8787> and paste the token: that is the console. The owner's own
+page for working with Claude Code in sessions, the workbench, is at
+<http://localhost:8787/apps/workbench/> ("Workbench" in the console). The chat demo, an
+example application with its own server, users and simulated payment, is in
+[applications/chat](applications/chat/README.md).
 
 ### Using an API key instead of the interactive login
 
@@ -96,7 +99,10 @@ On a server with direct internet access none of this is needed.
   and the price table with the backends.
 
   ![The console](page-console.png)
-- **Chat page** at `/apps/chat/`, a demo application that comes with CCaaS: session list, streaming replies, cost and timing per turn, a
+- **Chat demo** in [applications/chat](applications/chat/README.md): an example of an
+  application beside CCaaS. Its own small server holds the application's two keys, has
+  its own users and makes their user tokens, and adds credit after a simulated payment.
+- **Workbench** at `/apps/workbench/`, the owner's page for sessions: session list, streaming replies, cost and timing per turn, a
   Stop button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
 - **Tool calls, folded**: what Claude does between two pieces of text is one line
   ("4 actions · Read, Write ×2"). Click it for one row per step, and a row for that
@@ -320,6 +326,12 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 
 `./ccaas down` keeps them. `docker compose down -v` deletes them.
 
+**Top-ups after a payment.** `./ccaas topup-key <application>` (or "Top-up key" in the
+console) makes a second key for an application. The application's own server uses it to
+add credit once a user has paid: `POST /api/v1/quotas` with `{ userToken, credits,
+paymentId }`. A payment id counts once, and the key can do nothing but top up and read
+balances. `node scripts/topup-test.mjs http://localhost:8787 "$(./ccaas token)"` checks it.
+
 **The database.** Credit balances, the credit ledger and the record of runs are in one
 SQLite file, `/data/ccaas.db` (Node's built-in SQLite, no extra service). A balance and
 the ledger line that explains it are written in one transaction, so after a crash both
@@ -412,8 +424,9 @@ npm run dev
 `claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
 uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
 client is in two parts: the console in `console/`, and the applications that come with
-CCaaS in `applications/` (today one, the chat page in `applications/chat/`, served under
-`/apps/chat/`).
+CCaaS in `applications/`: the workbench in `applications/workbench/`, served under
+`/apps/workbench/`, and the chat demo in `applications/chat/`, which runs as a server of
+its own.
 
 ## Roadmap
 

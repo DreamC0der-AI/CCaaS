@@ -5,3 +5,6 @@ dist
 .dev
 docs
 *.md
+applications/*/.env
+applications/*/data
+.worktrees

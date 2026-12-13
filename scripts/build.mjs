@@ -33,8 +33,8 @@ await page("console/src/console.ts", "dist/web/console.js");
 await cp("console/index.html", "dist/web/index.html");
 await cp("console/style.css", "dist/web/style.css");
 
-await mkdir("dist/web/apps/chat", { recursive: true });
-await page("applications/chat/src/app.ts", "dist/web/apps/chat/app.js");
-await cp("applications/chat/index.html", "dist/web/apps/chat/index.html");
-await cp("applications/chat/style.css", "dist/web/apps/chat/style.css");
+await mkdir("dist/web/apps/workbench", { recursive: true });
+await page("applications/workbench/src/app.ts", "dist/web/apps/workbench/app.js");
+await cp("applications/workbench/index.html", "dist/web/apps/workbench/index.html");
+await cp("applications/workbench/style.css", "dist/web/apps/workbench/style.css");
 console.log("built dist/");
