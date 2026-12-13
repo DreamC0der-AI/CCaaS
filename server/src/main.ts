@@ -11,6 +11,7 @@ import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { FileError } from "./files.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
+import { listQuotas, QuotaError, quotaOf, readLedger, setAside, topUp } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
   originIsRegistered, RegistryError, replaceApplication, type Application,
@@ -105,6 +106,12 @@ const checkedPrompt = (v: unknown): string | undefined => {
   const text = optString(v, "systemPrompt")?.trim();
   if (text && text.length > 20_000) throw new HttpError(400, "systemPrompt is longer than 20000 characters");
   return text || undefined;
+};
+
+/** A user token: the id an application gives one of its own end users. Letters, digits and . _ : @ - , up to 200. */
+const checkedUserToken = (v: unknown): string => {
+  if (typeof v !== "string" || !/^[\w.:@-]{1,200}$/.test(v)) throw new HttpError(400, "userToken is required: the application's id for the end user, 1 to 200 letters, digits or . _ : @ -", "invalid_user_token");
+  return v;
 };
 
 /** A track-id: the caller's own name for a task. Letters, digits and . _ : @ - , up to 200. */
@@ -391,6 +398,27 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     throw new HttpError(404, "not found");
   }
 
+  // The quota manager: credit per application and user token. The owner tops up; an application's key may look at its own users.
+  if (parts[1] === "quotas") {
+    if (who.kind !== "owner" && !keyOf) throw new HttpError(403, "only the owner's login can manage quotas", "owner_required");
+    const application = keyOf ? keyOf.name : url.searchParams.get("application") ?? undefined;
+    const userToken = url.searchParams.get("userToken") ?? undefined;
+    if (route === "GET /quotas") return json(res, 200, { quotas: listQuotas(application, userToken) });
+    if (route === "GET /quotas/ledger") {
+      const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get("limit") ?? "", 10) || 100, 1), 1000);
+      return json(res, 200, { entries: readLedger({ application, userToken }, limit) });
+    }
+    if (route === "POST /quotas") {
+      if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can top up", "owner_required");
+      const body = await readJson(req);
+      const app = typeof body.application === "string" ? getApplication(body.application) : undefined;
+      if (!app) throw new HttpError(404, "application is required: the name of a registered application", "application_not_found");
+      const note = optString(body.note, "note")?.slice(0, 200);
+      return json(res, 200, { quota: topUp(app.name, checkedUserToken(body.userToken), body.credits as number, "manual", note) });
+    }
+    throw new HttpError(404, "not found");
+  }
+
   if (route === "GET /status") {
     return json(res, 200, {
       version: VERSION,
@@ -486,7 +514,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const end = live.findLast((e) => e.type === "turn_end");
       const result = live.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
       return {
-        trackId: s.trackId, application: s.application ?? null, request: s.request ?? null,
+        trackId: s.trackId, application: s.application ?? null, request: s.request ?? null, userToken: s.userToken ?? null,
         sessionId: s.id, status: s.status, turns: s.turns, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
         totalCostUsd: s.totalCostUsd,
         // The last finished request of this track-id.
@@ -524,25 +552,32 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const text = [words, input].filter(Boolean).join("\n\n");
       if (!text) throw new HttpError(400, "text or input is required");
       // How the request runs is the registry's word.
-      const settings: Partial<SessionMeta> = { model, systemPrompt: def.systemPrompt, permissionMode: config.permissionMode, application: app.name, request: requestName };
+      const userToken = checkedUserToken(body.userToken);
+      const settings: Partial<SessionMeta> = { model, systemPrompt: def.systemPrompt, permissionMode: config.permissionMode, application: app.name, request: requestName, userToken };
 
       // Same track-id: the same conversation goes on. `fresh` starts it over; the earlier
       // conversation is kept as an ordinary session, without the track-id.
       if ("fresh" in body && typeof body.fresh !== "boolean") throw new HttpError(400, "fresh must be true or false");
       let session = find(app, trackId);
-      if (session && body.fresh === true) {
-        if (session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
-        updateMeta(session.id, { trackId: undefined, title: `${session.title} (earlier)`.slice(0, 120) });
-        session = undefined;
-      }
-      const created = !session;
-      if (!session) {
-        session = createSession({
-          title: optString(body.title, "title") ?? trackId, ...settings, createdBy: by,
-          space: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
-        });
-        try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
-      } else updateMeta(session.id, settings);
+      if (session && body.fresh === true && session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
+      const title = optString(body.title, "title");
+      // The quota: the request's price is set aside now, or the call is refused (402) and no task is made.
+      const hold = setAside(app.name, userToken, def.credit, { request: requestName, trackId });
+      let created: boolean;
+      try {
+        if (session && body.fresh === true) {
+          updateMeta(session.id, { trackId: undefined, title: `${session.title} (earlier)`.slice(0, 120) });
+          session = undefined;
+        }
+        created = !session;
+        if (!session) {
+          session = createSession({
+            title: title ?? trackId, ...settings, createdBy: by,
+            space: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
+          });
+          try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
+        } else updateMeta(session.id, settings);
+      } catch (err) { hold.giveBack("not_started"); throw err; }
       const id = session.id;
 
       const wait = !(body.wait === false || url.searchParams.get("wait") === "0");
@@ -557,11 +592,27 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         else if (m.kind === "event") { events.push(m.event); if (m.event.type === "turn_end") ended?.(); }
       });
       const started = startTurnWhenFree(id, text, by, abort.signal);
+      // Settling the credit does not depend on the caller still waiting: it is spent when
+      // this request's turn ends well and given back in every other case.
+      {
+        let startSeq: number | undefined;
+        const ends: StoredEvent[] = [];
+        const settle = (end: StoredEvent) => { stop(); if (end.outcome === "completed") hold.spend(); else hold.giveBack(String(end.outcome ?? "failed")); };
+        const stop = subscribe(id, (m) => {
+          if (m.kind === "deleted") { stop(); hold.giveBack("deleted"); }
+          else if (m.kind === "event" && m.event.type === "turn_end") { if (startSeq === undefined) ends.push(m.event); else if (m.event.seq > startSeq) settle(m.event); }
+        });
+        started.then(({ seq }) => {
+          startSeq = seq;
+          const end = ends.find((e) => e.seq > seq);
+          if (end) settle(end);
+        }, () => { stop(); hold.giveBack("not_started"); });
+      }
       if (!wait) {
         unsubscribe();
         // The request is accepted; it starts when there is a free place. GET /tasks/:trackId tells how it went.
         started.catch((err) => { if (getSession(id)) appendEvent(id, "stderr", { text: `The request could not be started: ${(err as Error).message}`, trackId }); });
-        return json(res, 202, { ok: true, trackId, application: app.name, request: requestName, credit: def.credit, sessionId: id, created, status: "accepted" });
+        return json(res, 202, { ok: true, trackId, application: app.name, request: requestName, userToken, credit: def.credit, sessionId: id, created, status: "accepted" });
       }
       let seq: number, queuedMs: number;
       try { ({ seq, queuedMs } = await started); } catch (err) {
@@ -580,7 +631,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const end = own.findLast((e) => e.type === "turn_end");
       const outcome = deleted ? "deleted" : String(end?.outcome ?? "failed");
       const reply = {
-        trackId, application: app.name, request: requestName, credit: def.credit, model,
+        trackId, application: app.name, request: requestName, userToken, model,
+        // What the request costs, what was charged for this run (0 unless it completed), and what the user has left.
+        credit: def.credit, charged: hold.settled()?.charged ?? 0, creditLeft: quotaOf(app.name, userToken).available,
         sessionId: id, created, outcome, result: message?.result ?? null, seq, queuedMs,
         durationMs: typeof message?.duration_ms === "number" ? message.duration_ms : undefined,
         costUsd: typeof message?.total_cost_usd === "number" ? message.total_cost_usd : undefined,
@@ -774,12 +827,12 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     // `error` is for a person; `code` is for a program and does not change with the wording.
     const code = (status !== 500 && (err as { code?: unknown }).code) || DEFAULT_CODES[status] || "error";
-    json(res, status, { error: status === 500 ? "internal error" : (err as Error).message, code });
+    json(res, status, { error: status === 500 ? "internal error" : (err as Error).message, code, ...(err instanceof QuotaError ? err.details : {}) });
   });
 });
 

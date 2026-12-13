@@ -109,7 +109,7 @@ try {
 
   section("Undefined calls are blocked");
   const t = `registry-test.${run}`;
-  const task = (body, opts) => call("POST", "/tasks", { body: { trackId: t, text: "hi", ...body }, ...opts });
+  const task = (body, opts) => call("POST", "/tasks", { body: { trackId: t, text: "hi", userToken: "tester", ...body }, ...opts });
   r = await task({ request: "calc" });
   check("the owner without an application: 400 application_required", refused(r, 400, "application_required"), r);
   r = await task({ application: `${A}-none`, request: "calc" });
@@ -181,7 +181,8 @@ try {
   if (turns) {
     section("A registered request runs as registered");
     made.tracks.push(t);
-    r = await call("POST", "/tasks", { token: keyA, body: { trackId: t, request: "calc", input: { operation: "add", numbers: [19, 23] } } });
+    await call("POST", "/quotas", { body: { application: A, userToken: "tester", credits: 100 } });
+    r = await call("POST", "/tasks", { token: keyA, body: { trackId: t, request: "calc", userToken: "tester", input: { operation: "add", numbers: [19, 23] } } });
     let answer;
     try { answer = JSON.parse(String(r.body.result).replace(/^```(json)?|```$/g, "").trim()).answer; } catch { /* checked below */ }
     check("the request's own system prompt shapes the reply", r.status === 200 && answer === 42, r.body.result ?? r.body);
@@ -192,7 +193,7 @@ try {
     check("the owner reads it by naming the application", r.status === 200 && r.body.task?.trackId === t, r);
     r = await call("GET", "/tasks");
     check("the owner's list of all tasks holds it, with its application", r.body.tasks?.some((x) => x.trackId === t && x.application === A), r.body.tasks?.map((x) => [x.trackId, x.application]));
-    r = await call("POST", "/tasks", { token: keyA, body: { trackId: t, request: "ask", model, text: "What is 2 + 3? Reply in one short English sentence, not JSON." } });
+    r = await call("POST", "/tasks", { token: keyA, body: { trackId: t, request: "ask", userToken: "tester", model, text: "What is 2 + 3? Reply in one short English sentence, not JSON." } });
     check("another request on the same track-id runs by its own definition", r.status === 200 && r.body.request === "ask" && r.body.credit === 1 && !/^\s*\{/.test(r.body.result ?? "{"), r.body.result ?? r.body);
 
     const b = await call("POST", "/applications", { body: { name: B, ...definition() } });

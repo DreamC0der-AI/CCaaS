@@ -1,7 +1,8 @@
 # CCaaS: the new definition (proposal)
 
-Status: **agreed by the owner on 2026-12-13. Step 1 of the build order, the application
-registry, is built** (see [API.md](API.md#applications)); the rest is not yet. Second version, with the
+Status: **agreed by the owner on 2026-12-13. Steps 1 and 2 of the build order, the
+application registry and the quota manager, are built** (see
+[API.md](API.md#applications)); the rest is not yet. Second version, with the
 owner's answers of 2026-12-13 worked in: end users are counted per program, the
 application domain is a filter on where calls come from, requests are agent runs,
 quota is topped up by hand for now with payment later, and API cost is simulated from
@@ -137,9 +138,9 @@ knows its users; CCaaS does not need their names. With each request the program 
 **user token**: any fixed id the program gives that user. The quota manager keeps one
 balance for each pair of application and user token.
 
-The ledger has one line for everything that changes a balance: a top-up (by hand now,
-with a `source` field so that a payment can be the source later), credit set aside,
-credit spent, credit given back.
+The ledger has one line for everything that changes or tries a balance: a top-up (by
+hand now, with a `source` field so that a payment can be the source later), credit
+spent, credit given back, and a request refused for lack of credit.
 
 How a request is charged:
 

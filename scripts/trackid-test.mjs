@@ -52,7 +52,7 @@ async function call(method, path, { body } = {}) {
   return { status: res.status, body: parsed };
 }
 const tracks = new Set();
-const task = (trackId, fields) => { tracks.add(trackId); return call("POST", "/tasks", { body: { trackId, model, request: "ask", ...fields } }); };
+const task = (trackId, fields) => { tracks.add(trackId); return call("POST", "/tasks", { body: { trackId, model, request: "ask", userToken: "tester", ...fields } }); };
 
 // The questions. A code word is told in one request and asked for in a later one.
 const remember = (word) => `Remember this code word for later: ${word}. Reply with exactly: stored`;
@@ -64,6 +64,7 @@ const knowsNothing = (r) => r.status === 200 && /\bnone\b/i.test(said(r)) && !/[
 try {
   const registered = await call("POST", "/applications", { body: { name: APP, domain: ["*"], models: [model], requests: { ask: { credit: 1 } } } });
   if (registered.status !== 201) throw new Error(`could not register the test application: ${JSON.stringify(registered.body)}`);
+  await call("POST", "/quotas", { body: { application: APP, userToken: "tester", credits: 1000 } });
 
   section("The same track-id goes on with its conversation");
   const a = id("a");

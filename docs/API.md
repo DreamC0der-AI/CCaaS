@@ -4,7 +4,7 @@ This is the contract between the CCaaS server and its clients. The web page that
 with CCaaS uses exactly this API and nothing else, so anything the page does, another
 client (a second front end, a CLI, another agent) can do too.
 
-Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) · [Applications](#applications) ·
+Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) · [Applications](#applications) · [Quotas](#quotas) ·
 [Other origins (CORS)](#other-origins-cors) · [Status](#status) ·
 [Sessions](#sessions) · [Turns](#turns) · [Tasks by track-id](#tasks-by-track-id) · [Events](#events) · [Event stream (SSE)](#event-stream-sse) ·
 [Tool approvals](#tool-approvals) · [Files](#files) · [Git](#git) · [Usage](#usage) ·
@@ -216,10 +216,10 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
 }
 ```
 
-`credit`, `tools`, `subAgents` and `limits` are kept and returned now. Credit is charged
-by the quota manager and tools and limits are enforced by the dispatch manager, which
-are the next steps of [the design](DESIGN.md); until then a registered request runs
-with all tools and the server's own time limit.
+`credit` is what the [quota manager](#quotas) charges for one call. `tools`, `subAgents`
+and `limits` are kept and returned now; they are enforced by the dispatch manager, the
+next step of [the design](DESIGN.md). Until then a registered request runs with all
+tools and the server's own time limit.
 
 | Call | Body | Result |
 | --- | --- | --- |
@@ -265,6 +265,72 @@ reading ones included, as does `403 application_disabled` while it is switched o
 - Behind a proxy (Caddy) every call arrives from the proxy. Name the proxy in
   `CCAAS_TRUSTED_PROXIES` (addresses or ranges, separated by commas); from those, the
   address in `X-Forwarded-For` is used. From anyone else that header is ignored.
+
+## Quotas
+
+The quota manager: how much credit each end user of each application has left. Credit
+is counted per request, never per token: every registered request has a price
+(`credit`), and a call names the end user it is for with `userToken`, any id the
+application gives that user. A balance belongs to one pair of application and user
+token. A pair that was never topped up has zero.
+
+How a request is charged:
+
+1. When `POST /tasks` accepts the request, its price is set aside. A user with less
+   than the price available gets `402 quota_exceeded` and no task is made. Checking and
+   setting aside are one step, so requests arriving together cannot spend more than is
+   there.
+2. When the request completes, the price is spent.
+3. When it fails, is stopped, times out, is deleted or never starts, the price is
+   given back and nothing is charged. The same holds when the server stops while the
+   request runs.
+
+```jsonc
+// Quota
+{ "application": "bazi", "userToken": "u-48213",
+  "balance": 12,     // credit the user has
+  "reserved": 5,     // of it, set aside for requests that are running or waiting
+  "available": 7 }   // what a new request can use
+
+// 402 quota_exceeded
+{ "error": "not enough credit: reading costs 5, and this user has 2 left", "code": "quota_exceeded",
+  "price": 5, "application": "bazi", "userToken": "u-48213", "balance": 2, "reserved": 0, "available": 2 }
+```
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /quotas` | | `{ quotas: [Quota] }`: every pair that has a balance. `?application=` and `?userToken=` narrow it |
+| `POST /quotas` | `{ application, userToken, credits, note? }` | Owner only. Adds `credits` (a whole number) to the balance; a number below 0 takes credit back. `{ quota }`. `404 application_not_found`, `400 invalid_quota`, `400 invalid_user_token`; `409 not_enough_credit` when more would be taken back than is available |
+| `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first. `?application=`, `?userToken=`, `?limit=` (default 100, at most 1000) |
+
+The owner sees and tops up everything. An application's key may read `GET /quotas` and
+`GET /quotas/ledger` and gets its own application's only, so a program can show a user
+their balance; it cannot top up. The same from the machine that runs CCaaS:
+`./ccaas quotas [application]`, `./ccaas topup <application> <user token> <credits>`.
+
+The ledger has one line for everything that changes or tries a balance:
+
+```jsonc
+// Entry
+{ "ts": "…", "kind": "spent",        // topup | spent | returned | refused
+  "application": "bazi", "userToken": "u-48213",
+  "credits": -5,                      // how the balance changed: above 0 for a top-up, below for spending, 0 otherwise
+  "balance": 7,                       // the balance after this line
+  "request": "reading", "trackId": "bazi-2026-000123",   // on spent, returned and refused
+  "price": 5, "outcome": "failed",    // on returned (how the request ended) and refused
+  "source": "manual", "note": "…" }   // on topup
+```
+
+Things to know:
+
+- CCaaS trusts the application to say which user a request is for. It does not know
+  the users, and a user token is not a secret.
+- A top-up's `source` is `"manual"` for now. A payment will write the same line with
+  another source.
+- A request that the caller stops waiting for still runs to its end once it has
+  started, and is charged if it completes.
+- Balances are kept by application name. They stay when an application is deleted and
+  are there again if one of that name is registered later.
 
 ## Other origins (CORS)
 
@@ -508,6 +574,7 @@ its application's key and names one of the application's requests.
 ```jsonc
 {
   "request": "reading",             // required: one of the application's requests
+  "userToken": "u-48213",           // required: the application's id for the end user; their quota is charged
   "trackId": "bazi-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
   "text": "…",                      // a question or instruction in words
   "input": { "birth": "1990-05-17T08:30", "sex": "f" },  // or a request in a fixed format: any JSON
@@ -533,6 +600,8 @@ task exists:
 | `403 request_not_allowed` | `request` is missing or is not one of the application's requests |
 | `403 model_not_allowed` | `model` is not one of the application's models |
 | `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
+| `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
+| `402 quota_exceeded` | the user has less credit available than the request costs; see [Quotas](#quotas) |
 
 How the request runs is the registry's word: the system prompt of the registered
 request, and the model the caller named, else the request's `model`, else the
@@ -553,7 +622,10 @@ The answer, when the request has finished:
   "trackId": "bazi-2026-000123",
   "application": "bazi",
   "request": "reading",
+  "userToken": "u-48213",
   "credit": 5,                // the registered price of this request
+  "charged": 5,               // what this run was charged: the price when it completed, else 0
+  "creditLeft": 7,            // what the user has available now
   "model": "claude-haiku-5-5",
   "result": "…",              // Claude's final text
   "outcome": "completed",
@@ -600,7 +672,7 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
 
 ```jsonc
 // Task
-{ "trackId": "bazi-2026-000123", "application": "bazi", "request": "reading",   // the request it last made
+{ "trackId": "bazi-2026-000123", "application": "bazi", "request": "reading", "userToken": "u-48213",   // the request it last made, and for whom
   "sessionId": "8c1f…", "status": "idle",   // or "running"
   "turns": 2, "model": "claude-fable-5-2", "createdAt": "…", "updatedAt": "…", "totalCostUsd": 0.03,
   "last": { "outcome": "completed", "result": "…", "endedAt": "…" } }       // the last finished request, or null
@@ -609,9 +681,10 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
   -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
-  -d '{"request":"reading","trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
+  -d '{"request":"reading","userToken":"u-48213","trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
 ```
 
+`node scripts/quota-test.mjs` checks the charging (with `--turns`, with real requests).
 `node scripts/registry-test.mjs` checks the registry's refusals (with `--turns`, also a
 registered request running). `node scripts/tasks-test.mjs` checks all of this with real turns. `node scripts/trackid-test.mjs`
 checks the track-id rule alone: continuing, starting with nothing, `fresh`, five track-ids
@@ -919,6 +992,11 @@ Things a client author should know about the current version:
 
 **Unreleased**
 
+- **The quota manager.** `GET/POST /quotas`, `GET /quotas/ledger`. `POST /tasks` now
+  needs `userToken` and charges the request's `credit` to that user of the application;
+  its replies carry `userToken`, `charged` and `creditLeft`, and tasks carry
+  `userToken`. New error codes `quota_exceeded` (`402`), `invalid_user_token`,
+  `invalid_quota`, `not_enough_credit`.
 - **The application registry.** `GET/POST /applications`, `GET/PUT/DELETE /applications/:name`
   (owner only). `POST /tasks` now needs a registered application: it takes `request`
   (required) and, with the owner's token, `application`; it no longer takes

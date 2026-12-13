@@ -155,14 +155,25 @@ the program in a file, for example `bazi.json`:
 ./ccaas add-app bazi.json
 ```
 
-That prints the application's key once. The program sends it with every call:
+That prints the application's key once. Each request is charged to one of the
+program's own end users, named by any id the program gives them (the **user token**).
+A user starts with no credit, so give them some:
+
+```bash
+./ccaas topup bazi u-48213 100
+```
+
+The program sends its key and the user token with every call:
 
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
   -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
-  -d '{"request":"reading","trackId":"reading-0001","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
-# {"ok":true,"trackId":"reading-0001","application":"bazi","request":"reading","credit":5,"result":"…", ...}
+  -d '{"request":"reading","userToken":"u-48213","trackId":"reading-0001","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
+# {"ok":true,"trackId":"reading-0001","request":"reading","credit":5,"charged":5,"creditLeft":95,"result":"…", ...}
 ```
+
+A request that completes costs its price; one that fails costs nothing. A user without
+enough credit is refused (`402 quota_exceeded`) before anything runs.
 
 About the domain: a call from a program on the same Mac reaches the container through
 Docker, and the server sees an address of Docker's own network for it (such as
@@ -177,9 +188,9 @@ their turn instead of failing. A later request with the same track-id continues 
 conversation. A request can be words (`text`) or a fixed format (`input`, any JSON);
 how it is treated is the registered request's `systemPrompt`. Each application's
 track-ids and files are its own. Every task is also a session, so you can open it in
-the web page. See [Applications](docs/API.md#applications) and
-[Tasks by track-id](docs/API.md#tasks-by-track-id). The whole plan, with the quota
-manager and the dispatch manager that come next, is in [docs/DESIGN.md](docs/DESIGN.md).
+the web page. See [Applications](docs/API.md#applications), [Quotas](docs/API.md#quotas) and
+[Tasks by track-id](docs/API.md#tasks-by-track-id). The whole plan, with the dispatch
+manager that comes next, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Commands
 

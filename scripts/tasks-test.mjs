@@ -37,7 +37,7 @@ const definition = { domain: ["*"], models: [model, "no-such-model-for-the-tasks
 async function call(method, path, { token = owner, body, headers = {} } = {}) {
   if (path.startsWith("/tasks")) {
     if (token === owner) path += `${path.includes("?") ? "&" : "?"}application=${APP}`;
-    if (method === "POST") body = { request: "ask", ...body };
+    if (method === "POST") body = { request: "ask", userToken: "tester", ...body };
   }
   const res = await fetch(`${API}${path}`, {
     method,
@@ -56,6 +56,8 @@ try {
   const registered = await call("POST", "/applications", { body: { name: APP, ...definition } });
   if (registered.status !== 201) throw new Error(`could not register the test application: ${JSON.stringify(registered.body)}`);
   made.app = APP;
+  // Every request is charged to an end user of the application; the test's user gets plenty.
+  await call("POST", "/quotas", { body: { application: APP, userToken: "tester", credits: 1000 } });
 
   section("One request, one reply, both with the track-id");
   let r = await call("POST", "/tasks", { body: { text: "hi" } });
@@ -160,6 +162,7 @@ try {
   section("Track-ids of different applications are apart");
   const t = await call("POST", "/applications", { body: { name: `${APP}-b`, ...definition } });
   if (t.status === 201) made.other = `${APP}-b`;
+  await call("POST", "/quotas", { body: { application: `${APP}-b`, userToken: "tester", credits: 1000 } });
   made.secret = t.body.key;
   made.clientTracks.add(a);
   r = await task(a, { text: "Which code word did I ask you to remember? If you were never told one, reply with exactly: none" }, { token: made.secret });
