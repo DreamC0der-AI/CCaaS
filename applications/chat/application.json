@@ -1,0 +1,15 @@
+{
+  "name": "chat-demo",
+  "title": "Chat demo (the example application in applications/chat)",
+  "domain": ["127.0.0.1", "::1", "172.16.0.0/12"],
+  "models": ["claude-haiku-5-5"],
+  "requests": {
+    "chat": {
+      "credit": 1,
+      "systemPrompt": "You are the assistant of a small chat demo. Answer the user's message helpfully and briefly, in the language they write in. You have no tools: do not offer to read files, browse the web or run code.",
+      "tools": [],
+      "subAgents": false,
+      "limits": { "modelCalls": 3, "costUsd": 0.05, "minutes": 2 }
+    }
+  }
+}

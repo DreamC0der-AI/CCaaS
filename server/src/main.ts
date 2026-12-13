@@ -171,6 +171,11 @@ const SECURITY_HEADERS = {
 
 function serveStatic(res: ServerResponse, path: string): void {
   // The console is at /, each application that comes with CCaaS in a folder of its own under /apps.
+  // The owner's session page was at /apps/chat before it was named the workbench.
+  if (path === "/apps/chat" || path === "/apps/chat/") {
+    res.writeHead(302, { Location: "/apps/workbench/", ...SECURITY_HEADERS });
+    return void res.end();
+  }
   const rel = normalize(path.endsWith("/") ? `${path}index.html` : path);
   const file = join(config.webDir, rel);
   if (file.startsWith(config.webDir) && existsSync(file) && statSync(file).isDirectory()) {
