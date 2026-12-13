@@ -9,7 +9,7 @@
 //
 // What is set aside lives in memory only. When the server stops, running requests stop
 // with it, and what was set aside for them is simply not spent.
-import { balanceOf, changeBalance, listBalances, type LedgerEntry, readLedger as readLedgerRows } from "./db.js";
+import { balanceOf, changeBalance, DuplicatePayment, listBalances, type LedgerEntry, readLedger as readLedgerRows } from "./db.js";
 
 export type { LedgerEntry } from "./db.js";
 
@@ -46,16 +46,30 @@ export function listQuotas(application?: string, userToken?: string): Quota[] {
  * Adds credit to a balance, or with a number below 0 takes some back. A balance does
  * not go below zero, nor below what is set aside for running requests.
  */
-export function topUp(application: string, userToken: string, credits: number, source: string, note?: string): Quota {
+export function topUp(application: string, userToken: string, credits: number, source: string, note?: string, paymentId?: string): Quota {
   if (!Number.isSafeInteger(credits) || credits === 0) throw new QuotaError(400, "credits must be a whole number, not 0", "invalid_quota");
   const held = reserved.get(pair(application, userToken)) ?? 0;
   // Checked against the balance as it is inside the transaction that changes it.
-  changeBalance({ kind: "topup", application, userToken, credits, source, note }, (balance) => {
+  changeBalance({ kind: "topup", application, userToken, credits, source, note, paymentId }, (balance) => {
     const next = balance + credits;
     if (next > MAX_BALANCE) throw new QuotaError(400, `a balance cannot be more than ${MAX_BALANCE}`, "invalid_quota");
     if (next < held) throw new QuotaError(409, `only ${balance - held} credits can be taken back: the balance is ${balance}${held ? `, and ${held} are set aside for running requests` : ""}`, "not_enough_credit", { application, userToken, balance, reserved: held, available: balance - held });
   });
   return describe(application, userToken);
+}
+
+/**
+ * A top-up for a payment the application took. A payment counts once: sent again for
+ * the same user and credits (a retry after a lost answer) it changes nothing and says
+ * so; sent again for anything else it is refused.
+ */
+export function topUpForPayment(application: string, userToken: string, credits: number, paymentId: string, source: string, note?: string): { quota: Quota; duplicate: boolean } {
+  try { return { quota: topUp(application, userToken, credits, source, note, paymentId), duplicate: false }; }
+  catch (err) {
+    if (!(err instanceof DuplicatePayment)) throw err;
+    if (err.entry.userToken === userToken && err.entry.credits === credits) return { quota: describe(application, userToken), duplicate: true };
+    throw new QuotaError(409, `the payment ${JSON.stringify(paymentId)} was counted before, for another user or another number of credits`, "payment_id_used");
+  }
 }
 
 /** A request's credit, set aside. Settle it once: `spend` when the request finished well, `giveBack` otherwise. */

@@ -45,6 +45,8 @@ export interface Application {
   enabled: boolean;
   /** The client token that is this application's key. */
   tokenId: string;
+  /** The client token that is its top-up key, when it has one: a key that can add credit after a payment and do nothing else. */
+  topupTokenId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -83,6 +85,19 @@ function save(): void {
 export const listApplications = (): Application[] => load();
 export const getApplication = (name: string): Application | undefined => load().find((a) => a.name === name);
 export const applicationOfToken = (tokenId: string): Application | undefined => load().find((a) => a.tokenId === tokenId);
+/** The application a token is the top-up key of. */
+export const topupApplicationOfToken = (tokenId: string): Application | undefined => load().find((a) => a.topupTokenId === tokenId);
+
+/** Sets or removes an application's top-up key. Returns the token it had before, for the caller to revoke. */
+export function setTopupToken(name: string, tokenId: string | undefined): string | undefined {
+  const app = getApplication(name);
+  if (!app) throw new RegistryError(404, "no such application", "application_not_found");
+  const before = app.topupTokenId;
+  if (tokenId) app.topupTokenId = tokenId; else delete app.topupTokenId;
+  app.updatedAt = new Date().toISOString();
+  save();
+  return before;
+}
 
 export function checkedName(v: unknown): string {
   if (typeof v !== "string" || !NAME.test(v)) throw bad("name is required: 1 to 40 small letters, digits or . _ - , starting with a letter or digit");

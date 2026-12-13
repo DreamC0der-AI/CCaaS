@@ -300,7 +300,21 @@ How a request is charged:
 | Call | Body | Result |
 | --- | --- | --- |
 | `GET /quotas` | | `{ quotas: [Quota] }`: every pair that has a balance. `?application=` and `?userToken=` narrow it |
-| `POST /quotas` | `{ application, userToken, credits, note? }` | Owner only. Adds `credits` (a whole number) to the balance; a number below 0 takes credit back. `{ quota }`. `404 application_not_found`, `400 invalid_quota`, `400 invalid_user_token`; `409 not_enough_credit` when more would be taken back than is available |
+| `POST /quotas` | `{ application, userToken, credits, note?, paymentId? }` | Owner only. Adds `credits` (a whole number) to the balance; a number below 0 takes credit back. `{ quota }`. `404 application_not_found`, `400 invalid_quota`, `400 invalid_user_token`; `409 not_enough_credit` when more would be taken back than is available |
+| `POST /quotas` with a top-up key | `{ userToken, credits, paymentId, note? }` | The application's own server, after it took a payment. Adds `credits` (a whole number above 0) for a user of the key's application. `paymentId` (1 to 200 characters, the payment's id at the payment provider) is required and counts once per application: `{ quota, duplicate: false }` the first time, `{ quota, duplicate: true }` with nothing added when the same payment is sent again for the same user and credits, `409 payment_id_used` when it is sent for anything else. `400 payment_id_required`, `400 invalid_quota`, `403 topup_only` for another application |
+| `POST /applications/:name/topup-key` | | Owner only. Makes the application's top-up key: `201 { application, key }`, the key shown this once. Making one again replaces the one before, which stops working |
+| `DELETE /applications/:name/topup-key` | | Owner only. Removes it |
+
+**The top-up key.** An application has two keys with two jobs. Its application key sends
+tasks and can never add credit, so a task key that leaks cannot make credit. Its top-up
+key adds credit and reads its application's balances and ledger, and can do nothing
+else (`403 topup_only`): no tasks, no sessions. It is held to the application's domain
+and on/off switch like the application key. Only the application's server should hold
+it. The flow: the user pays in the application, the payment provider confirms to the
+application's server, and that server calls `POST /quotas` with the top-up key and the
+payment's id. Because a payment counts once, the server can safely send the call again
+when it did not get an answer. The ledger line is a `topup` with `source: "payment"`
+and the `paymentId`. Taking credit back (a refund) is the owner's, by hand.
 | `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first. `?application=`, `?userToken=`, `?limit=` (default 100, at most 1000) |
 
 The owner sees and tops up everything. An application's key may read `GET /quotas` and

@@ -302,6 +302,12 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 
 `./ccaas down` keeps them. `docker compose down -v` deletes them.
 
+**Top-ups after a payment.** `./ccaas topup-key <application>` (or "Top-up key" in the
+console) makes a second key for an application. The application's own server uses it to
+add credit once a user has paid: `POST /api/v1/quotas` with `{ userToken, credits,
+paymentId }`. A payment id counts once, and the key can do nothing but top up and read
+balances. `node scripts/topup-test.mjs http://localhost:8787 "$(./ccaas token)"` checks it.
+
 **The database.** Credit balances, the credit ledger and the record of runs are in one
 SQLite file, `/data/ccaas.db` (Node's built-in SQLite, no extra service). A balance and
 the ledger line that explains it are written in one transaction, so after a crash both
