@@ -98,6 +98,26 @@ case "${1:-help}" in
     fi
     api DELETE "/tokens/$2"
     ;;
+  apps)
+    # The registered applications: the programs that may send tasks.
+    need_docker; api GET /applications ;;
+  add-app|set-app)
+    # ./ccaas add-app bazi.json        registers the application the file describes; its key is printed once.
+    # ./ccaas set-app bazi bazi.json   replaces the definition of one that exists; name and key stay.
+    need_docker
+    [ "$1" = set-app ] && { name="${2:-}"; shift; } || name=""
+    if [ ! -f "${2:-}" ] || { [ "$1" = set-app ] && ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; }; then
+      echo "Usage: ./ccaas add-app <file.json>   or   ./ccaas set-app <name> <file.json>   (see docs/API.md, Applications)" >&2; exit 1
+    fi
+    if [ "$1" = set-app ]; then api PUT "/applications/$name" "$(cat "$2")"; else api POST /applications "$(cat "$2")"; fi
+    ;;
+  remove-app)
+    need_docker
+    if ! printf '%s' "${2:-}" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then
+      echo "Usage: ./ccaas remove-app <name>   (the name from ./ccaas apps)" >&2; exit 1
+    fi
+    api DELETE "/applications/$2"
+    ;;
   new-token)
     # Throw away the generated token and make a new one (logs every browser out).
     need_docker
@@ -143,6 +163,10 @@ Usage: ./ccaas <command>
   tokens           list the client tokens (one per program that uses the API)
   add-token <name> make a token for a client; it is printed once
   revoke-token <id>  end a client's token
+  apps             list the registered applications (the programs that may send tasks)
+  add-app <file.json>         register an application; its key is printed once
+  set-app <name> <file.json>  replace an application's definition
+  remove-app <name>           remove an application; its key stops working
   claude [args]    run an interactive Claude Code in the container
   shell            open a shell in the container, as Claude's user
   build-multiarch [image:tag]   build for amd64 + arm64, pushing if a tag is given

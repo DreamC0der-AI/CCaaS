@@ -1,6 +1,7 @@
 # CCaaS: the new definition (proposal)
 
-Status: **proposal, nothing in this document is built yet.** Second version, with the
+Status: **agreed by the owner on 2026-12-13. Step 1 of the build order, the application
+registry, is built** (see [API.md](API.md#applications)); the rest is not yet. Second version, with the
 owner's answers of 2026-12-13 worked in: end users are counted per program, the
 application domain is a filter on where calls come from, requests are agent runs,
 quota is topped up by hand for now with payment later, and API cost is simulated from
@@ -75,7 +76,7 @@ An application is one of your programs. You register it once, with the owner tok
 {
   "name": "bazi",
   "title": "BaZi fortune telling",
-  "domain": ["127.0.0.1"],                // local use: IP addresses. Deployed: ["bazi.example.com"]
+  "domain": ["172.16.0.0/12"],            // local use: IP addresses. Deployed: ["bazi.example.com"]
   "models": ["claude-haiku-5-5", "claude-fable-5-2"],   // allowed models; the first is the default
   "requests": {                           // allowed requests
     "reading": {
@@ -124,10 +125,10 @@ Two honest limits of this filter, and what the design does about them:
 - A program that is not a browser can write any `Origin` it likes, and addresses can be
   shared. So the domain is a filter, not a proof of identity. The **application key**
   stays as the proof: a call needs both the right key and the right place.
-- On this Mac, the container sits behind Docker, so calls from every program on the Mac
-  may all arrive from one and the same address. I will check what the server really
-  sees when building this; if it is one address, the local filter can only say "from
-  this Mac", and the application key tells the programs apart.
+- On this Mac, the container sits behind Docker, and calls from every program on the
+  Mac arrive from one address of Docker's own network (checked: `172.19.0.1` in a test
+  container). So locally the filter can only say "from this Mac" (register
+  `172.16.0.0/12`), and the application key tells the programs apart.
 
 ## 2. Quota manager
 

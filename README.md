@@ -135,20 +135,51 @@ A program that wants Claude Code to work on many things at once sends each piece
 work with a name of its own choosing, a **track-id**, and gets the answer back with the
 same track-id:
 
+The program has to be registered first, in the **application registry**: where its
+calls may come from (its domain), which models it may use, and which requests it may
+make, each with a price in credits. A call that is not registered is refused. Describe
+the program in a file, for example `bazi.json`:
+
+```json
+{
+  "name": "bazi",
+  "domain": ["172.16.0.0/12"],
+  "models": ["claude-haiku-5-5"],
+  "requests": {
+    "reading": { "credit": 5, "systemPrompt": "Each request is a birth time. Reply with the reading as JSON." }
+  }
+}
+```
+
+```bash
+./ccaas add-app bazi.json
+```
+
+That prints the application's key once. The program sends it with every call:
+
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
-  -H "Authorization: Bearer $(./ccaas token)" -H "Content-Type: application/json" \
-  -d '{"trackId":"reading-0001","text":"What is 19 + 23? Reply with the number only."}'
-# {"ok":true,"trackId":"reading-0001","result":"42", ...}
+  -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
+  -d '{"request":"reading","trackId":"reading-0001","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
+# {"ok":true,"trackId":"reading-0001","application":"bazi","request":"reading","credit":5,"result":"…", ...}
 ```
+
+About the domain: a call from a program on the same Mac reaches the container through
+Docker, and the server sees an address of Docker's own network for it (such as
+`172.19.0.1`), not `127.0.0.1`. That address can change when the container is made
+anew, so for local use register Docker's range, `172.16.0.0/12`. With the port bound
+to this machine (the default), that means "from this Mac". A refused call says which
+address it came from. For a deployed program, register its domain name instead. `"*"`
+allows any place.
 
 Different track-ids run in parallel, five at a time by default; more than that wait
 their turn instead of failing. A later request with the same track-id continues that
-conversation. A request can be words (`text`) or a fixed format (`input`, any JSON),
-with a `systemPrompt` that says how to treat it. Give each program a token of its own
-(`./ccaas add-token <name>`): its track-ids and files are then its own. Every task is
-also a session, so you can open it in the web page. See
-[Tasks by track-id](docs/API.md#tasks-by-track-id).
+conversation. A request can be words (`text`) or a fixed format (`input`, any JSON);
+how it is treated is the registered request's `systemPrompt`. Each application's
+track-ids and files are its own. Every task is also a session, so you can open it in
+the web page. See [Applications](docs/API.md#applications) and
+[Tasks by track-id](docs/API.md#tasks-by-track-id). The whole plan, with the quota
+manager and the dispatch manager that come next, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Commands
 
@@ -188,6 +219,7 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Mode for new sessions. `default` asks before tool calls. Also `acceptEdits`, `dontAsk`, `plan` |
 | `CCAAS_MAX_CONCURRENT_TURNS` | `5` | Turns that may run at once, over all sessions and tasks. A running turn takes roughly 200 to 400 MB of the container's memory (`CCAAS_MEMORY`), more when it runs tools |
 | `CCAAS_MAX_QUEUED_TASKS` | `100` | Requests to `POST /tasks` that may wait for a free place |
+| `CCAAS_TRUSTED_PROXIES` | none | Addresses or ranges of proxies in front of the server (Caddy), separated by commas. Only from these is `X-Forwarded-For` believed when an application's domain is checked |
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
 | `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |
 | `CCAAS_MEMORY` / `CCAAS_CPUS` | `4g` / `2` | Container limits |

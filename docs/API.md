@@ -4,9 +4,9 @@ This is the contract between the CCaaS server and its clients. The web page that
 with CCaaS uses exactly this API and nothing else, so anything the page does, another
 client (a second front end, a CLI, another agent) can do too.
 
-Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) ·
+Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) · [Applications](#applications) ·
 [Other origins (CORS)](#other-origins-cors) · [Status](#status) ·
-[Sessions](#sessions) · [Turns](#turns) · [Events](#events) · [Event stream (SSE)](#event-stream-sse) ·
+[Sessions](#sessions) · [Turns](#turns) · [Tasks by track-id](#tasks-by-track-id) · [Events](#events) · [Event stream (SSE)](#event-stream-sse) ·
 [Tool approvals](#tool-approvals) · [Files](#files) · [Git](#git) · [Usage](#usage) ·
 [Client flows](#client-flows) · [Limits](#limits) · [Known rough edges](#known-rough-edges)
 
@@ -187,6 +187,83 @@ If the Claude account is a subscription (a Claude Code login), mind Anthropic's 
 before giving tokens to other people: a subscription login is for its owner's own use
 of Claude Code. For clients that act for others, use an API key (`ANTHROPIC_API_KEY`),
 which the gateway handles the same way.
+
+## Applications
+
+The application registry: the programs that may send [tasks](#tasks-by-track-id), and
+what each may ask for. A task call that is not registered is refused before anything
+runs. Only the owner can call these (`403 owner_required` otherwise).
+
+```jsonc
+// Application
+{
+  "name": "bazi",                    // 1 to 40 small letters, digits or . _ - ; cannot be changed
+  "title": "BaZi fortune telling",   // optional
+  "domain": ["172.16.0.0/12"],       // where calls may come from; see below
+  "models": ["claude-haiku-5-5", "claude-fable-5-2"],   // the models it may use; the first is the default
+  "requests": {                      // the requests it may make, by name
+    "reading": {
+      "credit": 5,                   // required: the price of one call, a whole number from 0
+      "systemPrompt": "…",           // optional: how the request is treated and its reply shaped
+      "model": "claude-haiku-5-5",   // optional: the model when the caller names none
+      "tools": ["Read", "Write"],    // optional: the tools the agent may use
+      "subAgents": false,            // optional
+      "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }   // optional
+    }
+  },
+  "enabled": true,                   // false switches the application off without removing it
+  "tokenId": "tok_…", "createdAt": "…", "updatedAt": "…"   // set by the server
+}
+```
+
+`credit`, `tools`, `subAgents` and `limits` are kept and returned now. Credit is charged
+by the quota manager and tools and limits are enforced by the dispatch manager, which
+are the next steps of [the design](DESIGN.md); until then a registered request runs
+with all tools and the server's own time limit.
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /applications` | | `{ applications: [Application] }` |
+| `POST /applications` | `{ name, title?, domain, models, requests, enabled? }` | `201 { application, key }`. `key` is the application's key, to send as `Authorization: Bearer`; it is shown this once. `400 invalid_application` says what is wrong with the definition; `409 name_taken`. At most 100 applications |
+| `GET /applications/:name` | | `{ application }`, or `404 application_not_found` |
+| `PUT /applications/:name` | `{ title?, domain, models, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition |
+| `DELETE /applications/:name` | | `{ ok: true }`. The key stops working at once. The application's tasks stay as sessions, for the owner to look at or delete |
+
+The same from the machine that runs CCaaS: `./ccaas apps`, `./ccaas add-app <file.json>`,
+`./ccaas set-app <name> <file.json>`, `./ccaas remove-app <name>`.
+
+**The key.** An application's key is a [client token](#client-tokens) named
+`app:<name>`; `GET /tokens` shows it with `application`. It cannot be revoked on its
+own (`409 application_key`): delete the application. A key does one thing: it sends
+tasks and reads what they made. Its other calls that are not a `GET` answer
+`403 tasks_only`, so a program cannot open a free session next to its registered
+requests. `GET /whoami` answers `{ client, application }`, with the application's name
+for a key and `null` otherwise.
+
+**The domain** is a filter on where an application's calls may come from. Each entry
+of the list is one of:
+
+- an IP address (`203.0.113.7`) or an address range (`10.0.0.0/8`): the call must
+  arrive from it;
+- a domain name (`bazi.example.com`, without `http://` and without a port): the call
+  must come from a browser page of that domain (its `Origin`), or arrive from an
+  address the name points to. Pages of a registered domain may also call the API from
+  the browser, as if their origin were in [`CCAAS_CORS_ORIGINS`](#other-origins-cors);
+- `"*"`: any place.
+
+A call from elsewhere answers `403 domain_not_allowed`, and the message names the
+address it came from. Three things to know:
+
+- A program that is not a browser can write any `Origin`. The domain is a filter, not
+  a proof of who calls; the key is the proof, and a call needs both.
+- Behind Docker's port forwarding the server sees an address of Docker's own network
+  for calls from the machine itself (such as `172.19.0.1`), the same for every program
+  on it, and it can change when the container is made anew. For local use register
+  Docker's range, `172.16.0.0/12`. Locally the domain therefore says "from this
+  machine", and the key tells the programs apart.
+- Behind a proxy (Caddy) every call arrives from the proxy. Name the proxy in
+  `CCAAS_TRUSTED_PROXIES` (addresses or ranges, separated by commas); from those, the
+  address in `X-Forwarded-For` is used. From anyone else that header is ignored.
 
 ## Other origins (CORS)
 
@@ -419,29 +496,53 @@ working folder are not put back.
 For a program that hands Claude Code pieces of work and wants each answer back with
 the name it gave the work. The program picks a **track-id** for each piece of work and
 sends requests with it; every reply carries the same track-id. Different track-ids
-run in parallel. It is a shorter way to use sessions: a task is a session that is
-found by its track-id, so everything else in this document (events, files, the web
-page) works on it too.
+run in parallel. A task is a session that is found by its track-id, so reading its
+events and files works as for any session.
+
+Tasks come from [registered applications](#applications) only. The program calls with
+its application's key and names one of the application's requests.
 
 `POST /tasks`
 
 ```jsonc
 {
+  "request": "reading",             // required: one of the application's requests
   "trackId": "bazi-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
   "text": "…",                      // a question or instruction in words
   "input": { "birth": "1990-05-17T08:30", "sex": "f" },  // or a request in a fixed format: any JSON
-  "systemPrompt": "…",              // optional: how to treat requests and shape replies
-  "model": "claude-fable-5-2",      // optional
-  "permissionMode": "bypassPermissions", // optional
+  "model": "claude-fable-5-2",      // optional: one of the application's models
   "fresh": false,                   // optional: true starts this track-id over
-  "wait": true                      // optional: false answers at once (202)
+  "wait": true,                     // optional: false answers at once (202)
+  "application": "bazi"             // only with the owner's token: which application the call is for
 }
 ```
 
 `text`, `input` or both are required; `input` is given to Claude as JSON after the
-text. The track-id may also be sent as the `X-Track-Id` header. `systemPrompt`,
-`model` and `permissionMode` are kept with the task and apply to later requests too,
-until sent again.
+text. The track-id may also be sent as the `X-Track-Id` header.
+
+The call is checked against the registry first, in this order, and refused before a
+task exists:
+
+| Refusal | When |
+| --- | --- |
+| `400 application_required` | the owner's token without `application` |
+| `403 application_not_registered` | the token is not an application's key, or the owner named an application that does not exist |
+| `403 application_disabled` | the application is switched off |
+| `403 domain_not_allowed` | the call does not come from a place in the application's domain |
+| `403 request_not_allowed` | `request` is missing or is not one of the application's requests |
+| `403 model_not_allowed` | `model` is not one of the application's models |
+| `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
+
+How the request runs is the registry's word: the system prompt of the registered
+request, and the model the caller named, else the request's `model`, else the
+application's first model. A track-id may be continued with another request of the
+same application; that request then runs by its own definition.
+
+With the owner's token the same calls work for any application, named as `application`
+in the body of `POST /tasks` and as `?application=<name>` on the others; they are held
+to the application's domain like the application's own. `GET /tasks` without it lists
+the tasks of every application. `GET` and `DELETE /tasks/:trackId` without it reach
+tasks made with the owner's token before there was a registry.
 
 The answer, when the request has finished:
 
@@ -449,6 +550,10 @@ The answer, when the request has finished:
 {
   "ok": true,
   "trackId": "bazi-2026-000123",
+  "application": "bazi",
+  "request": "reading",
+  "credit": 5,                // the registered price of this request
+  "model": "claude-haiku-5-5",
   "result": "…",              // Claude's final text
   "outcome": "completed",
   "created": true,            // this request started the task; false: it went on with it
@@ -483,8 +588,8 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
   for a place, the request is dropped, and once it runs it runs to the end. With
   `wait: false` the call answers `202 { ok, trackId, sessionId, created, status: "accepted" }`
   at once and the result is read with `GET /tasks/:trackId`.
-- **Whose track-id.** A track-id is the caller's own: the owner and each client token
-  have their own, so the same track-id under two tokens names two tasks.
+- **Whose track-id.** A track-id is the application's own, so the same track-id under
+  two applications names two tasks.
 
 | Call | Result |
 | --- | --- |
@@ -494,18 +599,20 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
 
 ```jsonc
 // Task
-{ "trackId": "bazi-2026-000123", "sessionId": "8c1f…", "status": "idle",   // or "running"
+{ "trackId": "bazi-2026-000123", "application": "bazi", "request": "reading",   // the request it last made
+  "sessionId": "8c1f…", "status": "idle",   // or "running"
   "turns": 2, "model": "claude-fable-5-2", "createdAt": "…", "updatedAt": "…", "totalCostUsd": 0.03,
   "last": { "outcome": "completed", "result": "…", "endedAt": "…" } }       // the last finished request, or null
 ```
 
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"},"systemPrompt":"Each request is a birth time. Reply with the reading as JSON."}'
+  -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
+  -d '{"request":"reading","trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
 ```
 
-`node scripts/tasks-test.mjs` checks all of this with real turns. `node scripts/trackid-test.mjs`
+`node scripts/registry-test.mjs` checks the registry's refusals (with `--turns`, also a
+registered request running). `node scripts/tasks-test.mjs` checks all of this with real turns. `node scripts/trackid-test.mjs`
 checks the track-id rule alone: continuing, starting with nothing, `fresh`, five track-ids
 at once that must not see each other, a deleted track-id, and (with
 `--restart="./ccaas restart"`) a restart of the server.
@@ -811,6 +918,19 @@ Things a client author should know about the current version:
 
 **Unreleased**
 
+- **The application registry.** `GET/POST /applications`, `GET/PUT/DELETE /applications/:name`
+  (owner only). `POST /tasks` now needs a registered application: it takes `request`
+  (required) and, with the owner's token, `application`; it no longer takes
+  `systemPrompt` or `permissionMode` (`400 set_by_registry`), and `model` must be one
+  of the application's. A client token that is not an application's key can no longer
+  send tasks. Replies and tasks carry `application`, `request`; replies also `credit`
+  and `model`. An application's key reaches tasks and `GET` calls only
+  (`403 tasks_only`). `GET /tokens` entries have `application`; `GET /whoami` has
+  `application`. New setting `CCAAS_TRUSTED_PROXIES`. New error codes
+  `invalid_application`, `application_not_found`, `application_required`,
+  `application_not_registered`, `application_disabled`, `domain_not_allowed`,
+  `request_not_allowed`, `model_not_allowed`, `set_by_registry`, `tasks_only`,
+  `application_key`, `too_many_applications`.
 - Tasks by track-id: `POST /tasks`, `GET /tasks`, `GET/DELETE /tasks/:trackId`. Sessions
   have `trackId`; `prompt` and `turn_end` events of a task carry it. New error codes
   `invalid_track_id`, `task_not_found`, `queue_full`.

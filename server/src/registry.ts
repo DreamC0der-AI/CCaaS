@@ -1,0 +1,307 @@
+// The application registry: the programs that may send tasks, and what each may ask
+// for. An application has a domain (where its calls may come from), the models it may
+// use and its requests, each with a price in credits. A task call that does not fit is
+// refused before anything runs. See docs/DESIGN.md.
+//
+// An application's key is a client token: it says which program is calling, and the
+// application's tasks run in that token's space.
+import { lookup } from "node:dns/promises";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
+import { BlockList, isIP } from "node:net";
+import { join } from "node:path";
+import { config } from "./config.js";
+
+export class RegistryError extends Error {
+  constructor(public status: number, message: string, public code: string) { super(message); }
+}
+const bad = (message: string) => new RegistryError(400, message, "invalid_application");
+
+/** Limits of one run. Kept with the request now; the dispatch manager will enforce them. */
+export interface RequestLimits { modelCalls?: number; costUsd?: number; minutes?: number }
+
+/** One request an application may make. */
+export interface RequestDef {
+  /** The price of one call, in credits. */
+  credit: number;
+  /** How the request is treated and its reply shaped. The caller cannot send one of its own. */
+  systemPrompt?: string;
+  /** The model when the caller names none. Unset: the application's first model. */
+  model?: string;
+  /** The tools the agent may use. Unset: not restricted yet. */
+  tools?: string[];
+  subAgents?: boolean;
+  limits?: RequestLimits;
+}
+
+export interface Application {
+  name: string;
+  title?: string;
+  /** Where calls may come from: IP addresses, address ranges (10.0.0.0/8), domain names, or "*" for anywhere. */
+  domain: string[];
+  /** The models the application may use. The first is its default. */
+  models: string[];
+  requests: Record<string, RequestDef>;
+  enabled: boolean;
+  /** The client token that is this application's key. */
+  tokenId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const MAX_APPLICATIONS = 100;
+const NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+const MODEL = /^[\w.\-\[\]:]{1,100}$/;
+const HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+const file = () => join(config.dataDir, "applications.json");
+let apps: Application[] | undefined;
+
+function load(): Application[] {
+  if (!apps) {
+    let text: string | undefined;
+    try { text = readFileSync(file(), "utf8"); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    if (text === undefined) apps = [];
+    else {
+      // A registry that cannot be read must not count as empty and be written over.
+      let parsed: unknown;
+      try { parsed = JSON.parse(text); } catch { /* reported below */ }
+      if (!Array.isArray(parsed)) throw new RegistryError(500, `${file()} cannot be read: it is the application registry. Restore it or remove it.`, "registry_unavailable");
+      apps = parsed as Application[];
+    }
+  }
+  return apps;
+}
+
+function save(): void {
+  writeFileSync(file() + ".tmp", JSON.stringify(apps, null, 2), { mode: 0o600 });
+  renameSync(file() + ".tmp", file());
+}
+
+export const listApplications = (): Application[] => load();
+export const getApplication = (name: string): Application | undefined => load().find((a) => a.name === name);
+export const applicationOfToken = (tokenId: string): Application | undefined => load().find((a) => a.tokenId === tokenId);
+
+export function checkedName(v: unknown): string {
+  if (typeof v !== "string" || !NAME.test(v)) throw bad("name is required: 1 to 40 small letters, digits or . _ - , starting with a letter or digit");
+  return v;
+}
+
+// ---------- reading a definition ----------
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function subnet(entry: string): { address: string; prefix: number; family: "ipv4" | "ipv6" } | undefined {
+  const i = entry.indexOf("/");
+  if (i < 0) return undefined;
+  const address = entry.slice(0, i);
+  const prefix = Number(entry.slice(i + 1));
+  const version = isIP(address);
+  if (!version || !/^\d{1,3}$/.test(entry.slice(i + 1)) || prefix > (version === 4 ? 32 : 128)) return undefined;
+  return { address, prefix, family: version === 4 ? "ipv4" : "ipv6" };
+}
+
+function checkedDomain(v: unknown): string[] {
+  const list = typeof v === "string" ? [v] : v;
+  if (!Array.isArray(list) || !list.length || list.length > 50) throw bad("domain is required: a list of IP addresses, address ranges (10.0.0.0/8), domain names, or \"*\" for anywhere");
+  return [...new Set(list.map((raw) => {
+    const entry = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (entry === "*" || isIP(entry) || subnet(entry) || (HOST.test(entry) && !/^[\d.]+$/.test(entry))) return entry;
+    throw bad(`domain: ${JSON.stringify(raw)} is not an IP address, an address range, a domain name or "*". A domain name is written without http:// and without a port`);
+  }))];
+}
+
+function checkedModels(v: unknown): string[] {
+  if (!Array.isArray(v) || !v.length || v.length > 50 || v.some((m) => typeof m !== "string" || !MODEL.test(m))) {
+    throw bad("models is required: a list of model ids, the default first");
+  }
+  return [...new Set(v as string[])];
+}
+
+const positive = (v: unknown, what: string, whole: boolean): number | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || (whole && !Number.isInteger(v))) throw bad(`${what} must be a ${whole ? "whole " : ""}number above 0`);
+  return v;
+};
+
+function checkedRequest(name: string, v: unknown, models: string[]): RequestDef {
+  const at = `requests.${name}`;
+  if (!isObject(v)) throw bad(`${at} must be an object`);
+  const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "limits"];
+  const extra = Object.keys(v).find((k) => !known.includes(k));
+  if (extra) throw bad(`${at}.${extra} is not a setting of a request (${known.join(", ")})`);
+  if (typeof v.credit !== "number" || !Number.isInteger(v.credit) || v.credit < 0 || v.credit > 1_000_000) throw bad(`${at}.credit is required: the price of one call, a whole number from 0`);
+  const def: RequestDef = { credit: v.credit };
+  if (v.systemPrompt !== undefined && v.systemPrompt !== null) {
+    if (typeof v.systemPrompt !== "string" || v.systemPrompt.length > 20_000) throw bad(`${at}.systemPrompt must be text of up to 20000 characters`);
+    if (v.systemPrompt.trim()) def.systemPrompt = v.systemPrompt.trim();
+  }
+  if (v.model !== undefined && v.model !== null) {
+    if (typeof v.model !== "string" || !models.includes(v.model)) throw bad(`${at}.model must be one of the application's models`);
+    def.model = v.model;
+  }
+  if (v.tools !== undefined && v.tools !== null) {
+    if (!Array.isArray(v.tools) || v.tools.length > 100 || v.tools.some((t) => typeof t !== "string" || !/^[\w.()*:\- ]{1,200}$/.test(t))) throw bad(`${at}.tools must be a list of tool names`);
+    def.tools = [...new Set(v.tools as string[])];
+  }
+  if (v.subAgents !== undefined && v.subAgents !== null) {
+    if (typeof v.subAgents !== "boolean") throw bad(`${at}.subAgents must be true or false`);
+    def.subAgents = v.subAgents;
+  }
+  if (v.limits !== undefined && v.limits !== null) {
+    if (!isObject(v.limits)) throw bad(`${at}.limits must be an object`);
+    const keys = ["modelCalls", "costUsd", "minutes"];
+    const other = Object.keys(v.limits).find((k) => !keys.includes(k));
+    if (other) throw bad(`${at}.limits.${other} is not a limit (${keys.join(", ")})`);
+    const limits: RequestLimits = {
+      modelCalls: positive(v.limits.modelCalls, `${at}.limits.modelCalls`, true),
+      costUsd: positive(v.limits.costUsd, `${at}.limits.costUsd`, false),
+      minutes: positive(v.limits.minutes, `${at}.limits.minutes`, false),
+    };
+    if (Object.values(limits).some((n) => n !== undefined)) def.limits = JSON.parse(JSON.stringify(limits));
+  }
+  return def;
+}
+
+type Definition = Pick<Application, "title" | "domain" | "models" | "requests" | "enabled">;
+
+/** Checks what the owner sent for an application. Every part is required except title and enabled. */
+function checkedDefinition(body: Record<string, unknown>): Definition {
+  const known = ["name", "title", "domain", "models", "requests", "enabled"];
+  const extra = Object.keys(body).find((k) => !known.includes(k));
+  if (extra) throw bad(`${extra} is not a setting of an application (${known.join(", ")})`);
+  if (body.title !== undefined && body.title !== null && (typeof body.title !== "string" || body.title.length > 120)) throw bad("title must be text of up to 120 characters");
+  if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw bad("enabled must be true or false");
+  const models = checkedModels(body.models);
+  if (!isObject(body.requests) || !Object.keys(body.requests).length || Object.keys(body.requests).length > 100) throw bad("requests is required: at least one request, by name");
+  const requests: Record<string, RequestDef> = {};
+  for (const [name, def] of Object.entries(body.requests)) {
+    if (!NAME.test(name)) throw bad(`requests: ${JSON.stringify(name)} is not a name (small letters, digits, . _ -)`);
+    requests[name] = checkedRequest(name, def, models);
+  }
+  return {
+    title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined,
+    domain: checkedDomain(body.domain), models, requests, enabled: body.enabled !== false,
+  };
+}
+
+// ---------- changing the registry ----------
+
+/** Registers an application. `makeKey` makes its key (a client token) once the definition has passed. */
+export function createApplication(body: Record<string, unknown>, makeKey: (name: string) => string): Application {
+  const name = checkedName(body.name);
+  const def = checkedDefinition(body);
+  const list = load();
+  if (list.some((a) => a.name === name)) throw new RegistryError(409, `there is already an application named ${name}`, "name_taken");
+  if (list.length >= MAX_APPLICATIONS) throw new RegistryError(409, `no more than ${MAX_APPLICATIONS} applications`, "too_many_applications");
+  const now = new Date().toISOString();
+  const app: Application = { name, ...def, tokenId: makeKey(name), createdAt: now, updatedAt: now };
+  list.push(app);
+  save();
+  return app;
+}
+
+/** Replaces an application's definition. Its name and key stay. */
+export function replaceApplication(name: string, body: Record<string, unknown>): Application {
+  const app = getApplication(name);
+  if (!app) throw new RegistryError(404, "no such application", "application_not_found");
+  if (body.name !== undefined && body.name !== name) throw bad("an application's name cannot be changed");
+  Object.assign(app, checkedDefinition(body), { updatedAt: new Date().toISOString() });
+  save();
+  return app;
+}
+
+export function deleteApplication(name: string): Application | undefined {
+  const list = load();
+  const i = list.findIndex((a) => a.name === name);
+  if (i < 0) return undefined;
+  const [app] = list.splice(i, 1);
+  save();
+  return app;
+}
+
+// ---------- where a call comes from ----------
+
+const plain = (address: string) => (address.startsWith("::ffff:") && isIP(address.slice(7)) === 4 ? address.slice(7) : address);
+
+let proxies: BlockList | undefined;
+function trustedProxies(): BlockList {
+  if (!proxies) {
+    proxies = new BlockList();
+    for (const entry of config.trustedProxies) {
+      const net = subnet(entry);
+      if (net) proxies.addSubnet(net.address, net.prefix, net.family);
+      else if (isIP(entry)) proxies.addAddress(entry, isIP(entry) === 4 ? "ipv4" : "ipv6");
+      else console.error(`CCAAS_TRUSTED_PROXIES: ${entry} is not an address or an address range; it is not used`);
+    }
+  }
+  return proxies;
+}
+
+/**
+ * The address a request comes from. What a proxy in front says (X-Forwarded-For) is
+ * believed only when the connection itself comes from a proxy named in
+ * CCAAS_TRUSTED_PROXIES; anyone else could write that header as they like.
+ */
+export function callerAddress(req: IncomingMessage): string {
+  const peer = plain(req.socket.remoteAddress ?? "");
+  const version = isIP(peer);
+  if (version && trustedProxies().check(peer, version === 4 ? "ipv4" : "ipv6")) {
+    const said = String(req.headers["x-forwarded-for"] ?? "").split(",").map((s) => plain(s.trim())).filter(Boolean).pop();
+    if (said && isIP(said)) return said;
+  }
+  return peer;
+}
+
+// What a domain name points to, kept for five minutes (half a minute when the lookup failed).
+const resolved = new Map<string, { until: number; addresses: string[] }>();
+async function addressesOf(host: string): Promise<string[]> {
+  const hit = resolved.get(host);
+  if (hit && hit.until > Date.now()) return hit.addresses;
+  let addresses: string[] = [];
+  try { addresses = (await lookup(host, { all: true })).map((a) => plain(a.address)); } catch { /* points nowhere */ }
+  if (resolved.size > 1000) resolved.clear();
+  resolved.set(host, { until: Date.now() + (addresses.length ? 300_000 : 30_000), addresses });
+  return addresses;
+}
+
+const hostOf = (origin: string | undefined): string | undefined => {
+  if (!origin) return undefined;
+  try { return new URL(origin).hostname.toLowerCase(); } catch { return undefined; }
+};
+
+/**
+ * Whether a call may come from here for this application. An address or range in the
+ * domain list must hold the caller's address. A domain name is met by a browser page
+ * of that domain (its Origin), or by a caller whose address the name points to.
+ */
+export async function comesFromDomain(app: Application, address: string, origin: string | undefined): Promise<boolean> {
+  const version = isIP(address);
+  const family = version === 4 ? "ipv4" : "ipv6";
+  const page = hostOf(origin);
+  for (const entry of app.domain) {
+    if (entry === "*") return true;
+    const net = subnet(entry);
+    if (net) {
+      if (!version) continue;
+      const range = new BlockList();
+      range.addSubnet(net.address, net.prefix, net.family);
+      if (range.check(address, family)) return true;
+    } else if (isIP(entry)) {
+      if (!version) continue;
+      const one = new BlockList();
+      one.addAddress(entry, isIP(entry) === 4 ? "ipv4" : "ipv6");
+      if (one.check(address, family)) return true;
+    } else if (page === entry || (version && (await addressesOf(entry)).includes(address))) return true;
+  }
+  return false;
+}
+
+/** Whether a browser page of this origin belongs to a registered application, so that it may read the API's answers. */
+export function originIsRegistered(origin: string): boolean {
+  const page = hostOf(origin);
+  if (!page) return false;
+  try { return load().some((a) => a.enabled && a.domain.includes(page)); } catch { return false; }
+}

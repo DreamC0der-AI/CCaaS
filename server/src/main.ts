@@ -11,6 +11,10 @@ import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { FileError } from "./files.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
+import {
+  applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
+  originIsRegistered, RegistryError, replaceApplication, type Application,
+} from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import {
   answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, openPermissions, queuedTasks, startTurn,
@@ -182,14 +186,14 @@ function serveStatic(res: ServerResponse, path: string): void {
 function cors(req: IncomingMessage, res: ServerResponse): boolean {
   const origin = req.headers.origin;
   const preflight = req.method === "OPTIONS" && req.headers["access-control-request-method"] !== undefined;
-  const allowed = origin !== undefined && (config.corsOrigins.includes("*") || config.corsOrigins.includes(origin));
+  const allowed = origin !== undefined && (config.corsOrigins.includes("*") || config.corsOrigins.includes(origin) || originIsRegistered(origin));
   if (allowed) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");
   }
   if (!preflight) return false;
-  if (!allowed) throw new HttpError(403, "this origin is not allowed to call the API (see CCAAS_CORS_ORIGINS)", "origin_not_allowed");
+  if (!allowed) throw new HttpError(403, "this origin is not allowed to call the API (it is not in CCAAS_CORS_ORIGINS and not the domain of a registered application)", "origin_not_allowed");
   res.writeHead(204, {
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Last-Event-ID, Cache-Control",
@@ -307,12 +311,56 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   /** A client token sees and reaches the sessions of its own space; the owner all of them. */
   const visible = (s: SessionMeta) => who.kind === "owner" || s.space === who.id;
 
-  if (route === "GET /whoami") return json(res, 200, { client: who });
+  /** The application this caller's token is the key of. Such a caller sends tasks and reads what they made, nothing else. */
+  const keyOf = who.kind === "client" ? applicationOfToken(who.id) : undefined;
+  if (route === "GET /whoami") return json(res, 200, { client: who, application: keyOf?.name ?? null });
+  if (keyOf && parts[1] !== "tasks" && method !== "GET") {
+    throw new HttpError(403, "an application key sends tasks (POST /tasks) and reads their results; it cannot do this", "tasks_only");
+  }
+
+  // The application registry: which programs may send tasks, and what each may ask for. Only the owner changes it.
+  if (parts[1] === "applications") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage applications", "owner_required");
+    if (route === "GET /applications") return json(res, 200, { applications: listApplications() });
+    if (route === "POST /applications") {
+      const body = await readJson(req);
+      let key: string | undefined;
+      const application = createApplication(body, (name) => {
+        const tokenName = `app:${name}`;
+        if (listClientTokens().some((t) => t.name === tokenName)) throw new HttpError(409, `there is already a token named ${tokenName}; revoke it first`, "name_taken");
+        if (listClientTokens().length >= MAX_CLIENT_TOKENS) throw new HttpError(409, `no more than ${MAX_CLIENT_TOKENS} tokens`, "too_many_tokens");
+        const made = createClientToken(tokenName);
+        key = made.secret;
+        return made.token.id;
+      });
+      // The key is shown this once; only its hash is kept.
+      return json(res, 201, { application, key });
+    }
+    if (parts[2] && parts.length === 3) {
+      let name: string;
+      try { name = checkedName(decodeURIComponent(parts[2])); } catch { throw new HttpError(404, "no such application", "application_not_found"); }
+      if (method === "GET") {
+        const application = getApplication(name);
+        if (!application) throw new HttpError(404, "no such application", "application_not_found");
+        return json(res, 200, { application });
+      }
+      if (method === "PUT") return json(res, 200, { application: replaceApplication(name, await readJson(req)) });
+      if (method === "DELETE") {
+        const gone = deleteApplication(name);
+        if (!gone) throw new HttpError(404, "no such application", "application_not_found");
+        // Its key stops working with it. Its tasks stay, for the owner to look at or delete.
+        revokeClientToken(gone.tokenId);
+        stopWorker(gone.tokenId);
+        return json(res, 200, { ok: true });
+      }
+    }
+    throw new HttpError(404, "not found");
+  }
 
   // Client tokens: one per named client. Only the owner makes, lists and revokes them.
   if (parts[1] === "tokens") {
     if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage tokens", "owner_required");
-    if (route === "GET /tokens") return json(res, 200, { tokens: listClientTokens() });
+    if (route === "GET /tokens") return json(res, 200, { tokens: listClientTokens().map((t) => ({ ...t, application: applicationOfToken(t.id)?.name })) });
     if (route === "POST /tokens") {
       const name = optString((await readJson(req)).name, "name")?.trim();
       if (!name || name.length > 60) throw new HttpError(400, "name is required, up to 60 characters");
@@ -322,6 +370,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, 201, createClientToken(name));
     }
     if (method === "DELETE" && parts[2] && parts.length === 3) {
+      const used = applicationOfToken(parts[2]);
+      if (used) throw new HttpError(409, `this token is the key of the application ${used.name}; delete the application instead`, "application_key");
       if (!revokeClientToken(parts[2])) throw new HttpError(404, "no such token", "token_not_found");
       stopWorker(parts[2]);
       return json(res, 200, { ok: true });
@@ -402,15 +452,34 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   // ---------- tasks: one call in, one reply out, both named by the caller's track-id ----------
   if (parts[1] === "tasks") {
-    const space = spaceOf(who);
-    const mine = (s: SessionMeta) => s.trackId !== undefined && (s.space ?? "owner") === (who.kind === "client" ? who.id : "owner");
-    const find = (trackId: string) => listSessions().find((s) => mine(s) && s.trackId === trackId);
+    // Whose tasks: the application the caller's key belongs to, or, for the owner, the one named.
+    const fromAddress = callerAddress(req);
+    const admit = async (name: unknown): Promise<Application> => {
+      let app = keyOf;
+      if (who.kind === "owner") {
+        if (typeof name !== "string" || !name) throw new HttpError(400, "application is required: the name of a registered application", "application_required");
+        app = getApplication(name);
+      }
+      if (!app) throw new HttpError(403, who.kind === "owner" ? `no application named ${String(name).slice(0, 60)} is registered` : "this token is not the key of a registered application", "application_not_registered");
+      if (!app.enabled) throw new HttpError(403, `the application ${app.name} is switched off`, "application_disabled");
+      if (!(await comesFromDomain(app, fromAddress, req.headers.origin))) {
+        throw new HttpError(403, `calls for the application ${app.name} may not come from ${fromAddress || "this address"}${req.headers.origin ? ` (origin ${String(req.headers.origin).slice(0, 200)})` : ""}`, "domain_not_allowed");
+      }
+      return app;
+    };
+    // The owner may also look at and delete tasks from before there was a registry: those have no application.
+    const named = url.searchParams.get("application");
+    const scope = route === "POST /tasks" || (who.kind === "owner" && !named) ? undefined : await admit(named);
+    const scopeId = (app: Application | undefined) => app?.tokenId ?? "owner";
+    const mine = (app: Application | undefined) => (s: SessionMeta) => s.trackId !== undefined && (s.space ?? "owner") === scopeId(app);
+    const find = (app: Application | undefined, trackId: string) => listSessions().find((s) => mine(app)(s) && s.trackId === trackId);
     const describe = (s: SessionMeta) => {
       const live = liveEvents(s.id);
       const end = live.findLast((e) => e.type === "turn_end");
       const result = live.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
       return {
-        trackId: s.trackId, sessionId: s.id, status: s.status, turns: s.turns, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
+        trackId: s.trackId, application: s.application ?? null, request: s.request ?? null,
+        sessionId: s.id, status: s.status, turns: s.turns, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
         totalCostUsd: s.totalCostUsd,
         // The last finished request of this track-id.
         last: end ? { outcome: end.outcome, result: result && result.is_error !== true && (end.seq as number) > 0 ? result.result ?? null : null, endedAt: end.ts } : null,
@@ -418,11 +487,26 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     };
 
     if (route === "GET /tasks") {
-      return json(res, 200, { tasks: listSessions().filter(mine).map(describe), running: listSessions().filter((s) => s.status === "running").length, limit: config.maxConcurrentTurns, queued: queuedTasks() });
+      // The owner without ?application= gets the tasks of every application.
+      const shown = who.kind === "owner" && !named ? (s: SessionMeta) => s.trackId !== undefined : mine(scope);
+      return json(res, 200, { tasks: listSessions().filter(shown).map(describe), running: listSessions().filter((s) => s.status === "running").length, limit: config.maxConcurrentTurns, queued: queuedTasks() });
     }
 
     if (route === "POST /tasks") {
       const body = await readJson(req);
+      // The registry first: an undefined call is refused before anything else is looked at.
+      const app = await admit(body.application ?? named);
+      const requestName = optString(body.request, "request");
+      const def = requestName !== undefined && Object.hasOwn(app.requests, requestName) ? app.requests[requestName] : undefined;
+      if (!requestName || !def) {
+        throw new HttpError(403, `${requestName ? `${requestName.slice(0, 60)} is not a request of the application ${app.name}` : "request is required"}; its requests are: ${Object.keys(app.requests).join(", ")}`, "request_not_allowed");
+      }
+      const model = ("model" in body ? checkedModel(body.model) : undefined) ?? def.model ?? app.models[0]!;
+      if (!app.models.includes(model)) throw new HttpError(403, `the application ${app.name} may not use the model ${model}; its models are: ${app.models.join(", ")}`, "model_not_allowed");
+      for (const field of ["systemPrompt", "permissionMode"]) {
+        if (field in body) throw new HttpError(400, `${field} is set by the registered request, not by the caller`, "set_by_registry");
+      }
+      const space = spaceOf({ kind: "client", id: app.tokenId });
       const trackId = checkedTrackId(body.trackId ?? req.headers["x-track-id"]);
       res.setHeader("X-Track-Id", trackId);
       // A request is a question in words (`text`), a fixed format (`input`, any JSON), or both.
@@ -431,15 +515,13 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (input && input.length > 500_000) throw new HttpError(413, "input is too large");
       const text = [words, input].filter(Boolean).join("\n\n");
       if (!text) throw new HttpError(400, "text or input is required");
-      const settings: Partial<SessionMeta> = {};
-      if ("model" in body) settings.model = checkedModel(body.model);
-      if ("systemPrompt" in body) settings.systemPrompt = checkedPrompt(body.systemPrompt);
-      if ("permissionMode" in body) settings.permissionMode = checkedMode(body.permissionMode) ?? config.permissionMode;
+      // How the request runs is the registry's word.
+      const settings: Partial<SessionMeta> = { model, systemPrompt: def.systemPrompt, permissionMode: config.permissionMode, application: app.name, request: requestName };
 
       // Same track-id: the same conversation goes on. `fresh` starts it over; the earlier
       // conversation is kept as an ordinary session, without the track-id.
       if ("fresh" in body && typeof body.fresh !== "boolean") throw new HttpError(400, "fresh must be true or false");
-      let session = find(trackId);
+      let session = find(app, trackId);
       if (session && body.fresh === true) {
         if (session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
         updateMeta(session.id, { trackId: undefined, title: `${session.title} (earlier)`.slice(0, 120) });
@@ -449,10 +531,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (!session) {
         session = createSession({
           title: optString(body.title, "title") ?? trackId, ...settings, createdBy: by,
-          space: who.kind === "client" ? who.id : undefined, workspaceRoot: space.workspaceRoot, trackId,
+          space: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
         });
         try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
-      } else if (Object.keys(settings).length) updateMeta(session.id, settings);
+      } else updateMeta(session.id, settings);
       const id = session.id;
 
       const wait = !(body.wait === false || url.searchParams.get("wait") === "0");
@@ -471,7 +553,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         unsubscribe();
         // The request is accepted; it starts when there is a free place. GET /tasks/:trackId tells how it went.
         started.catch((err) => { if (getSession(id)) appendEvent(id, "stderr", { text: `The request could not be started: ${(err as Error).message}`, trackId }); });
-        return json(res, 202, { ok: true, trackId, sessionId: id, created, status: "accepted" });
+        return json(res, 202, { ok: true, trackId, application: app.name, request: requestName, credit: def.credit, sessionId: id, created, status: "accepted" });
       }
       let seq: number, queuedMs: number;
       try { ({ seq, queuedMs } = await started); } catch (err) {
@@ -490,7 +572,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const end = own.findLast((e) => e.type === "turn_end");
       const outcome = deleted ? "deleted" : String(end?.outcome ?? "failed");
       const reply = {
-        trackId, sessionId: id, created, outcome, result: message?.result ?? null, seq, queuedMs,
+        trackId, application: app.name, request: requestName, credit: def.credit, model,
+        sessionId: id, created, outcome, result: message?.result ?? null, seq, queuedMs,
         durationMs: typeof message?.duration_ms === "number" ? message.duration_ms : undefined,
         costUsd: typeof message?.total_cost_usd === "number" ? message.total_cost_usd : undefined,
         files: end?.files,
@@ -509,7 +592,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (parts[2] && parts.length === 3) {
       let trackId: string;
       try { trackId = checkedTrackId(decodeURIComponent(parts[2])); } catch { throw new HttpError(404, "no such task", "task_not_found"); }
-      const session = find(trackId);
+      const session = find(scope, trackId);
       if (!session) throw new HttpError(404, "no such task", "task_not_found");
       res.setHeader("X-Track-Id", trackId);
       if (method === "GET") return json(res, 200, { task: describe(session) });
@@ -683,7 +766,7 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     // `error` is for a person; `code` is for a program and does not change with the wording.
