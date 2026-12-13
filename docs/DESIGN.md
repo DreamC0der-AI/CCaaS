@@ -1,35 +1,36 @@
 # CCaaS: the new definition (proposal)
 
-Status: **proposal, nothing in this document is built yet.** It renames the parts of
-CCaaS and adds three of them: an application registry, a quota manager and a dispatch
-manager. The places where I had to guess what was meant are marked **Proposed reading**
-and collected as questions at the end.
+Status: **proposal, nothing in this document is built yet.** Second version, with the
+owner's answers of 2026-12-13 worked in: end users are counted per program, the
+application domain is a filter on where calls come from, requests are agent runs,
+quota is topped up by hand for now with payment later, and API cost is simulated from
+the first day.
 
 ## What CCaaS is
 
-CCaaS takes requests from registered applications, checks that each request is one the
-application is allowed to make and that the caller has credit left for it, and hands it
-to a model backend. Every request carries the caller's track-id, and the reply carries
-the same one.
+CCaaS takes requests from registered applications. For each request it checks that it
+comes from where the application is registered, that it is a request the application
+is allowed to make, and that the end user has credit left for it. Then it hands the
+request to an agent backend, keeps the run inside fixed limits, and returns the reply
+with the caller's track-id.
 
-Claude Code is no longer the centre of the picture. It is one backend among several,
-used for testing on this Mac because it runs on the subscription login and costs
-nothing extra. The Claude API, the Gemini API and the ChatGPT API are the other
-backends, added later.
+Claude Code is not the centre of the picture. It is one backend, used with the
+subscription login for testing on this Mac. The Claude API, the Gemini API and the
+ChatGPT API are the backends for real use, added later.
 
 ## The parts and their names
 
 ```mermaid
 flowchart TD
-    P["Your programs on the Mac<br/>(for example the BaZi program)"]
+    P["Your programs<br/>(for example the BaZi program)<br/>each with its own end users"]
     W["Owner console<br/>(the web page)"]
 
     subgraph CCaaS["CCaaS (one Docker container today)"]
-        A["API<br/>checks the user token"]
-        R["Application registry<br/>application domain, allowed models,<br/>allowed requests, credit per request"]
+        A["API<br/>checks the application key"]
+        R["Application registry<br/>application domain, allowed models,<br/>allowed requests, credit and limits per request"]
         Q["Quota manager<br/>credit left per application per user token"]
-        D["Dispatch manager<br/>tracks tasks by track-id, queues them,<br/>picks a backend, holds the provider credentials"]
-        B1["Claude Code backend<br/>(local testing, subscription login)"]
+        D["Dispatch manager<br/>tracks tasks by track-id, queues them, picks a backend,<br/>holds the provider credentials, counts and caps the cost"]
+        B1["Claude Code backend<br/>(subscription login: testing)"]
         B2["Claude API backend<br/>(later)"]
         B3["Gemini API backend<br/>(later)"]
         B4["ChatGPT API backend<br/>(later)"]
@@ -37,10 +38,10 @@ flowchart TD
 
     P -- "request + user token + track-id" --> A
     W --> A
-    A -- "1. is this request defined?" --> R
-    A -- "2. is there credit for it?" --> Q
+    A -- "1. from an allowed place? a defined request?" --> R
+    A -- "2. credit for this user?" --> Q
     A -- "3. run it" --> D
-    D -- "4. charge or give back the credit" --> Q
+    D -- "4. spend or give back the credit" --> Q
     D --> B1
     D --> B2
     D --> B3
@@ -49,184 +50,241 @@ flowchart TD
 
 | Part | What it does |
 | --- | --- |
-| **API** | The one door. Checks the user token and passes the request on. `/api/v1` as today. |
-| **Application registry** | The list of applications that may call CCaaS. For each one: its application domain, the models it may use, the requests it may make and the credit each request costs. A call that is not in the registry is refused before anything runs. |
-| **Quota manager** | Keeps how much credit is left for each application and user token, and the record of what was spent. Counts requests, never tokens. |
-| **Dispatch manager** | Keeps every task from the moment it is accepted to its reply: track-id, state, queue, how many run at once. Chooses the backend for the task's model and calls it. Holds the credentials of every provider. |
-| **Backend** | One way of reaching a model. Each backend does the same job for the dispatch manager: take a task, return a result and what it really cost. |
-| **Owner console** | The web page that exists today. It is your tool for looking inside: tasks, the registry, quotas, and the chat with Claude Code for debugging. |
+| **API** | The one door, `/api/v1` as today. Checks the application key and passes the request on. |
+| **Application registry** | The list of applications that may call CCaaS. For each one: its application domain (where its calls may come from), the models it may use, the requests it may make, and for each request its price in credits and its limits. A call that does not fit is refused before anything runs. |
+| **Quota manager** | Keeps the credit left for each end user of each application, and the ledger of top-ups and spending. Counts requests, never tokens. |
+| **Dispatch manager** | Keeps every task from acceptance to reply: track-id, state, queue. Chooses the backend for the task's model, holds the credentials of every provider, counts what each run really costs at API prices, and stops a run that passes its limits. |
+| **Backend** | One way of running an agent on a model. |
+| **Owner console** | The web page that exists today: your tool for looking inside. |
 
 ### Old names and new names
 
 | In the old diagram | In this definition |
 | --- | --- |
-| CCaaS server | **API** plus the three new parts. "CCaaS" is the name of the whole thing, not of one box. |
+| CCaaS server | **API** plus the three new parts. "CCaaS" names the whole thing, not one box. |
 | Claude Code turns | **Claude Code backend**, one of the dispatch manager's backends. |
-| Middleware | Disappears as a part of its own. Holding credentials is the **dispatch manager's** job. For the Claude Code backend it still works the way it does now (a small gateway inside the container keeps the login out of Claude Code's reach), but that is a detail of that backend. |
-| Client token | **User token**. |
-| Task (a session found by its track-id) | **Task**, a record of the dispatch manager. A Claude Code session is how one backend keeps the conversation. |
+| Middleware | No longer a part of its own. Holding credentials and watching the model calls is the **dispatch manager's** job. The small gateway inside the container stays as the tool it does that with. |
+| Client token | **Application key**: it says which program is calling. |
+| (new) | **User token**: it says which end user of that program the request is for. |
 
 ## 1. Application registry
 
-An application is one of your programs. It is registered once, by you, with the owner
-token. Example:
+An application is one of your programs. You register it once, with the owner token:
 
 ```jsonc
 {
-  "domain": "bazi",                       // the application domain
+  "name": "bazi",
   "title": "BaZi fortune telling",
+  "domain": ["127.0.0.1"],                // local use: IP addresses. Deployed: ["bazi.example.com"]
   "models": ["claude-haiku-5-5", "claude-fable-5-2"],   // allowed models; the first is the default
   "requests": {                           // allowed requests
-    "reading":  { "credit": 5, "systemPrompt": "Each request is a birth time. Reply with the reading as JSON." },
-    "followup": { "credit": 1 }
+    "reading": {
+      "credit": 12,                       // the price of one call
+      "systemPrompt": "Each request is a birth time. Reply with the reading as JSON.",
+      "tools": ["Read", "Write", "WebSearch"],   // what the agent may use; nothing else
+      "subAgents": false,
+      "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }
+    },
+    "followup": { "credit": 2, "tools": [], "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 1 } }
   }
 }
 ```
 
-A call then names the application and the request:
+A call names the application's request and the end user:
 
 ```jsonc
-POST /api/v1/tasks
-{ "application": "bazi", "request": "reading", "trackId": "bazi-2026-000123",
+POST /api/v1/tasks          Authorization: Bearer <application key of bazi>
+{ "request": "reading", "userToken": "u-48213", "trackId": "bazi-2026-000123",
   "input": { "birth": "1990-05-17T08:30", "sex": "f" } }
 ```
 
 Rules:
 
-- **Undefined calls are blocked.** An unknown application, a request that is not in its
-  list, or a model that is not in its list is refused with `403` and a code that says
-  which of the three it was. Nothing is queued and no credit is taken.
-- **The registry decides how a request runs, not the caller.** The system prompt and the
-  permission settings come from the registered request. The caller may choose a model,
-  but only from the allowed list. Today a caller can send any `systemPrompt`, `model`
-  and `permissionMode`; that ends for tasks.
-- **Credit is per request.** Each registered request has one price in credits. A
-  request that continues an earlier track-id costs its price again. Tokens do not
-  enter into it.
-- Applications are added, changed and switched off through `/api/v1/applications`
-  (owner token only) and a page in the owner console.
+- **Undefined calls are blocked.** A wrong place of origin, an unknown request or a
+  model outside the list is refused with `403` and a code saying which it was. Nothing
+  is queued and no credit is taken.
+- **The registry decides how a request runs, not the caller.** System prompt, tools and
+  limits come from the registered request. The caller may only pick a model from the
+  allowed list. Today a caller can send any system prompt, model and permission mode;
+  that ends for tasks.
+- **Credit is per request.** Each registered request has one price. A request that
+  continues an earlier track-id costs its price again.
 
-**Proposed reading of "application domain":** the short unique name of the application
-(`bazi`), which is also the name space its requests and track-ids live in. I did not
-read it as an internet address the calls must come from.
+### The application domain
+
+It is the filter on where an application's calls may come from.
+
+- **Local use: IP addresses.** The address the call arrives from must be in the list.
+- **Deployed: a domain name.** For a call from a web page, the browser's `Origin` must
+  be that domain. For a call from a server, the address it arrives from must be one the
+  domain name points to.
+
+Two honest limits of this filter, and what the design does about them:
+
+- A program that is not a browser can write any `Origin` it likes, and addresses can be
+  shared. So the domain is a filter, not a proof of identity. The **application key**
+  stays as the proof: a call needs both the right key and the right place.
+- On this Mac, the container sits behind Docker, so calls from every program on the Mac
+  may all arrive from one and the same address. I will check what the server really
+  sees when building this; if it is one address, the local filter can only say "from
+  this Mac", and the application key tells the programs apart.
 
 ## 2. Quota manager
 
-The quota manager keeps one number for each pair of application and user token: the
-credit that is left. It also keeps a ledger, one line per request: when, application,
-user token, request, track-id, credits, and whether they were kept or given back.
+**Each program has its own end users, and quota is counted per end user.** The program
+knows its users; CCaaS does not need their names. With each request the program sends a
+**user token**: any fixed id the program gives that user. The quota manager keeps one
+balance for each pair of application and user token.
+
+The ledger has one line for everything that changes a balance: a top-up (by hand now,
+with a `source` field so that a payment can be the source later), credit set aside,
+credit spent, credit given back.
 
 How a request is charged:
 
-1. When the request is accepted, its credit is set aside. Five requests arriving at
-   the same moment therefore cannot spend more than is there.
-2. When the request finishes well, the credit is spent.
-3. When it fails, is stopped or times out, the credit is given back.
+1. When the request is accepted, its credit is set aside, so several requests of one
+   user arriving together cannot spend more than is there.
+2. When it finishes well, the credit is spent.
+3. When it fails, is stopped, times out or hits a limit, the credit is given back.
 
-When there is not enough credit, the call is refused at once with `402 quota_exceeded`,
-and the answer says how much is left and how much the request costs. It is not queued.
+With too little credit the call is refused at once with `402 quota_exceeded`, with what
+is left and what the request costs. A user token with no top-up has zero credit.
 
-You set and top up quotas with the owner token (`/api/v1/quotas` and a console page).
-A pair with no quota set has zero credit, so a new user token can do nothing in an
-application until you give it some.
+**Now:** you top up by hand, with the owner token or in the console.
+**Later:** a payment provider's confirmation writes the same kind of top-up line.
+Nothing else in the design changes when payment arrives.
 
-The record of tokens and dollars that exists today stays, as the dispatch manager's
-record of what each backend really cost. It is for you to compare cost with credit; it
-plays no part in the quota.
-
-**Proposed reading of "user token":** the token CCaaS gives to whoever calls it, which
-is today's client token under a new name. One user token may be used with several
-applications and has a separate quota in each. For now all tokens are yours.
-
-**Proposed for the start:** a quota is a plain balance that goes down until you top it
-up. A balance that refills each day or month can be added later without changing the
-rest.
+One thing follows from the program naming its own users: CCaaS trusts the program to
+say truthfully which user a request is for. That is right while the programs are yours.
 
 ## 3. Dispatch manager
 
-It replaces "Claude Code turns" and "Middleware" as ideas. It has three jobs.
+It replaces "Claude Code turns" and "Middleware" as ideas. It has four jobs.
 
-**Tracking tasks.** A task is one track-id of one application and one user token. The
-dispatch manager records every request made on it and its state: accepted, waiting,
-running, then completed, failed, stopped or timed out. The track-id rule stays as it
-is now: the same track-id continues the conversation, a new one starts with nothing,
-`fresh: true` starts over. One change: a track-id now belongs to an application and a
-user token together, so two applications may use the same track-id without meeting.
+**Tracking tasks.** A task is one track-id of one application. The dispatch manager
+records each request made on it, the user token it was for, and its state: accepted,
+waiting, running, then completed, failed, stopped, timed out or over its limit. The
+track-id rule stays: the same track-id continues, a new one starts with nothing,
+`fresh: true` starts over.
 
-**Dispatching.** The model decides the backend. Each model name is mapped to one
-backend in the settings, so moving Claude models from the Claude Code backend (testing)
-to the Claude API backend (real use) is one setting and no application has to change.
-The limit of 5 at once and the queue stay, and become a limit per backend, because an
-API backend can carry far more at once than Claude Code in one container.
+**Dispatching.** The model decides the backend. Each model name is mapped to a backend
+in the settings, so moving Claude models from the subscription login to an API key is
+one setting and no application changes. The limit of 5 at once and the queue stay, and
+become a limit per backend.
 
-**Holding credentials.** The subscription login and, later, the API keys of each
-provider are kept by the dispatch manager and are never given to a caller or to the
-code a backend runs.
+**Holding credentials.** The subscription login and, later, each provider's API key
+stay with the dispatch manager. Neither the caller nor the agent ever gets them.
 
-What every backend must do:
+**Counting and capping cost.** Described in the next two sections.
 
-| | |
+### Do the APIs support agents?
+
+Yes, but not ready-made. An API gives **tool calling**: the model answers "run this
+tool with these inputs", the program runs it and sends the result back, and this
+repeats until the model gives its final answer. That loop, plus the tools, is the
+agent. Claude Code is such a loop, already written. Every model call in the loop is
+billed, which is why an agent's cost varies so much from run to run.
+
+What that means for the backends:
+
+| Backend | How it is an agent |
 | --- | --- |
-| Takes | the task's system prompt, the conversation so far, the new request, the model |
-| Returns | the result text, any files, and the real cost (tokens, dollars where known) |
-| Says about itself | which models it serves, whether it can use tools and files, how many it can run at once |
+| Claude Code, subscription login | Claude Code as it runs today. For your tests only. |
+| Claude API | The same Claude Code, given an API key instead of the login. The agent behaves exactly as in your tests; only the bill changes. The container can already do this. |
+| Gemini API, ChatGPT API | Claude Code does not serve these models. Two ways: use each provider's own agent tool, or write one small agent loop of our own in the dispatch manager that works with any API. I lean to our own loop, because then the tools and the limits are the same for every model. To be decided when we reach that step, after trying both. |
 
-The backends differ in one important way. **Claude Code is an agent**: it has a working
-folder, can run tools and write files, and remembers the conversation itself. **The
-three APIs are plain model calls**: text or JSON in, text or JSON out. So that a
-request behaves the same on every backend:
+### Keeping a run from spending more than expected
 
-- A registered request is a plain model call unless it is marked `"agent": true`.
-- For plain requests the dispatch manager keeps the conversation itself and sends it
-  along each time, on every backend. On the Claude Code backend such a request runs
-  with tools switched off.
-- A request marked `"agent": true` can only run on a backend that is an agent, which
-  for now is Claude Code alone.
+A fixed price per call only works if the cost of a call has a ceiling. Four layers,
+the last one being the one that cannot be talked around:
 
-A reminder that follows from Anthropic's terms: the subscription login is for your own
-use. Requests made for other people have to go through an API backend with an API key.
-The design above fits that: Claude Code backend for your tests, API backends for real
-users.
+1. **Sub-agents off.** Starting a sub-agent is a tool like any other. A registered
+   request gets only the tools on its list, and the sub-agent tool is not given unless
+   the request says `"subAgents": true`. Claude Code has switches for exactly this
+   (`--tools`, `--disallowedTools`).
+2. **Only the listed tools.** No web search, no shell, no file writing unless the
+   request lists them. Fewer tools means fewer and shorter loops.
+3. **Limits per request**, set in the registry: number of model calls, simulated cost,
+   minutes. Claude Code is also started with its own budget stop (`--max-budget-usd`).
+4. **The hard stop at the gateway.** Every model call of a run, including any made by
+   a sub-agent, already passes through the dispatch manager's gateway with a key that
+   belongs to that one run. The gateway will count the calls and the tokens of each
+   run, and when a limit is reached it refuses the next call and the run is ended. This
+   does not depend on the agent behaving well, and it works the same for every backend.
+
+A run that hits a limit ends as "over its limit": the user's credit is given back, and
+you carry what it cost. So limits are set with room to spare, and a request that often
+hits them is a sign to change the prompt or the price.
+
+### Simulated API cost
+
+Also while you test on the subscription, every run gets a cost in dollars as if it had
+gone through the API. The dispatch manager keeps a **price table**: for each model, the
+list price per million tokens for input, output, cache reads and cache writes. You can
+edit it; I will fill it from the providers' price pages when building. The gateway
+reads the token counts from each model answer and multiplies. The same table can also
+answer "what would this run have cost on another model".
+
+Each run's record then holds: tokens by kind, model calls, simulated cost, real cost
+(zero on the subscription, the same as simulated on an API), and the credits charged.
+
+### How to set a price per call
+
+1. **Pick what one credit is worth to you**, for example 1 credit = $0.01.
+2. **Measure.** Run each request type 20 to 30 times with realistic inputs on the test
+   backend. The console shows the simulated cost of every run.
+3. **Look at the spread, not only the average.** For example: average $0.04, nine runs
+   in ten under $0.07, the worst $0.10.
+4. **Set the cost limit just above the worst normal run**, here $0.12. Now no call can
+   cost you more than $0.12, whatever the agent does.
+5. **Set the price between the usual cost and the limit, plus your margin.** At 12
+   credits ($0.12) you can never lose on a call. At 8 credits you earn more calls from
+   price-sensitive users and lose a little on the rare expensive run. The limit is
+   what makes this a choice instead of a risk.
+6. **Keep watching.** The console shows, per request type, credits taken against
+   simulated cost. When a provider changes prices or you change the prompt or model,
+   measure again.
+
+If the price is meant to differ by model, a request can carry a price per model; one
+price per request is the start.
 
 ## What happens to the things that exist today
 
 | Today | In the new definition |
 | --- | --- |
-| `POST /api/v1/tasks` with `trackId`, 5 at once, the queue | Stays, as the dispatch manager's door. It gains `application` and `request` and loses the caller's free choice of system prompt and permission mode. |
-| Client tokens, and a separate Linux user and folder for each | Become user tokens. The separate folders stay, as part of the Claude Code backend. |
+| `POST /api/v1/tasks` with `trackId`, 5 at once, the queue | Stays, as the dispatch manager's door. It gains `request` and `userToken` and loses the caller's free choice of system prompt, tools and permission mode. |
+| Client tokens, each with its own Linux user and folder | Become application keys, one per registered application. The separate users and folders stay, so one program's agents cannot read another's files. |
 | Running `claude -p` as another Linux user | The Claude Code backend. |
-| The credential gateway on port 8788 | The credential part of the Claude Code backend, under the dispatch manager. |
-| The usage record (tokens, dollars per day) | Stays as the real-cost record. The credit ledger is new and separate. |
-| The web chat page, sessions, files, tool approvals | The owner console. It talks to the Claude Code backend directly and is outside the registry and the quotas, because it is your own debugging tool and works with the owner token only. |
+| The credential gateway on port 8788 | The dispatch manager's gateway. It gains the counting, the price table and the hard stop. |
+| The usage record (tokens, dollars per day) | Becomes the per-run cost record described above. |
+| The web chat page, sessions, files, tool approvals | The owner console. Its chat talks to the Claude Code backend directly and is outside the registry and the quotas, with the owner token only. It gains pages for applications, quotas, tasks and cost against credit. |
 
-**Proposed:** every call to `/tasks` must name a registered application, also when it
-is made with the owner token. The chat in the console is the one way around the
-registry, and only you can use it.
+Every call to `/tasks` must come from a registered application, also when you make it
+yourself. The console chat is the one way around the registry, and only you can use it.
+
+A reminder from Anthropic's terms, which your plan already follows: the subscription
+login is for your own use. Requests of real end users have to go through an API key.
 
 ## Build order
 
 Each step is its own pull request with its own tests, and the container keeps working
 after each one.
 
-1. **Application registry.** Storing applications, the owner's calls to manage them,
-   and the check at `/tasks`. From here on undefined calls are blocked.
-2. **Quota manager.** Balances, setting aside and settling credit, the ledger,
-   `402 quota_exceeded`, the owner's calls to set quotas.
-3. **Dispatch manager.** Task records of its own, the backend contract, and today's
-   Claude Code code moved behind that contract. Nothing changes for callers.
-4. **The first API backend**, the Claude API, with plain requests and conversations
-   kept by the dispatch manager. Then Gemini and ChatGPT, one pull request each.
-5. **Console pages** for applications, quotas and tasks.
+1. **Application registry.** Applications with their key, domain filter, models,
+   requests, tools and limits; the owner's calls to manage them; the checks at `/tasks`.
+2. **Quota manager.** Balances per application and user token, setting aside and
+   settling credit, the ledger with top-ups by hand, `402 quota_exceeded`.
+3. **Dispatch manager.** Task records of its own, the backend contract, today's Claude
+   Code code moved behind it, sub-agents and tools by the registry, the price table,
+   simulated cost per run, and the hard stop at the gateway.
+4. **Console pages**: applications, quotas, tasks, and cost against credit per request
+   type. From here you can measure and set prices.
+5. **Claude through an API key**, then Gemini and ChatGPT, one pull request each.
+6. **Payment** as a source of top-ups.
 
-## Questions that would change the design
+## Still open
 
-1. **User token.** Is it the token CCaaS gives each caller (today's client token), with
-   one quota per application and token? Or does each program have end users of its own
-   whom CCaaS should count separately?
-2. **Application domain.** Is it the application's name and name space, as read above,
-   or an internet address that calls must come from?
-3. **Plain calls or agent.** Do your programs' requests need Claude Code's agent
-   abilities (tools, files, a working folder), or only a model's answer? The proposal
-   makes plain calls the rule and agent requests the exception that only Claude Code
-   can serve.
-4. **Quota.** A balance you top up by hand, or one that refills each day or month?
+- Gemini and ChatGPT as agents: each provider's own agent tool, or one loop of our own.
+  Decided at step 5.
+- Whether a user token should later be something CCaaS issues and checks itself,
+  instead of an id the program sends. Only matters once programs are not all yours.
