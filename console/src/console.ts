@@ -147,6 +147,8 @@ type ConsoleTab = "apps" | "credit" | "costs" | "prices";
 let consoleTab: ConsoleTab = "apps";
 /** The application the credit and costs pages are narrowed to, or "" for all. */
 let consoleApp = "";
+/** The part of a user token the credit page is narrowed to. */
+let consoleUser = "";
 let consoleSeq = 0;
 
 const consoleBody = () => $("body");
@@ -352,19 +354,27 @@ async function creditPage(): Promise<HTMLElement[]> {
   const names: string[] = applications.map((a: any) => a.name);
   if (consoleApp && !names.includes(consoleApp)) consoleApp = "";
   const query = consoleApp ? `application=${encodeURIComponent(consoleApp)}` : "";
-  const [{ quotas }, { entries }] = await Promise.all([api("GET", `/quotas?${query}`), api("GET", `/quotas/ledger?limit=50&${query}`)]);
+  const [{ quotas }, { entries }] = await Promise.all([api("GET", `/quotas?${query}`), api("GET", `/quotas/ledger?limit=500&${query}`)]);
   const parts: HTMLElement[] = [];
-  const bar = el("div", "console-bar");
-  bar.append(appPicker(names, () => void showConsole("credit")));
+  // The two filters: one application, and a part of a user token. The user filter works
+  // as it is typed, on the balances and on the movements.
+  const bar = el("div", "console-bar filters");
+  const userFilter = textInput(consoleUser, "part of a user token");
+  const clear = button("Show all", () => { consoleApp = ""; consoleUser = ""; return showConsole("credit"); });
+  bar.append(el("label", undefined, "Application"), appPicker(names, () => void showConsole("credit")), el("label", undefined, "User"), userFilter, clear);
+  const balances = el("div");
+  const movements = el("div");
+  const wanted = (userToken: string) => !consoleUser || userToken.toLowerCase().includes(consoleUser.toLowerCase());
   parts.push(bar, el("p", "hint", "Credit is counted per application and per user token, the id the application sends for its end user. A request sets its price aside when it is accepted, spends it when it completes, and gives it back when it does not."));
 
   const topUpOf = (application: string, userToken: string, credits: number, note?: string) =>
     api("POST", "/quotas", { application, userToken, credits, note }).then(() => showConsole("credit"));
   // Credit of applications that were deleted stays on record, and cannot be topped up.
-  const shown = quotas.filter((q: any) => consoleApp || names.includes(q.application));
-  if (!shown.length) parts.push(el("div", "info", "No users with credit yet."));
+  const showBalances = () => {
+  const shown = quotas.filter((q: any) => (consoleApp || names.includes(q.application)) && wanted(q.userToken));
+  if (!shown.length) balances.replaceChildren(el("div", "info", consoleUser ? "No user token contains that." : "No users with credit yet."));
   else {
-    parts.push(tableOf(["Application", "User token", "Balance", "Set aside", "Available", "Top up"], shown.map((q: any) => {
+    balances.replaceChildren(tableOf(["Application", "User token", "Balance", "Set aside", "Available", "Top up"], shown.map((q: any) => {
       const amount = textInput("", "credits");
       amount.inputMode = "numeric";
       const add = el("div", "acts");
@@ -373,9 +383,16 @@ async function creditPage(): Promise<HTMLElement[]> {
         if (!Number.isFinite(n) || n === 0) return toast("Enter a number of credits. A negative number takes credit away.");
         await topUpOf(q.application, q.userToken, n);
       }));
-      return [q.application, q.userToken, [String(q.balance), "num"], [String(q.reserved), "num"], [String(q.available), "num"], names.includes(q.application) ? add : ""];
+      // A click on a user token narrows the page to that user.
+      const token = el("button", "plain-link", q.userToken);
+      token.type = "button";
+      token.title = "Show only this user";
+      token.addEventListener("click", () => { consoleUser = q.userToken; userFilter.value = q.userToken; showBalances(); showMovements(); });
+      return [q.application, token, [String(q.balance), "num"], [String(q.reserved), "num"], [String(q.available), "num"], names.includes(q.application) ? add : ""];
     })));
   }
+  };
+  parts.push(balances);
 
   if (names.length) {
     const form = el("form", "console-form inline");
@@ -397,15 +414,21 @@ async function creditPage(): Promise<HTMLElement[]> {
     parts.push(form);
   }
 
-  parts.push(el("h3", undefined, "Latest movements"));
-  if (!entries.length) parts.push(el("div", "info", "Nothing yet."));
+  parts.push(el("h3", undefined, "Latest movements"), movements);
+  const showMovements = () => {
+  const some = entries.filter((e: any) => wanted(e.userToken)).slice(0, 50);
+  if (!some.length) movements.replaceChildren(el("div", "info", "Nothing yet."));
   else {
     const KIND: Record<string, string> = { topup: "top up", spent: "spent", returned: "given back", refused: "refused" };
-    parts.push(tableOf(["When", "What", "Application", "User token", "Credits", "Balance", "Request", "Note"], entries.map((e: any) => [
+    movements.replaceChildren(tableOf(["When", "What", "Application", "User token", "Credits", "Balance", "Request", "Note"], some.map((e: any) => [
       when(e.ts), KIND[e.kind] ?? e.kind, e.application, e.userToken, [e.credits > 0 ? `+${e.credits}` : String(e.credits ?? ""), "num"], [String(e.balance ?? ""), "num"],
       e.request ?? "", [[e.outcome, e.note, e.source === "manual" ? "by hand" : e.source, e.paymentId ? `payment ${e.paymentId}` : ""].filter(Boolean).join(", "), "hint"],
     ])));
   }
+  };
+  userFilter.addEventListener("input", () => { consoleUser = userFilter.value.trim(); showBalances(); showMovements(); });
+  showBalances();
+  showMovements();
   return parts;
 }
 

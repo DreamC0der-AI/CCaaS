@@ -112,6 +112,12 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .table .acts input { width: 76px; padding: 3px 7px; }
 .table .warn { color: var(--danger); }
 .console-bar, .console-foot { display: flex; gap: 8px; align-items: center; }
+.console-bar.filters { flex-wrap: wrap; }
+.console-bar.filters label { font-size: 12.5px; color: var(--faint); margin-left: 6px; }
+.console-bar.filters input { width: 220px; padding: 5px 10px; }
+.console-bar.filters .pick { border: 1px solid var(--card-border); color: var(--text); }
+.plain-link { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.plain-link:hover { text-decoration: underline; }
 .console-form { display: grid; gap: 12px; }
 .console-form h3 { margin: 0; }
 .console-form textarea.mono { font: 12.5px/1.5 var(--mono); white-space: pre; }
