@@ -540,7 +540,7 @@ is logged in and what a session may be set to.
 
 ```jsonc
 {
-  "version": "0.3.0",
+  "version": "0.3.1",
   "apiVersion": "v1",
   "claude": {
     "installed": true,
@@ -1169,7 +1169,7 @@ Things a client author should know about the current version:
 
 ## Changes
 
-**Unreleased**
+**0.3.1** (API `v1`)
 
 - **The format of a request.** A registered request may carry `input` (a format in a
   small part of JSON Schema) and `text: false`. New error code `invalid_input` (`400`).
