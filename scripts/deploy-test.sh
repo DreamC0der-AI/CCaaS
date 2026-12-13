@@ -61,6 +61,7 @@ else
   check "a wrong key is refused" " 401$" "$(from app GET /whoami "not-the-key-000000000000000000000000")"
   check "a request that is not registered is refused" "request_not_allowed.* 403" "$(from app POST /tasks "$CCAAS_APP_KEY" '{"request":"other","userToken":"u1","trackId":"t1","text":"hi"}')"
   check "a registered request without credit is refused before it runs" "quota_exceeded.* 402" "$(from app POST /tasks "$CCAAS_APP_KEY" '{"request":"answer","userToken":"u1","trackId":"t1","input":{"question":"hi"}}')"
+  check "an input that does not fit the request's format is refused" "input.question is required.*invalid_input.* 400" "$(from app POST /tasks "$CCAAS_APP_KEY" '{"request":"answer","userToken":"u1","trackId":"t2","input":{"q":"hi"}}')"
   check "another container with the same key is refused by the domain" "domain_not_allowed.* 403" "$(from other GET /tasks "$CCAAS_APP_KEY")"
   host=$(curl -sS -m 20 --noproxy '*' -w ' %{http_code}' -H "Authorization: Bearer $CCAAS_APP_KEY" "http://127.0.0.1:$CCAAS_PORT/api/v1/tasks" 2>&1)
   check "the machine outside with the same key is refused by the domain" "domain_not_allowed.* 403" "$host"

@@ -10,6 +10,7 @@ import {
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { backendFor, listBackends, readRuns, recordRun, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
+import { inputProblem } from "./format.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
@@ -35,7 +36,7 @@ import {
   removePrompt, sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
 
@@ -614,6 +615,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const words = optString(body.text, "text")?.trim();
       const input = body.input === undefined || body.input === null ? undefined : JSON.stringify(body.input, null, 2);
       if (input && input.length > 500_000) throw new HttpError(413, "input is too large");
+      // A request with a format: the input must fit it, before a task exists or credit is touched.
+      if (def.input) {
+        const problem = body.input === undefined || body.input === null ? `input is required for the request ${requestName}` : inputProblem(def.input, body.input);
+        if (problem) throw new HttpError(400, `${problem} (the format of ${requestName} is in the application's definition)`, "invalid_input");
+        if (def.text === false && words) throw new HttpError(400, `the request ${requestName} takes its input only; text is not allowed`, "invalid_input");
+      }
       const text = [words, input].filter(Boolean).join("\n\n");
       if (!text) throw new HttpError(400, "text or input is required");
       // How the request runs is the registry's word.

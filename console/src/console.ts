@@ -311,7 +311,7 @@ function appEditor(app?: any): HTMLElement {
     field("Title", title),
     field("Application domain", domain, "Where its calls may come from, separated by commas: IP addresses, ranges such as 10.0.0.0/8, domain names of a deployed site, or * for anywhere. From this Mac, calls reach the container as 172.16.0.0/12."),
     field("Allowed models", models, "Separated by commas. The first is the default."),
-    field("Allowed requests", requests, "One entry per request name. credit is the price of one call. Optional: systemPrompt, model, tools (the only tools the agent may use, [] for none), subAgents (true to allow them), limits with modelCalls, costUsd and minutes."),
+    field("Allowed requests", requests, "One entry per request name. credit is the price of one call. Optional: systemPrompt, model, tools (the only tools the agent may use, [] for none), subAgents (true to allow them), limits with modelCalls, costUsd and minutes, input (the format a call's input must fit: type, properties, required, enum, ...), text (false: no free text next to the input)."),
     check, error, foot,
   );
   form.addEventListener("submit", async (e) => {

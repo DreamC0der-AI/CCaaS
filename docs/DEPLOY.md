@@ -67,7 +67,14 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
       "systemPrompt": "…",              // what the request is and how the reply must be shaped
       "tools": [],                      // the tools the agent may use; [] means none
       "subAgents": false,
-      "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 }   // a run past a limit is stopped
+      "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 },  // a run past a limit is stopped
+      "input": {                        // the format of the call's input, checked by CCaaS before anything runs
+        "type": "object",
+        "required": ["question"],
+        "additionalProperties": false,
+        "properties": { "question": { "type": "string", "minLength": 1, "maxLength": 2000 } }
+      },
+      "text": false                     // the call carries its input only, no free text
     }
   }
 }
@@ -80,6 +87,11 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
   names a request that is not here is refused. Give every request a `systemPrompt` that
   says what comes in and what must go out, the smallest set of `tools` that does the
   work, and `limits`.
+- `input`: describe the fields of every request. A call that does not fit is then
+  refused (`400 invalid_input`, naming the field) before it runs or costs anything, so
+  a bug in the application cannot spend its users' credit on malformed requests. The
+  words that may be used are in [API.md, The format of a request](API.md#the-format-of-a-request).
+  `systemPrompt` is for the agent; `input` is what CCaaS checks.
 - The full list of settings is in [API.md, Applications](API.md#applications).
 
 Check, before anything is started:
@@ -146,6 +158,7 @@ What the application must handle:
 | Answer | Meaning | What to do |
 | --- | --- | --- |
 | `200` with `ok: true` | done | use `result` |
+| `400 invalid_input` | the input does not fit the request's format; the message names the field | fix the call; nothing was charged |
 | `402 quota_exceeded` | this end user has too little credit | tell the user; the owner tops up |
 | `403 request_not_allowed`, `model_not_allowed` | the call is not in the application's file | fix the call or the file |
 | `403 domain_not_allowed` | the call did not come from the application's container | fix `domain` in the file |
