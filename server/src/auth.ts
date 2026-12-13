@@ -129,6 +129,31 @@ export function createClientToken(name: string): { token: ClientToken; secret: s
   return { token: publicClient(entry), secret };
 }
 
+/**
+ * Gives the client token of this name the secret the deployment chose (an application's
+ * key from its file or environment), making the token when there is none. Only the hash
+ * is kept. Returns the token's id; `changed` says whether anything was written.
+ */
+export function setClientTokenSecret(name: string, secret: string): { id: string; changed: boolean } {
+  if (secret.length < 32) throw new Error("the key must be at least 32 characters");
+  if (tokenMatches(secret)) throw new Error("the key must not be the owner's login token");
+  const hash = digest(secret).toString("hex");
+  const list = loadClients();
+  if (list.some((c) => c.hash === hash && c.name !== name)) throw new Error("the key is already the key of another client");
+  const have = list.find((c) => c.name === name);
+  if (have) {
+    if (have.hash === hash) return { id: have.id, changed: false };
+    have.hash = hash;
+    saveClients();
+    return { id: have.id, changed: true };
+  }
+  if (list.length >= MAX_CLIENT_TOKENS) throw new Error(`no more than ${MAX_CLIENT_TOKENS} tokens`);
+  const entry: StoredClient = { id: `tok_${randomBytes(6).toString("hex")}`, name, createdAt: new Date().toISOString(), hash };
+  list.push(entry);
+  saveClients();
+  return { id: entry.id, changed: true };
+}
+
 export function revokeClientToken(id: string): boolean {
   const list = loadClients();
   const i = list.findIndex((c) => c.id === id);

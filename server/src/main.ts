@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { extname, join, normalize, resolve, sep } from "node:path";
 import {
   createClientToken, identify, identifyToken, initToken, ISSUED_TTL_SEC, issueToken, listClientTokens, loginCookie,
-  MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken,
+  MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, setClientTokenSecret,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { backendFor, listBackends, readRuns, recordRun, summarizeRuns } from "./dispatch.js";
@@ -16,7 +16,8 @@ import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
 import { listQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  originIsRegistered, RegistryError, replaceApplication, setTopupToken, topupApplicationOfToken, type Application,
+  givenKey, keyVariable, originIsRegistered, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import type { RunCost } from "./runner.js";
@@ -35,9 +36,29 @@ import {
   removePrompt, sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
+
+// `node server.js check-apps [folder]` reads the application files of a folder and says
+// what is wrong with each, without starting anything. For whoever writes such a file.
+if (process.argv[2] === "check-apps") {
+  const dir = resolve(process.argv[3] || config.appsDir || "/apps");
+  let failed = false;
+  try {
+    const { reports } = readApplicationFiles(dir);
+    if (!reports.length) { console.log(`${dir}: no application files (*.json)`); failed = true; }
+    for (const r of reports) {
+      console.log(`${r.ok ? "ok   " : "WRONG"} ${r.file}${r.application ? ` (${r.application})` : ""}: ${r.message}`);
+      if (r.ok && !givenKey(dir, r.application!)) console.log(`      no key yet: CCaaS will need ${keyVariable(r.application!)} (at least 32 random characters) when it starts`);
+      if (!r.ok) failed = true;
+    }
+  } catch (err) { console.log(`${dir} cannot be read: ${(err as Error).message}`); failed = true; }
+  process.exit(failed ? 1 : 0);
+}
+
+/** What reading the applications folder gave when the server started. */
+let fileReports: FileReport[] = [];
 const MAX_BODY = 1024 * 1024;
 
 class HttpError extends Error {
@@ -361,7 +382,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   // The application registry: which programs may send tasks, and what each may ask for. Only the owner changes it.
   if (parts[1] === "applications") {
     if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage applications", "owner_required");
-    if (route === "GET /applications") return json(res, 200, { applications: listApplications() });
+    if (route === "GET /applications") return json(res, 200, { applications: listApplications(), files: { folder: config.appsDir ?? null, problems: fileReports.filter((r) => !r.ok) } });
     if (route === "POST /applications") {
       const body = await readJson(req);
       let key: string | undefined;
@@ -962,6 +983,14 @@ const server = createServer((req, res) => {
 if (config.claudeUser) chmodSync(config.dataDir, 0o700);
 const { source } = initToken();
 loadStore();
+if (config.appsDir) {
+  fileReports = syncApplicationFiles(config.appsDir, (name, key) => {
+    const set = setClientTokenSecret(`app:${name}`, key);
+    return set.id;
+  });
+  // A key is never logged.
+  for (const r of fileReports) console[r.ok ? "log" : "error"](`Application file ${r.file}${r.application ? ` (${r.application})` : ""}: ${r.ok ? r.message : `NOT USED. ${r.message}`}`);
+}
 await settleLogin();
 await startGateway();
 await startWorker(ownerSpace());

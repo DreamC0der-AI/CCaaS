@@ -56,6 +56,22 @@ and run `./ccaas up` again. A token from `claude setup-token` works the same way
 `CLAUDE_CODE_OAUTH_TOKEN=...`. Either stays with the server: Claude Code is not given
 it (see [The Claude credential](#the-claude-credential-and-the-gateway)).
 
+## Deploying it beside an application
+
+An application that needs a CCaaS runs it "side by side": the application in its own
+container, CCaaS next to it from the published image
+`ghcr.io/dreamc0der-ai/ccaas:<version>`, the two talking over HTTP with the
+application's key. What the application may ask for is one JSON file in the
+application's repository, registered when CCaaS starts.
+
+[docs/DEPLOY.md](docs/DEPLOY.md) is the guide, written so that the application's own
+agent can follow it; `deploy/` holds the template (compose file, application file, list
+of secrets). `scripts/deploy-test.sh [image]` tries the template with a real image.
+
+Versions: a tag `v0.3.0` on `main` publishes the image with the tags `0.3.0`, `0.3`
+and `latest`, for linux/amd64 and linux/arm64 (`.github/workflows/image.yml`). The
+image holds the server and Claude Code only: no login, no key, no data.
+
 ## Behind a proxy
 
 If the machine reaches the internet through a local proxy (Clash, V2Ray and similar),
@@ -253,6 +269,8 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Mode for new sessions. `default` asks before tool calls. Also `acceptEdits`, `dontAsk`, `plan` |
 | `CCAAS_MAX_CONCURRENT_TURNS` | `5` | Turns that may run at once, over all sessions and tasks. A running turn takes roughly 200 to 400 MB of the container's memory (`CCAAS_MEMORY`), more when it runs tools |
 | `CCAAS_MAX_QUEUED_TASKS` | `100` | Requests to `POST /tasks` that may wait for a free place |
+| `CCAAS_APPS_DIR` | `/apps` in the image | A folder of application files, registered when the server starts. See [Deploying it beside an application](#deploying-it-beside-an-application) |
+| `CCAAS_APP_KEY_<NAME>` | unset | The key of the application `<name>` from that folder (32+ characters) |
 | `CCAAS_TRUSTED_PROXIES` | none | Addresses or ranges of proxies in front of the server (Caddy), separated by commas. Only from these is `X-Forwarded-For` believed when an application's domain is checked |
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
 | `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |

@@ -113,6 +113,13 @@ Rules:
 - **Credit is per request.** Each registered request has one price. A request that
   continues an earlier track-id costs its price again.
 
+### Where an application is defined
+
+A deployed application is defined by a file in its own repository, registered when
+CCaaS starts (see [DEPLOY.md](DEPLOY.md)). The file is the source of truth: the console
+shows such an application, tops up its users and shows its costs, and does not edit it.
+Applications made in the console remain, for trying things out.
+
 ### The application domain
 
 It is the filter on where an application's calls may come from.
