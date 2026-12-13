@@ -1,0 +1,15 @@
+{
+  "name": "myapp",
+  "title": "My application",
+  "domain": ["app"],
+  "models": ["claude-haiku-5-5"],
+  "requests": {
+    "answer": {
+      "credit": 1,
+      "systemPrompt": "Each request is a JSON object {\"question\": \"...\"}. Reply with a JSON object {\"answer\": \"...\"} and nothing else.",
+      "tools": [],
+      "subAgents": false,
+      "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 }
+    }
+  }
+}

@@ -6,7 +6,7 @@
 // An application's key is a client token: it says which program is calling, and the
 // application's tasks run in that token's space.
 import { lookup } from "node:dns/promises";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { BlockList, isIP } from "node:net";
 import { join } from "node:path";
@@ -45,6 +45,13 @@ export interface Application {
   enabled: boolean;
   /** The client token that is this application's key. */
   tokenId: string;
+  /**
+   * "file": the application is defined by a file in the applications folder, read when the
+   * server starts. The file is where it is changed; the console and the API only show it.
+   */
+  source?: "file";
+  /** Set while a file application's file is gone: it is switched off until the file is back. */
+  fileMissing?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -210,10 +217,13 @@ export function createApplication(body: Record<string, unknown>, makeKey: (name:
   return app;
 }
 
+const fromFile = (app: Application) => new RegistryError(409, `the application ${app.name} is defined by a file in the applications folder: change the file and restart CCaaS`, "defined_by_file");
+
 /** Replaces an application's definition. Its name and key stay. */
 export function replaceApplication(name: string, body: Record<string, unknown>): Application {
   const app = getApplication(name);
   if (!app) throw new RegistryError(404, "no such application", "application_not_found");
+  if (app.source === "file") throw fromFile(app);
   if (body.name !== undefined && body.name !== name) throw bad("an application's name cannot be changed");
   Object.assign(app, checkedDefinition(body), { updatedAt: new Date().toISOString() });
   save();
@@ -224,9 +234,122 @@ export function deleteApplication(name: string): Application | undefined {
   const list = load();
   const i = list.findIndex((a) => a.name === name);
   if (i < 0) return undefined;
-  const [app] = list.splice(i, 1);
+  // One whose file is gone can be removed; while the file is there it would only come back.
+  const app = list[i]!;
+  if (app.source === "file" && !app.fileMissing) throw fromFile(app);
+  list.splice(i, 1);
   save();
   return app;
+}
+
+// ---------- applications from files ----------
+
+/** The environment variable that may carry an application's key: CCAAS_APP_KEY_BAZI for "bazi", CCAAS_APP_KEY_MY_APP for "my-app". */
+export const keyVariable = (name: string) => `CCAAS_APP_KEY_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+
+export interface FileReport { file: string; application?: string; ok: boolean; message: string }
+
+/** Reads the application files of a folder and checks each. Nothing is registered. */
+export function readApplicationFiles(dir: string): { reports: FileReport[]; found: { file: string; name: string; def: Definition }[] } {
+  const reports: FileReport[] = [];
+  const found: { file: string; name: string; def: Definition }[] = [];
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".json") && !f.startsWith(".")).sort()) {
+    try {
+      let body: unknown;
+      try { body = JSON.parse(readFileSync(join(dir, file), "utf8")); } catch (err) { throw new Error(`it is not JSON (${(err as Error).message})`); }
+      if (!isObject(body)) throw new Error("it must hold one JSON object");
+      const name = checkedName(body.name);
+      const def = checkedDefinition(body);
+      const twice = found.find((f) => f.name === name);
+      if (twice) throw new Error(`${twice.file} already defines the application ${name}`);
+      found.push({ file, name, def });
+      reports.push({ file, application: name, ok: true, message: `${Object.keys(def.requests).length} request(s): ${Object.entries(def.requests).map(([n, r]) => `${n} (${r.credit})`).join(", ")}` });
+    } catch (err) {
+      reports.push({ file, ok: false, message: (err as Error).message });
+    }
+  }
+  return { reports, found };
+}
+
+/** The key the deployment gives an application: CCAAS_APP_KEY_<NAME>, or the file <name>.key in the folder. */
+export function givenKey(dir: string, name: string): string | undefined {
+  const fromEnv = process.env[keyVariable(name)]?.trim();
+  if (fromEnv) return fromEnv;
+  try { return readFileSync(join(dir, `${name}.key`), "utf8").trim() || undefined; } catch { return undefined; }
+}
+
+/**
+ * Registers the applications of the folder: a new one is made, one that exists takes the
+ * file's definition and the given key. A file that is wrong is reported and skipped; what
+ * was registered from it before stays as it was. An application whose file is gone is
+ * switched off, and keeps its users' credit. `setKey` stores the key (a client token)
+ * and returns the token's id.
+ */
+export function syncApplicationFiles(dir: string, setKey: (name: string, key: string) => string): FileReport[] {
+  let read: ReturnType<typeof readApplicationFiles>;
+  try { read = readApplicationFiles(dir); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return [{ file: dir, ok: false, message: `the applications folder cannot be read (${(err as Error).message})` }];
+  }
+  const list = load();
+  const now = new Date().toISOString();
+  let dirty = false;
+  const reports = read.reports.filter((r) => !r.ok);
+  const seen = new Set(read.reports.map((r) => r.application).filter(Boolean));
+  for (const { file, name, def } of read.found) {
+    try {
+      const key = givenKey(dir, name);
+      const have = list.find((a) => a.name === name);
+      let tokenId: string;
+      try {
+        if (!key) throw new Error(`no key: set ${keyVariable(name)} (at least 32 random characters), or put it in ${name}.key next to the file`);
+        if (!have && list.length >= MAX_APPLICATIONS) throw new Error(`no more than ${MAX_APPLICATIONS} applications`);
+        tokenId = setKey(name, key);
+      } catch (err) {
+        // A key that was taken away or is no longer accepted must not leave the old key
+        // working: the application is switched off until a good key is given.
+        if (have && have.enabled) {
+          have.enabled = false;
+          have.updatedAt = now;
+          dirty = true;
+          throw new Error(`${(err as Error).message}. The application is switched off until it has a key`);
+        }
+        throw err;
+      }
+      const next = { ...def, tokenId, source: "file" as const };
+      if (!have) {
+        list.push({ name, ...next, createdAt: now, updatedAt: now });
+        dirty = true;
+        reports.push({ file, application: name, ok: true, message: "registered" });
+      } else {
+        const { createdAt: _c, updatedAt: _u, name: _n, ...old } = have;
+        const flat = (v: object) => JSON.stringify(Object.entries(JSON.parse(JSON.stringify(v))).sort());
+        const same = flat(old) === flat(next);
+        if (!same) {
+          for (const k of Object.keys(old)) delete (have as unknown as Record<string, unknown>)[k];
+          Object.assign(have, next, { updatedAt: now });
+          dirty = true;
+        }
+        reports.push({ file, application: name, ok: true, message: same ? "unchanged" : "updated from its file" });
+      }
+    } catch (err) {
+      reports.push({ file, application: name, ok: false, message: (err as Error).message });
+    }
+  }
+  // Files that are wrong name no application we could match, so nothing is switched off for them:
+  // only when every file read well is a missing one taken as gone.
+  if (read.reports.every((r) => r.ok)) {
+    for (const app of list) {
+      if (app.source !== "file" || seen.has(app.name) || app.fileMissing) continue;
+      app.fileMissing = true;
+      app.enabled = false;
+      app.updatedAt = now;
+      dirty = true;
+      reports.push({ file: "(gone)", application: app.name, ok: false, message: "its file is gone: the application is switched off (its users' credit is kept). Put the file back, or remove the application" });
+    }
+  }
+  if (dirty) save();
+  return reports;
 }
 
 // ---------- where a call comes from ----------
@@ -263,14 +386,16 @@ export function callerAddress(req: IncomingMessage): string {
 }
 
 // What a domain name points to, kept for five minutes (half a minute when the lookup failed).
-const resolved = new Map<string, { until: number; addresses: string[] }>();
-async function addressesOf(host: string): Promise<string[]> {
+const resolved = new Map<string, { at: number; until: number; addresses: string[] }>();
+async function addressesOf(host: string, fresh = false): Promise<string[]> {
   const hit = resolved.get(host);
-  if (hit && hit.until > Date.now()) return hit.addresses;
+  // `fresh`: the caller was not among the kept addresses. A container made anew has a new
+  // address, so the name is looked up again, at most every five seconds.
+  if (hit && hit.until > Date.now() && !(fresh && Date.now() - hit.at > 5_000)) return hit.addresses;
   let addresses: string[] = [];
   try { addresses = (await lookup(host, { all: true })).map((a) => plain(a.address)); } catch { /* points nowhere */ }
   if (resolved.size > 1000) resolved.clear();
-  resolved.set(host, { until: Date.now() + (addresses.length ? 300_000 : 30_000), addresses });
+  resolved.set(host, { at: Date.now(), until: Date.now() + (addresses.length ? 300_000 : 30_000), addresses });
   return addresses;
 }
 
@@ -301,7 +426,7 @@ export async function comesFromDomain(app: Application, address: string, origin:
       const one = new BlockList();
       one.addAddress(entry, isIP(entry) === 4 ? "ipv4" : "ipv6");
       if (one.check(address, family)) return true;
-    } else if (page === entry || (version && (await addressesOf(entry)).includes(address))) return true;
+    } else if (page === entry || (version && ((await addressesOf(entry)).includes(address) || (await addressesOf(entry, true)).includes(address)))) return true;
   }
   return false;
 }

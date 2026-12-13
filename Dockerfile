@@ -58,6 +58,7 @@ ENV HOME=/home/node \
     CCAAS_DATA_DIR=/data \
     CCAAS_WORKSPACE_DIR=/workspace \
     CCAAS_SPACES_DIR=/spaces \
+    CCAAS_APPS_DIR=/apps \
     CCAAS_WEB_DIR=/opt/ccaas/web \
     DISABLE_AUTOUPDATER=1 \
     CHROME_BIN=/usr/bin/chromium \

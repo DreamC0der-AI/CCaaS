@@ -1,0 +1,17 @@
+# Used by scripts/deploy-test.sh on top of deploy/compose.yaml: the application is a
+# stand-in (the CCaaS image itself, doing nothing; it has curl), and no port of the host
+# is taken unless asked for.
+services:
+  app:
+    build: !reset null
+    image: ${CCAAS_IMAGE}
+    entrypoint: ["sleep", "infinity"]
+    healthcheck: { disable: true }
+    restart: "no"
+  ccaas:
+    restart: "no"
+  # A second container in the same network that is not the application.
+  other:
+    image: ${CCAAS_IMAGE}
+    entrypoint: ["sleep", "infinity"]
+    healthcheck: { disable: true }
