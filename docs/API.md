@@ -4,9 +4,9 @@ This is the contract between the CCaaS server and its clients. The web page that
 with CCaaS uses exactly this API and nothing else, so anything the page does, another
 client (a second front end, a CLI, another agent) can do too.
 
-Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) ·
+Contents: [Basics](#basics) · [Authentication](#authentication) · [Client tokens](#client-tokens) · [Applications](#applications) · [Quotas](#quotas) · [Dispatch](#dispatch-backends-limits-cost-and-the-record-of-runs) ·
 [Other origins (CORS)](#other-origins-cors) · [Status](#status) ·
-[Sessions](#sessions) · [Turns](#turns) · [Events](#events) · [Event stream (SSE)](#event-stream-sse) ·
+[Sessions](#sessions) · [Turns](#turns) · [Tasks by track-id](#tasks-by-track-id) · [Events](#events) · [Event stream (SSE)](#event-stream-sse) ·
 [Tool approvals](#tool-approvals) · [Files](#files) · [Git](#git) · [Usage](#usage) ·
 [Client flows](#client-flows) · [Limits](#limits) · [Known rough edges](#known-rough-edges)
 
@@ -187,6 +187,251 @@ If the Claude account is a subscription (a Claude Code login), mind Anthropic's 
 before giving tokens to other people: a subscription login is for its owner's own use
 of Claude Code. For clients that act for others, use an API key (`ANTHROPIC_API_KEY`),
 which the gateway handles the same way.
+
+## Applications
+
+The application registry: the programs that may send [tasks](#tasks-by-track-id), and
+what each may ask for. A task call that is not registered is refused before anything
+runs. Only the owner can call these (`403 owner_required` otherwise).
+
+```jsonc
+// Application
+{
+  "name": "bazi",                    // 1 to 40 small letters, digits or . _ - ; cannot be changed
+  "title": "BaZi fortune telling",   // optional
+  "domain": ["172.16.0.0/12"],       // where calls may come from; see below
+  "models": ["claude-haiku-5-5", "claude-fable-5-2"],   // the models it may use; the first is the default
+  "requests": {                      // the requests it may make, by name
+    "reading": {
+      "credit": 5,                   // required: the price of one call, a whole number from 0
+      "systemPrompt": "…",           // optional: how the request is treated and its reply shaped
+      "model": "claude-haiku-5-5",   // optional: the model when the caller names none
+      "tools": ["Read", "Write"],    // optional: the tools the agent may use
+      "subAgents": false,            // optional
+      "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }   // optional
+    }
+  },
+  "enabled": true,                   // false switches the application off without removing it
+  "tokenId": "tok_…", "createdAt": "…", "updatedAt": "…"   // set by the server
+}
+```
+
+`credit` is what the [quota manager](#quotas) charges for one call. `tools`, `subAgents`
+and `limits` say what a run of the request may do; the
+[dispatch manager](#dispatch-backends-limits-cost-and-the-record-of-runs) enforces them.
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /applications` | | `{ applications: [Application] }` |
+| `POST /applications` | `{ name, title?, domain, models, requests, enabled? }` | `201 { application, key }`. `key` is the application's key, to send as `Authorization: Bearer`; it is shown this once. `400 invalid_application` says what is wrong with the definition; `409 name_taken`. At most 100 applications |
+| `GET /applications/:name` | | `{ application }`, or `404 application_not_found` |
+| `PUT /applications/:name` | `{ title?, domain, models, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition |
+| `DELETE /applications/:name` | | `{ ok: true }`. The key stops working at once. The application's tasks stay as sessions, for the owner to look at or delete |
+
+The same from the machine that runs CCaaS: `./ccaas apps`, `./ccaas add-app <file.json>`,
+`./ccaas set-app <name> <file.json>`, `./ccaas remove-app <name>`.
+
+**The key.** An application's key is a [client token](#client-tokens) named
+`app:<name>`; `GET /tokens` shows it with `application`. It cannot be revoked on its
+own (`409 application_key`): delete the application. A key does one thing: it sends
+tasks and reads what they made. Its other calls that are not a `GET` answer
+`403 tasks_only`, so a program cannot open a free session next to its registered
+requests. `GET /whoami` answers `{ client, application }`, with the application's name
+for a key and `null` otherwise.
+
+**The domain** is a filter on where an application's calls may come from. Each entry
+of the list is one of:
+
+- an IP address (`203.0.113.7`) or an address range (`10.0.0.0/8`): the call must
+  arrive from it;
+- a domain name (`bazi.example.com`, without `http://` and without a port): the call
+  must come from a browser page of that domain (its `Origin`), or arrive from an
+  address the name points to. Pages of a registered domain may also call the API from
+  the browser, as if their origin were in [`CCAAS_CORS_ORIGINS`](#other-origins-cors);
+- `"*"`: any place.
+
+A call from elsewhere answers `403 domain_not_allowed`, and the message names the
+address it came from. This holds for every call made with the application's key, the
+reading ones included, as does `403 application_disabled` while it is switched off. Three things to know:
+
+- A program that is not a browser can write any `Origin`. The domain is a filter, not
+  a proof of who calls; the key is the proof, and a call needs both.
+- Behind Docker's port forwarding the server sees an address of Docker's own network
+  for calls from the machine itself (such as `172.19.0.1`), the same for every program
+  on it, and it can change when the container is made anew. For local use register
+  Docker's range, `172.16.0.0/12`. Locally the domain therefore says "from this
+  machine", and the key tells the programs apart.
+- Behind a proxy (Caddy) every call arrives from the proxy. Name the proxy in
+  `CCAAS_TRUSTED_PROXIES` (addresses or ranges, separated by commas); from those, the
+  address in `X-Forwarded-For` is used. From anyone else that header is ignored.
+
+## Quotas
+
+The quota manager: how much credit each end user of each application has left. Credit
+is counted per request, never per token: every registered request has a price
+(`credit`), and a call names the end user it is for with `userToken`, any id the
+application gives that user. A balance belongs to one pair of application and user
+token. A pair that was never topped up has zero.
+
+How a request is charged:
+
+1. When `POST /tasks` accepts the request, its price is set aside. A user with less
+   than the price available gets `402 quota_exceeded` and no task is made. Checking and
+   setting aside are one step, so requests arriving together cannot spend more than is
+   there.
+2. When the request completes, the price is spent.
+3. When it fails, is stopped, times out, reaches a limit of its request or never starts, the price is given back and
+   nothing is charged. The same holds when the server stops while the request runs.
+4. When the task is deleted while its request runs, the price is spent: the caller
+   could have read the answer as it came.
+
+```jsonc
+// Quota
+{ "application": "bazi", "userToken": "u-48213",
+  "balance": 12,     // credit the user has
+  "reserved": 5,     // of it, set aside for requests that are running or waiting
+  "available": 7 }   // what a new request can use
+
+// 402 quota_exceeded
+{ "error": "not enough credit: reading costs 5, and this user has 2 left", "code": "quota_exceeded",
+  "price": 5, "application": "bazi", "userToken": "u-48213", "balance": 2, "reserved": 0, "available": 2 }
+```
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /quotas` | | `{ quotas: [Quota] }`: every pair that has a balance. `?application=` and `?userToken=` narrow it |
+| `POST /quotas` | `{ application, userToken, credits, note? }` | Owner only. Adds `credits` (a whole number) to the balance; a number below 0 takes credit back. `{ quota }`. `404 application_not_found`, `400 invalid_quota`, `400 invalid_user_token`; `409 not_enough_credit` when more would be taken back than is available |
+| `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first. `?application=`, `?userToken=`, `?limit=` (default 100, at most 1000) |
+
+The owner sees and tops up everything. An application's key may read `GET /quotas` and
+`GET /quotas/ledger` and gets its own application's only, so a program can show a user
+their balance; it cannot top up. The same from the machine that runs CCaaS:
+`./ccaas quotas [application]`, `./ccaas topup <application> <user token> <credits>`.
+
+The ledger has one line for everything that changes or tries a balance:
+
+```jsonc
+// Entry
+{ "ts": "…", "kind": "spent",        // topup | spent | returned | refused
+  "application": "bazi", "userToken": "u-48213",
+  "credits": -5,                      // how the balance changed: above 0 for a top-up, below for spending, 0 otherwise
+  "balance": 7,                       // the balance after this line
+  "request": "reading", "trackId": "bazi-2026-000123",   // on spent, returned and refused
+  "price": 5, "outcome": "failed",    // on returned (how the request ended) and refused
+  "source": "manual", "note": "…" }   // on topup
+```
+
+Things to know:
+
+- CCaaS trusts the application to say which user a request is for. It does not know
+  the users, and a user token is not a secret.
+- A top-up's `source` is `"manual"` for now. A payment will write the same line with
+  another source.
+- A request that the caller stops waiting for still runs to its end once it has
+  started, and is charged if it completes.
+- Balances are kept by application name. They stay when an application is deleted and
+  are there again if one of that name is registered later.
+
+## Dispatch: backends, limits, cost and the record of runs
+
+The dispatch manager takes an accepted task request, picks the backend for its model,
+runs it inside the limits of its registered request, counts what it used, and keeps a
+record of the run.
+
+### Backends
+
+A backend is one way of running an agent on a model. `GET /backends` (owner only)
+lists them: `{ backends: [{ name, title, agent }] }`. Today there is one,
+`claude-code`, which serves every model whose id starts with `claude-`. A task whose
+model no backend serves answers `501 no_backend` before anything is charged; an
+application may already list such a model for a backend that comes later.
+
+### What a registered request may do
+
+Set on the request in the [registry](#applications), enforced on every run:
+
+| Setting | What it does |
+| --- | --- |
+| `tools` | The built-in tools the agent gets, by Claude Code's names (`Read`, `Write`, `Edit`, `Bash`, `WebSearch`, ...). `[]`: none. Left out: all of them |
+| `subAgents` | Unless `true`, the tools that start sub-agents (`Task`, `Agent`, `Workflow`) are taken away, whatever `tools` says |
+| `limits.modelCalls` | How many calls to the model one run may make. Every step of the agent is one call; sub-agents and Claude Code's own small helper calls count too |
+| `limits.costUsd` | What one run may cost at list prices. It is checked before every model call, so a run can pass it by the cost of one call |
+| `limits.minutes` | How long one run may take |
+
+A run that reaches a limit is stopped: its outcome is `over_limit`, `POST /tasks`
+answers `409 over_limit` with the limit in `error`, and nothing is charged to the
+user. The cost of the stopped run is the owner's.
+
+The limits on model calls and cost are enforced where every model call of the run
+passes, in the gateway that also holds the Claude credential. It does not depend on
+the agent's cooperation, and a sub-agent's calls pass the same place. This needs the
+Docker image; on a development run without the gateway only `tools`, `subAgents`,
+`limits.minutes` and Claude Code's own budget stop (`limits.costUsd`) apply.
+
+### Cost
+
+Every run gets a cost in dollars as if all of its model calls had been paid at the
+provider's list price, also when the run was covered by a subscription login.
+`turn_end` events and the replies of `POST /tasks` carry it:
+
+```jsonc
+"cost": {
+  "modelCalls": 3,               // counted by the gateway; absent on a development run
+  "tokens": { "input": 14, "output": 212, "cacheRead": 77830, "cacheWrite5m": 0, "cacheWrite1h": 38915 },
+  "simulatedUsd": 0.0087,        // at list prices
+  "realUsd": 0,                  // what was really paid: 0 on a subscription login, the same as simulatedUsd on an API key
+  "unpriced": ["some-model"],    // only when a model that was called has no line in the price table
+  "countedBy": "gateway"         // or "claude-code": taken from Claude Code's own report at the end of the turn
+}
+```
+
+The **price table** holds, per model, dollars per million tokens. Owner only.
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /prices` | | `{ prices: [{ model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, source }] }`. `source` is `"default"` (built in) or `"owner"` |
+| `PUT /prices/:model` | `{ input, output, cacheRead?, cacheWrite5m?, cacheWrite1h? }` | `{ price }`. Left out, the cache prices follow from `input`: reads 0.1 times, writes 1.25 times (five minutes) and 2 times (one hour). `400 invalid_price` |
+| `DELETE /prices/:model` | | `{ ok, price }`: back to the built-in line, or `null` when there is none. `404 price_not_found` |
+
+A model id with a date at its end is priced by the line it starts with. The built-in
+lines are Anthropic's list prices at the time of writing; check them against the
+provider's price page and correct them with `PUT` when prices change. Past runs keep
+the cost they were given.
+
+### The record of runs
+
+One line per request of a task, written when the request has ended and its credit is
+settled.
+
+| Call | Result |
+| --- | --- |
+| `GET /runs` | `{ runs: [Run] }`, newest first. `?application=`, `?request=`, `?userToken=`, `?limit=` (default 100, at most 1000) |
+| `GET /runs/summary` | `{ summary: [Summary] }`: cost against credit for each request of each application. The same filters, and `?last=N` to count only the newest N runs of each request |
+
+```jsonc
+// Run
+{ "ts": "…", "application": "bazi", "request": "reading", "userToken": "u-48213", "trackId": "bazi-2026-000123",
+  "sessionId": "8c1f…", "model": "claude-haiku-5-5", "backend": "claude-code",
+  "outcome": "completed",          // or failed, interrupted, timed_out, over_limit, deleted, not_started
+  "overLimit": "…",                // which limit stopped it, on over_limit
+  "durationMs": 5210, "credit": 5, "charged": 5, "cost": { … } }
+
+// Summary
+{ "application": "bazi", "request": "reading",
+  "runs": 30, "completed": 28, "overLimit": 1, "other": 1,
+  "creditsCharged": 140,
+  "cost": { "total": 1.12, "average": 0.04, "median": 0.035, "p90": 0.07, "max": 0.10 },   // simulated dollars over the completed runs; null when there are none
+  "costOfAllRuns": 1.25,           // the runs that were not charged included
+  "modelCalls": { "average": 4.2, "max": 9 } }
+```
+
+The owner sees everything; an application's key sees its own application's runs. The
+summary is what setting a price needs: put `limits.costUsd` just above `cost.max` of
+normal runs, and the credit between `cost.average` and that limit (see "How to set a
+price per call" in [the design](DESIGN.md)). The same from the machine that runs
+CCaaS: `./ccaas prices`, `./ccaas runs [application]`, `./ccaas costs [application]`.
+
+`node scripts/dispatch-test.mjs` checks all of this with real turns.
 
 ## Other origins (CORS)
 
@@ -419,29 +664,57 @@ working folder are not put back.
 For a program that hands Claude Code pieces of work and wants each answer back with
 the name it gave the work. The program picks a **track-id** for each piece of work and
 sends requests with it; every reply carries the same track-id. Different track-ids
-run in parallel. It is a shorter way to use sessions: a task is a session that is
-found by its track-id, so everything else in this document (events, files, the web
-page) works on it too.
+run in parallel. A task is a session that is found by its track-id, so reading its
+events and files works as for any session.
+
+Tasks come from [registered applications](#applications) only. The program calls with
+its application's key and names one of the application's requests.
 
 `POST /tasks`
 
 ```jsonc
 {
+  "request": "reading",             // required: one of the application's requests
+  "userToken": "u-48213",           // required: the application's id for the end user; their quota is charged
   "trackId": "bazi-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
   "text": "…",                      // a question or instruction in words
   "input": { "birth": "1990-05-17T08:30", "sex": "f" },  // or a request in a fixed format: any JSON
-  "systemPrompt": "…",              // optional: how to treat requests and shape replies
-  "model": "claude-fable-5-2",      // optional
-  "permissionMode": "bypassPermissions", // optional
+  "model": "claude-fable-5-2",      // optional: one of the application's models
   "fresh": false,                   // optional: true starts this track-id over
-  "wait": true                      // optional: false answers at once (202)
+  "wait": true,                     // optional: false answers at once (202)
+  "application": "bazi"             // only with the owner's token: which application the call is for
 }
 ```
 
 `text`, `input` or both are required; `input` is given to Claude as JSON after the
-text. The track-id may also be sent as the `X-Track-Id` header. `systemPrompt`,
-`model` and `permissionMode` are kept with the task and apply to later requests too,
-until sent again.
+text. The track-id may also be sent as the `X-Track-Id` header.
+
+The call is checked against the registry first, in this order, and refused before a
+task exists:
+
+| Refusal | When |
+| --- | --- |
+| `400 application_required` | the owner's token without `application` |
+| `403 application_not_registered` | the token is not an application's key, or the owner named an application that does not exist |
+| `403 application_disabled` | the application is switched off |
+| `403 domain_not_allowed` | the call does not come from a place in the application's domain |
+| `403 request_not_allowed` | `request` is missing or is not one of the application's requests |
+| `403 model_not_allowed` | `model` is not one of the application's models |
+| `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
+| `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
+| `501 no_backend` | no backend serves the model yet |
+| `402 quota_exceeded` | the user has less credit available than the request costs; see [Quotas](#quotas) |
+
+How the request runs is the registry's word: the system prompt of the registered
+request, and the model the caller named, else the request's `model`, else the
+application's first model. A track-id may be continued with another request of the
+same application; that request then runs by its own definition.
+
+With the owner's token the same calls work for any application, named as `application`
+in the body of `POST /tasks` and as `?application=<name>` on the others; they are held
+to the application's domain like the application's own. `GET /tasks` without it lists
+the tasks of every application. `GET` and `DELETE /tasks/:trackId` without it reach
+tasks made with the owner's token before there was a registry.
 
 The answer, when the request has finished:
 
@@ -449,6 +722,15 @@ The answer, when the request has finished:
 {
   "ok": true,
   "trackId": "bazi-2026-000123",
+  "application": "bazi",
+  "request": "reading",
+  "userToken": "u-48213",
+  "credit": 5,                // the registered price of this request
+  "charged": 5,               // what this run was charged: the price when it completed, else 0
+  "creditLeft": 7,            // what the user has available now
+  "backend": "claude-code",
+  "cost": { "modelCalls": 3, "simulatedUsd": 0.0087, "realUsd": 0, "tokens": { … }, "countedBy": "gateway" },   // see Dispatch
+  "model": "claude-haiku-5-5",
   "result": "…",              // Claude's final text
   "outcome": "completed",
   "created": true,            // this request started the task; false: it went on with it
@@ -463,7 +745,8 @@ The answer, when the request has finished:
 
 The `X-Track-Id` response header repeats the track-id. `?events=1` adds `events`, this
 request's events; its `prompt` and `turn_end` events carry `trackId`. A request that
-did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
+did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over_limit`
+(it reached a limit of its registered request) or
 `504 turn_timed_out` with the same body plus `error` and `code`, as
 [`POST …/messages?wait=1`](#send-a-prompt) does.
 
@@ -483,8 +766,8 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
   for a place, the request is dropped, and once it runs it runs to the end. With
   `wait: false` the call answers `202 { ok, trackId, sessionId, created, status: "accepted" }`
   at once and the result is read with `GET /tasks/:trackId`.
-- **Whose track-id.** A track-id is the caller's own: the owner and each client token
-  have their own, so the same track-id under two tokens names two tasks.
+- **Whose track-id.** A track-id is the application's own, so the same track-id under
+  two applications names two tasks.
 
 | Call | Result |
 | --- | --- |
@@ -494,18 +777,21 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted` or
 
 ```jsonc
 // Task
-{ "trackId": "bazi-2026-000123", "sessionId": "8c1f…", "status": "idle",   // or "running"
+{ "trackId": "bazi-2026-000123", "application": "bazi", "request": "reading", "userToken": "u-48213",   // the request it last made, and for whom
+  "sessionId": "8c1f…", "status": "idle",   // or "running"
   "turns": 2, "model": "claude-fable-5-2", "createdAt": "…", "updatedAt": "…", "totalCostUsd": 0.03,
   "last": { "outcome": "completed", "result": "…", "endedAt": "…" } }       // the last finished request, or null
 ```
 
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"},"systemPrompt":"Each request is a birth time. Reply with the reading as JSON."}'
+  -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
+  -d '{"request":"reading","userToken":"u-48213","trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
 ```
 
-`node scripts/tasks-test.mjs` checks all of this with real turns. `node scripts/trackid-test.mjs`
+`node scripts/quota-test.mjs` checks the charging (with `--turns`, with real requests).
+`node scripts/registry-test.mjs` checks the registry's refusals (with `--turns`, also a
+registered request running). `node scripts/tasks-test.mjs` checks all of this with real turns. `node scripts/trackid-test.mjs`
 checks the track-id rule alone: continuing, starting with nothing, `fresh`, five track-ids
 at once that must not see each other, a deleted track-id, and (with
 `--restart="./ccaas restart"`) a restart of the server.
@@ -811,6 +1097,31 @@ Things a client author should know about the current version:
 
 **Unreleased**
 
+- **The dispatch manager.** A registered request's `tools`, `subAgents` and `limits`
+  are enforced; a run stopped at a limit has the new outcome `over_limit`
+  (`409 over_limit`). `turn_end` events and `POST /tasks` replies carry `cost` (tokens,
+  model calls, simulated and real dollars); replies also `backend`. New:
+  `GET /backends`, `GET /prices`, `PUT/DELETE /prices/:model`, `GET /runs`,
+  `GET /runs/summary`. New error codes `over_limit`, `no_backend` (`501`),
+  `invalid_price`, `price_not_found`.
+- **The quota manager.** `GET/POST /quotas`, `GET /quotas/ledger`. `POST /tasks` now
+  needs `userToken` and charges the request's `credit` to that user of the application;
+  its replies carry `userToken`, `charged` and `creditLeft`, and tasks carry
+  `userToken`. New error codes `quota_exceeded` (`402`), `invalid_user_token`,
+  `invalid_quota`, `not_enough_credit`.
+- **The application registry.** `GET/POST /applications`, `GET/PUT/DELETE /applications/:name`
+  (owner only). `POST /tasks` now needs a registered application: it takes `request`
+  (required) and, with the owner's token, `application`; it no longer takes
+  `systemPrompt` or `permissionMode` (`400 set_by_registry`), and `model` must be one
+  of the application's. A client token that is not an application's key can no longer
+  send tasks. Replies and tasks carry `application`, `request`; replies also `credit`
+  and `model`. An application's key reaches tasks and `GET` calls only
+  (`403 tasks_only`). `GET /tokens` entries have `application`; `GET /whoami` has
+  `application`. New setting `CCAAS_TRUSTED_PROXIES`. New error codes
+  `invalid_application`, `application_not_found`, `application_required`,
+  `application_not_registered`, `application_disabled`, `domain_not_allowed`,
+  `request_not_allowed`, `model_not_allowed`, `set_by_registry`, `tasks_only`,
+  `application_key`, `too_many_applications`.
 - Tasks by track-id: `POST /tasks`, `GET /tasks`, `GET/DELETE /tasks/:trackId`. Sessions
   have `trackId`; `prompt` and `turn_end` events of a task carry it. New error codes
   `invalid_track_id`, `task_not_found`, `queue_full`.

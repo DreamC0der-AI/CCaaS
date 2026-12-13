@@ -43,7 +43,8 @@ is stored in a Docker volume, so you do this once.
 ./ccaas token
 ```
 
-Open <http://localhost:8787>, paste the token, and start a session.
+Open <http://localhost:8787> and paste the token: that is the console. The chat page, a
+demo application, is at <http://localhost:8787/apps/chat/> ("Chat demo" in the console).
 
 ### Using an API key instead of the interactive login
 
@@ -73,7 +74,13 @@ On a server with direct internet access none of this is needed.
 
 ## What you get
 
-- **Web client** at `/`: session list, streaming replies, cost and timing per turn, a
+- **Console** at `/`, a page of its own behind the owner's login: the application registry (register, edit, switch on and off,
+  delete, the key shown once), users and their credit with top up by hand and the
+  latest movements, what runs cost per request next to the request's price in credits,
+  and the price table with the backends.
+
+  ![The console](page-console.png)
+- **Chat page** at `/apps/chat/`, a demo application that comes with CCaaS: session list, streaming replies, cost and timing per turn, a
   Stop button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
 - **Tool calls, folded**: what Claude does between two pieces of text is one line
   ("4 actions · Read, Write ×2"). Click it for one row per step, and a row for that
@@ -135,20 +142,72 @@ A program that wants Claude Code to work on many things at once sends each piece
 work with a name of its own choosing, a **track-id**, and gets the answer back with the
 same track-id:
 
+The program has to be registered first, in the **application registry**: where its
+calls may come from (its domain), which models it may use, and which requests it may
+make, each with a price in credits. A call that is not registered is refused. Describe
+the program in a file, for example `bazi.json`:
+
+```json
+{
+  "name": "bazi",
+  "domain": ["172.16.0.0/12"],
+  "models": ["claude-haiku-5-5"],
+  "requests": {
+    "reading": { "credit": 5, "systemPrompt": "Each request is a birth time. Reply with the reading as JSON." }
+  }
+}
+```
+
+```bash
+./ccaas add-app bazi.json
+```
+
+That prints the application's key once. Each request is charged to one of the
+program's own end users, named by any id the program gives them (the **user token**).
+A user starts with no credit, so give them some:
+
+```bash
+./ccaas topup bazi u-48213 100
+```
+
+The program sends its key and the user token with every call:
+
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
-  -H "Authorization: Bearer $(./ccaas token)" -H "Content-Type: application/json" \
-  -d '{"trackId":"reading-0001","text":"What is 19 + 23? Reply with the number only."}'
-# {"ok":true,"trackId":"reading-0001","result":"42", ...}
+  -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
+  -d '{"request":"reading","userToken":"u-48213","trackId":"reading-0001","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
+# {"ok":true,"trackId":"reading-0001","request":"reading","credit":5,"charged":5,"creditLeft":95,"result":"…", ...}
 ```
+
+A request that completes costs its price; one that fails costs nothing. A user without
+enough credit is refused (`402 quota_exceeded`) before anything runs.
+
+A registered request can also say what a run of it may do, so that a fixed price is
+safe: which tools the agent gets (`"tools": ["Read", "Write"]`), whether it may start
+sub-agents (off unless `"subAgents": true`), and limits per run
+(`"limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }`). A run that reaches a
+limit is stopped and not charged. Every run is given a cost in dollars at the API's
+list prices, also while you run on a subscription login, and `./ccaas costs bazi`
+shows that cost against the credits taken for each request, which is what you need to
+set a price.
+
+About the domain: a call from a program on the same Mac reaches the container through
+Docker, and the server sees an address of Docker's own network for it (such as
+`172.19.0.1`), not `127.0.0.1`. That address can change when the container is made
+anew, so for local use register Docker's range, `172.16.0.0/12`. With the port bound
+to this machine (the default), that means "from this Mac". A refused call says which
+address it came from. For a deployed program, register its domain name instead. `"*"`
+allows any place.
 
 Different track-ids run in parallel, five at a time by default; more than that wait
 their turn instead of failing. A later request with the same track-id continues that
-conversation. A request can be words (`text`) or a fixed format (`input`, any JSON),
-with a `systemPrompt` that says how to treat it. Give each program a token of its own
-(`./ccaas add-token <name>`): its track-ids and files are then its own. Every task is
-also a session, so you can open it in the web page. See
-[Tasks by track-id](docs/API.md#tasks-by-track-id).
+conversation. A request can be words (`text`) or a fixed format (`input`, any JSON);
+how it is treated is the registered request's `systemPrompt`. Each application's
+track-ids and files are its own. Every task is also a session, so you can open it in
+the web page. See [Applications](docs/API.md#applications), [Quotas](docs/API.md#quotas) and
+[Tasks by track-id](docs/API.md#tasks-by-track-id), and
+[Dispatch](docs/API.md#dispatch-backends-limits-cost-and-the-record-of-runs). The whole
+plan, with the API backends that come next, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Commands
 
@@ -188,6 +247,7 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Mode for new sessions. `default` asks before tool calls. Also `acceptEdits`, `dontAsk`, `plan` |
 | `CCAAS_MAX_CONCURRENT_TURNS` | `5` | Turns that may run at once, over all sessions and tasks. A running turn takes roughly 200 to 400 MB of the container's memory (`CCAAS_MEMORY`), more when it runs tools |
 | `CCAAS_MAX_QUEUED_TASKS` | `100` | Requests to `POST /tasks` that may wait for a free place |
+| `CCAAS_TRUSTED_PROXIES` | none | Addresses or ranges of proxies in front of the server (Caddy), separated by commas. Only from these is `X-Forwarded-For` believed when an application's domain is checked |
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
 | `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |
 | `CCAAS_MEMORY` / `CCAAS_CPUS` | `4g` / `2` | Container limits |
@@ -236,11 +296,20 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 | --- | --- | --- |
 | `ccaas_home` | `/home/node` | Your own sessions: Claude Code settings and conversation history |
 | `ccaas_spaces` | `/spaces` | The Claude Code login (`/spaces/login`), and a home and workspace per client token (`/spaces/c…`) |
-| `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token, the usage ledger, unsent login mails |
+| `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token, the usage ledger, unsent login mails, the application registry and price table, and the database `ccaas.db` |
 | `ccaas_caddy` | Caddy's `/data` | HTTPS certificates |
 | `ccaas_workspace` | `/workspace` | Your own sessions: one working folder each |
 
 `./ccaas down` keeps them. `docker compose down -v` deletes them.
+
+**The database.** Credit balances, the credit ledger and the record of runs are in one
+SQLite file, `/data/ccaas.db` (Node's built-in SQLite, no extra service). A balance and
+the ledger line that explains it are written in one transaction, so after a crash both
+are there or neither is. One container with one server process is what this is made
+for; all reading and writing of these records goes through `server/src/db.ts`, which is
+the one file to change for another database such as Postgres. A server that still has
+the earlier files (`quotas.json`, `credits.jsonl`, `runs.jsonl`) brings them over on its
+first start and keeps them as `<name>.imported`.
 
 ## Security notes for v1
 
@@ -324,7 +393,9 @@ npm run dev
 `npm run dev` runs the server directly on this machine (port 8787) with the local
 `claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
 uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
-client in `web/`.
+client is in two parts: the console in `console/`, and the applications that come with
+CCaaS in `applications/` (today one, the chat page in `applications/chat/`, served under
+`/apps/chat/`).
 
 ## Roadmap
 

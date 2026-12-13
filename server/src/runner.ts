@@ -10,7 +10,9 @@ import { config } from "./config.js";
 import { changedFiles } from "./files.js";
 import { appendEvent, emitDelta, getSession, liveEvents, updateMeta } from "./store.js";
 import { recordUsage } from "./usage.js";
-import { gatewayEnv, hasCredential, issueKey, loginEnv, loginMode, loginPlace, revokeKey, usesGateway } from "./gateway.js";
+import { gatewayEnv, hasCredential, issueKey, loginEnv, loginMode, loginPlace, type Meter, newMeter, revokeKey, usesGateway } from "./gateway.js";
+import { costOf, noTokens, type Tokens } from "./prices.js";
+import { requestOfTask } from "./registry.js";
 import { launch, spaceEnv, spaceOfSession } from "./spaces.js";
 import { conversationExists, listFiles, savePrompt } from "./workspace.js";
 
@@ -24,7 +26,55 @@ export interface OpenPermission {
 }
 /** Who did something: "owner" or a client token's id, with its name. */
 export interface Actor { id: string; name: string }
-interface Turn { child: ChildProcess; interrupted: boolean; asks: Map<string, Ask> }
+interface Turn { child: ChildProcess; interrupted: boolean; asks: Map<string, Ask>; overLimit?: string }
+
+/** What a turn used, at list prices: the dispatch manager's record of the real cost of a run. */
+export interface RunCost {
+  /** Calls to the model, sub-agents and Claude Code's own small helper calls included. Unset when the gateway did not count them. */
+  modelCalls?: number;
+  tokens: Tokens;
+  /** The cost as if every call had been paid at the provider's list price. */
+  simulatedUsd: number;
+  /** What was really paid: the same on an API key, 0 on a subscription login. */
+  realUsd: number;
+  /** Models without a line in the price table; their cost is missing from simulatedUsd. */
+  unpriced?: string[];
+  /** Who counted: the gateway, as the calls passed, or Claude Code's own report at the end of the turn. */
+  countedBy: "gateway" | "claude-code";
+}
+
+/** Whether model calls are paid per token (an API key) or covered by a subscription login. */
+const paidPerToken = () => Boolean(config.credential?.kind === "api-key" || process.env.ANTHROPIC_API_KEY);
+
+function costFromMeter(meter: Meter): RunCost {
+  return {
+    modelCalls: meter.modelCalls, tokens: meter.tokens, simulatedUsd: meter.costUsd, realUsd: paidPerToken() ? meter.costUsd : 0,
+    unpriced: meter.unpriced.length ? meter.unpriced : undefined, countedBy: "gateway",
+  };
+}
+
+/** Without the gateway (a development run): the token counts Claude Code reports, priced by the same table. */
+function costFromResult(result: any): RunCost | undefined {
+  if (!result?.modelUsage || typeof result.modelUsage !== "object") return undefined;
+  const tokens = noTokens();
+  const unpriced: string[] = [];
+  let simulatedUsd = 0;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  for (const [model, u] of Object.entries<any>(result.modelUsage)) {
+    const hour = n(u.cacheCreationEphemeral1hInputTokens);
+    const t: Tokens = {
+      input: n(u.inputTokens), output: n(u.outputTokens), cacheRead: n(u.cacheReadInputTokens),
+      cacheWrite1h: hour, cacheWrite5m: "cacheCreationEphemeral5mInputTokens" in u ? n(u.cacheCreationEphemeral5mInputTokens) : Math.max(0, n(u.cacheCreationInputTokens) - hour),
+    };
+    for (const k of Object.keys(t) as (keyof Tokens)[]) tokens[k] += t[k];
+    const cost = costOf(model, t);
+    if (cost === undefined) unpriced.push(model); else simulatedUsd += cost;
+  }
+  return { tokens, simulatedUsd, realUsd: paidPerToken() ? simulatedUsd : 0, unpriced: unpriced.length ? unpriced : undefined, countedBy: "claude-code" };
+}
+
+/** The tool that starts a sub-agent, and the ones that start work of their own in other ways. */
+const SUB_AGENT_TOOLS = ["Task", "Agent", "Workflow"];
 
 const running = new Map<string, Turn>();
 /** Tasks that wait for a free place are woken when a turn ends. */
@@ -214,8 +264,15 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
     // First turn creates the Claude Code conversation; later turns resume it.
     args.push(resume ? "--resume" : "--session-id", claudeId);
   }
+  // A task of a registered application runs by its request: only the listed tools, no
+  // sub-agents unless the request allows them, and inside the request's limits.
+  const def = requestOfTask(session);
+  const limits = def?.limits ?? {};
+  if (def?.tools) args.push("--tools", def.tools.join(","));
+  if (limits.costUsd !== undefined) args.push("--max-budget-usd", String(limits.costUsd));
   // Last, because the option takes a list.
-  if (session.disabledConnectors?.length) args.push("--disallowedTools", ...session.disabledConnectors.map(toolPrefix));
+  const denied = [...(session.disabledConnectors ?? []).map(toolPrefix), ...(def && def.subAgents !== true ? SUB_AGENT_TOOLS : [])];
+  if (denied.length) args.push("--disallowedTools", ...denied);
 
   if (replaced) appendEvent(id, "rewind", { promptSeq: replaced.seq });
   const prompt = appendEvent(id, "prompt", {
@@ -230,7 +287,16 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   updateMeta(id, { status: "running", turns: session.turns + (replaced ? 0 : 1) });
 
   // Through the gateway, Claude Code gets a key that is good for this turn instead of a credential.
-  const gatewayKey = usesGateway(space) ? issueKey({ space: space.id, session: id }) : undefined;
+  // The gateway counts the turn's model calls and stops it at the request's limits.
+  const overLimit = (reason: string) => {
+    if (state.overLimit) return;
+    state.overLimit = reason;
+    if (getSession(id)) appendEvent(id, "stderr", { text: `Request stopped: ${reason}.` });
+    child.kill("SIGINT");
+    setTimeout(() => { if (running.get(id) === state) child.kill("SIGKILL"); }, 5000).unref();
+  };
+  const meter = usesGateway(space) ? newMeter({ modelCalls: limits.modelCalls, costUsd: limits.costUsd }, overLimit) : undefined;
+  const gatewayKey = meter ? issueKey({ space: space.id, session: id, meter }) : undefined;
   const how = launch(space.user, session.cwd, config.claudeBin, args);
   const child = spawn(how.file, how.args, {
     cwd: how.cwd,
@@ -258,11 +324,15 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
       running.delete(id);
       turnEnded.emit("end");
       if (!getSession(id)) return; // deleted while running
+      // Claude Code's own budget stop counts as the request's limit too.
+      if (!state.overLimit && result?.is_error && /budget/i.test(String(result.subtype ?? ""))) state.overLimit = `it cost more than the limit of $${limits.costUsd} of its request`;
       appendEvent(id, "turn_end", {
         ...fields,
         trackId: session.trackId,
         // One word for how the turn went, so a client need not work it out from the log.
-        outcome: result && !result.is_error ? "completed" : timedOut ? "timed_out" : state.interrupted ? "interrupted" : "failed",
+        outcome: state.overLimit ? "over_limit" : result && !result.is_error ? "completed" : timedOut ? "timed_out" : state.interrupted ? "interrupted" : "failed",
+        overLimit: state.overLimit,
+        cost: meter ? costFromMeter(meter) : costFromResult(result),
         interrupted: state.interrupted || undefined,
         files: files.length ? files : undefined,
       });
@@ -270,12 +340,19 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
     })();
   };
 
+  // The request's own time limit, when it is shorter than the server's.
+  const ownSeconds = limits.minutes !== undefined && limits.minutes * 60 < config.turnTimeoutSec ? limits.minutes * 60 : undefined;
   const timer = setTimeout(() => {
-    state.interrupted = true;
-    timedOut = true;
-    appendEvent(id, "stderr", { text: `Turn stopped: it ran longer than ${config.turnTimeoutSec}s.` });
+    if (ownSeconds !== undefined) {
+      state.overLimit ??= `it ran longer than ${limits.minutes} minutes, the limit of its request`;
+      if (getSession(id)) appendEvent(id, "stderr", { text: `Request stopped: ${state.overLimit}.` });
+    } else {
+      state.interrupted = true;
+      timedOut = true;
+      appendEvent(id, "stderr", { text: `Turn stopped: it ran longer than ${config.turnTimeoutSec}s.` });
+    }
     child.kill("SIGKILL");
-  }, config.turnTimeoutSec * 1000);
+  }, (ownSeconds ?? config.turnTimeoutSec) * 1000);
 
   child.on("error", (err) => {
     finish({ exitCode: null, error: `could not start Claude Code: ${err.message}` });

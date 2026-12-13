@@ -36,7 +36,11 @@ function check(name, ok, detail) {
 const section = (title) => console.log(`\n${title}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Tasks belong to a registered application: the test registers its own and names it in every call.
+const APP = `trackid-test-${run}`;
+
 async function call(method, path, { body } = {}) {
+  if (path.startsWith("/tasks")) path += `${path.includes("?") ? "&" : "?"}application=${APP}`;
   const res = await fetch(`${API}${path}`, {
     method,
     headers: { Authorization: `Bearer ${owner}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
@@ -48,7 +52,7 @@ async function call(method, path, { body } = {}) {
   return { status: res.status, body: parsed };
 }
 const tracks = new Set();
-const task = (trackId, fields) => { tracks.add(trackId); return call("POST", "/tasks", { body: { trackId, model, ...fields } }); };
+const task = (trackId, fields) => { tracks.add(trackId); return call("POST", "/tasks", { body: { trackId, model, request: "ask", userToken: "tester", ...fields } }); };
 
 // The questions. A code word is told in one request and asked for in a later one.
 const remember = (word) => `Remember this code word for later: ${word}. Reply with exactly: stored`;
@@ -58,6 +62,10 @@ const knows = (r, word) => r.status === 200 && said(r).includes(word);
 const knowsNothing = (r) => r.status === 200 && /\bnone\b/i.test(said(r)) && !/[A-Z]+-\d+/.test(said(r));
 
 try {
+  const registered = await call("POST", "/applications", { body: { name: APP, domain: ["*"], models: [model], requests: { ask: { credit: 1 } } } });
+  if (registered.status !== 201) throw new Error(`could not register the test application: ${JSON.stringify(registered.body)}`);
+  await call("POST", "/quotas", { body: { application: APP, userToken: "tester", credits: 1000 } });
+
   section("The same track-id goes on with its conversation");
   const a = id("a");
   const a1 = await task(a, { text: remember("MANGO-17") });
@@ -150,6 +158,7 @@ try {
   console.error(err);
 } finally {
   for (const t of tracks) await call("DELETE", `/tasks/${t}`).catch(() => {});
+  await call("DELETE", `/applications/${APP}`).catch(() => {});
 }
 console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  - ${failures.join("\n  - ")}` : ""}`);
 process.exit(failures.length ? 1 : 0);

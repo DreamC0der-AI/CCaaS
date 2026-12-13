@@ -28,7 +28,17 @@ function check(name, ok, detail) {
 const section = (title) => console.log(`\n${title}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Tasks belong to a registered application: the test registers its own, and a second one
+// to check that two applications are apart. The owner names the application in its calls.
+const APP = `tasks-test-${run}`;
+const CALC = "Each request is a JSON object with an operation and numbers. Reply with a JSON object {\"answer\": <number>} and nothing else.";
+const definition = { domain: ["*"], models: [model, "claude-no-such-model-for-the-tasks-test"], requests: { ask: { credit: 1 }, calc: { credit: 2, systemPrompt: CALC } } };
+
 async function call(method, path, { token = owner, body, headers = {} } = {}) {
+  if (path.startsWith("/tasks")) {
+    if (token === owner) path += `${path.includes("?") ? "&" : "?"}application=${APP}`;
+    if (method === "POST") body = { request: "ask", userToken: "tester", ...body };
+  }
   const res = await fetch(`${API}${path}`, {
     method,
     headers: { Authorization: `Bearer ${token}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers },
@@ -41,8 +51,14 @@ async function call(method, path, { token = owner, body, headers = {} } = {}) {
 }
 const task = (trackId, fields, opts) => call("POST", "/tasks", { body: { trackId, model, ...fields }, ...opts });
 
-const made = { tracks: new Set(), clientTracks: new Set(), token: undefined, secret: undefined };
+const made = { tracks: new Set(), clientTracks: new Set(), app: undefined, other: undefined, secret: undefined };
 try {
+  const registered = await call("POST", "/applications", { body: { name: APP, ...definition } });
+  if (registered.status !== 201) throw new Error(`could not register the test application: ${JSON.stringify(registered.body)}`);
+  made.app = APP;
+  // Every request is charged to an end user of the application; the test's user gets plenty.
+  await call("POST", "/quotas", { body: { application: APP, userToken: "tester", credits: 1000 } });
+
   section("One request, one reply, both with the track-id");
   let r = await call("POST", "/tasks", { body: { text: "hi" } });
   check("no track-id: 400 invalid_track_id", r.status === 400 && r.body.code === "invalid_track_id", r);
@@ -78,11 +94,11 @@ try {
   made.tracks.add(f);
   r = await task(f, {
     input: { operation: "add", numbers: [19, 23] },
-    systemPrompt: "Each request is a JSON object with an operation and numbers. Reply with a JSON object {\"answer\": <number>} and nothing else.",
+    request: "calc",
   }, {});
   let answer;
   try { answer = JSON.parse(String(r.body.result).replace(/^```(json)?|```$/g, "").trim()).answer; } catch { /* checked below */ }
-  check("input (JSON) is given to Claude, and the system prompt shapes the reply", r.status === 200 && answer === 42, r.body.result ?? r.body);
+  check("input (JSON) is given to Claude, and the request's system prompt shapes the reply", r.status === 200 && answer === 42, r.body.result ?? r.body);
   r = await call("POST", `/tasks?events=1`, { body: { trackId: f, model, input: { operation: "add", numbers: [1, 2] } } });
   const evs = r.body.events ?? [];
   check("?events=1 adds this request's events, and prompt and turn_end carry the track-id",
@@ -140,22 +156,23 @@ try {
   section("A failing request");
   const bad = id("bad");
   made.tracks.add(bad);
-  r = await call("POST", "/tasks", { body: { trackId: bad, model: "no-such-model-for-the-tasks-test", text: "hi" } });
+  r = await call("POST", "/tasks", { body: { trackId: bad, model: "claude-no-such-model-for-the-tasks-test", text: "hi" } });
   check("502 turn_failed, ok false, still with the track-id", r.status === 502 && r.body.code === "turn_failed" && r.body.ok === false && r.body.trackId === bad && typeof r.body.error === "string", r.body);
 
-  section("Track-ids of different tokens are apart");
-  const t = await call("POST", "/tokens", { body: { name: `tasks-test-${run}` } });
-  made.token = t.body.token?.id;
-  made.secret = t.body.secret;
+  section("Track-ids of different applications are apart");
+  const t = await call("POST", "/applications", { body: { name: `${APP}-b`, ...definition } });
+  if (t.status === 201) made.other = `${APP}-b`;
+  await call("POST", "/quotas", { body: { application: `${APP}-b`, userToken: "tester", credits: 1000 } });
+  made.secret = t.body.key;
   made.clientTracks.add(a);
   r = await task(a, { text: "Which code word did I ask you to remember? If you were never told one, reply with exactly: none" }, { token: made.secret });
-  check("the same track-id from a client token is a task of its own", r.status === 200 && r.body.created === true && !/MANGO/.test(r.body.result ?? ""), r.body);
+  check("the same track-id from another application is a task of its own", r.status === 200 && r.body.created === true && !/MANGO/.test(r.body.result ?? ""), r.body);
   r = await call("GET", "/tasks", { token: made.secret });
-  check("the client's task list holds its own task only", r.body.tasks?.length === 1 && r.body.tasks[0].trackId === a, r.body.tasks?.map((x) => x.trackId));
+  check("that application's task list holds its own task only", r.body.tasks?.length === 1 && r.body.tasks[0].trackId === a, r.body.tasks?.map((x) => x.trackId));
   r = await call("GET", `/tasks/${f}`, { token: made.secret });
-  check("the client asking for the owner's track-id: 404 task_not_found", r.status === 404 && r.body.code === "task_not_found", r);
+  check("it asking for the first application's track-id: 404 task_not_found", r.status === 404 && r.body.code === "task_not_found", r);
   r = await call("GET", "/tasks");
-  check("the owner's task list does not mix in the client's", r.body.tasks.filter((x) => x.trackId === a).length === 1, r.body.tasks.map((x) => x.trackId));
+  check("the first application's task list does not mix in the other's", r.body.tasks.filter((x) => x.trackId === a).length === 1, r.body.tasks.map((x) => x.trackId));
 
   section("Deleting a task");
   r = await call("DELETE", `/tasks/${w}`);
@@ -169,7 +186,8 @@ try {
 } finally {
   if (made.secret) for (const t of made.clientTracks) await call("DELETE", `/tasks/${t}`, { token: made.secret }).catch(() => {});
   for (const t of made.tracks) await call("DELETE", `/tasks/${t}`).catch(() => {});
-  if (made.token) await call("DELETE", `/tokens/${made.token}`).catch(() => {});
+  if (made.other) await call("DELETE", `/applications/${made.other}`).catch(() => {});
+  if (made.app) await call("DELETE", `/applications/${made.app}`).catch(() => {});
 }
 console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  - ${failures.join("\n  - ")}` : ""}`);
 process.exit(failures.length ? 1 : 0);

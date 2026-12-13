@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CCaaS</title>
-  <link rel="stylesheet" href="/style.css">
+  <title>CCaaS chat (demo application)</title>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div id="login" class="login" hidden>
@@ -29,6 +29,7 @@
       <div class="brand"><span class="mark" data-icon="sparkle"></span>CCaaS</div>
       <button id="new-session" class="nav-btn" data-icon="plus">New session</button>
       <button id="toggle-board" class="nav-btn" data-icon="columns" title="Show up to four sessions next to each other. Click sessions in the list to add or remove them.">Side by side</button>
+      <a id="console-link" class="nav-btn" href="/" data-icon="table" title="The CCaaS console: applications, credit, costs and prices">Console</a>
       <button id="nav-artifacts" class="nav-btn" data-icon="grid" title="What Claude made in the open session, and its working folder">Artifacts</button>
       <input id="session-search" class="search" type="search" placeholder="Search sessions">
       <nav id="session-list" class="session-list"></nav>
@@ -180,6 +181,6 @@
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

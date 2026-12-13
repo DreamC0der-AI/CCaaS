@@ -86,6 +86,11 @@ export const config = {
    * commas (https://app.example.com,http://localhost:3000), or * for any. Unset: none.
    */
   corsOrigins: (env.CCAAS_CORS_ORIGINS ?? "").split(",").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean),
+  /**
+   * Proxies in front of the server (Caddy), as addresses or ranges separated by commas.
+   * Only from these is X-Forwarded-For believed, when an application's domain is checked.
+   */
+  trustedProxies: (env.CCAAS_TRUSTED_PROXIES ?? "").split(",").map((o) => o.trim()).filter(Boolean),
   /** Email-link login: the one address that may log in. Unset turns the feature off. */
   loginEmail: env.CCAAS_LOGIN_EMAIL?.trim() || undefined,
   /** Where login mails are sent through, e.g. smtps://user:password@smtp.example.com. Unset: written to <data>/outbox. */

@@ -1805,7 +1805,7 @@ function renderBoard(): void {
     if (!col) {
       col = el("div", "board-col");
       const frame = el("iframe");
-      frame.src = `/?embed=1#${id}`;
+      frame.src = `./?embed=1#${id}`;
       frame.title = s.title;
       col.append(frame);
       columns.set(id, col);

@@ -36,6 +36,10 @@ export interface SessionMeta {
    * sessions. Unset: the owner's space.
    */
   space?: string;
+  /** The registered application this task belongs to, the request it last made, and the end user that was for. */
+  application?: string;
+  request?: string;
+  userToken?: string;
   /**
    * The track-id of the task this session is the conversation of (POST /tasks). A
    * track-id names one session within its space; requests with the same track-id
@@ -148,6 +152,9 @@ export interface SessionOptions {
   /** The workspace of that space. */
   workspaceRoot: string;
   trackId?: string;
+  application?: string;
+  request?: string;
+  userToken?: string;
   /** A folder chosen for the session, instead of one of its own. */
   cwd?: string;
 }
@@ -173,6 +180,9 @@ export function createSession(opts: SessionOptions): SessionMeta {
     createdBy: opts.createdBy,
     space: opts.space,
     trackId: opts.trackId,
+    application: opts.application,
+    request: opts.request,
+    userToken: opts.userToken,
     status: "idle",
     createdAt: now,
     updatedAt: now,

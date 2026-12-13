@@ -81,6 +81,8 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .sidebar { width: 264px; flex: none; background: var(--rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 12px 10px; gap: 2px; }
 .brand { display: flex; align-items: center; gap: 8px; font: 500 19px var(--serif); padding: 4px 8px 10px; }
 .nav-btn { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 8px; padding: 7px 8px; text-align: left; font-size: 14px; color: var(--text); }
+a.nav-btn { text-decoration: none; }
+a.nav-btn:hover { background: var(--hover); }
 .nav-btn .ic { color: var(--muted); }
 .nav-btn.active { background: var(--hover); }
 .nav-btn.active .ic { color: var(--accent); }
