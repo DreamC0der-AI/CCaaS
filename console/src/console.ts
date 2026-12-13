@@ -578,11 +578,13 @@ async function userPage(names: string[], who: { application: string; userToken: 
 async function costsPage(): Promise<HTMLElement[]> {
   const { applications } = await api("GET", "/applications");
   const names: string[] = applications.map((a: any) => a.name);
-  const query = consoleApp ? `application=${encodeURIComponent(consoleApp)}` : "";
+  if (consoleApp && !names.includes(consoleApp)) consoleApp = "";
+  // Only registered applications: the runs of deleted ones stay on record but are not shown.
+  const query = consoleApp ? `application=${encodeURIComponent(consoleApp)}` : "registered=1";
   const [{ summary }, { runs }] = await Promise.all([api("GET", `/runs/summary?${query}`), api("GET", `/runs?limit=50&${query}`)]);
   const parts: HTMLElement[] = [];
   const bar = el("div", "console-bar");
-  bar.append(appPicker([...new Set([...names, ...summary.map((s: any) => s.application as string)])].sort(), () => void showConsole("costs")));
+  bar.append(appPicker(names, () => void showConsole("costs")));
   parts.push(bar, el("p", "hint", "What each request would have cost through the API, counted from the tokens of every model call at the prices of the price table. On a Claude subscription this is not what you are billed. Compare the cost of a request with its price in credits to decide what a credit must sell for."));
 
   const creditOf = (application: string, request: string): number | undefined => applications.find((a: any) => a.name === application)?.requests?.[request]?.credit;

@@ -8,6 +8,7 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, setClientTokenSecret,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
+import { applicationsWithRecords, forgetApplication } from "./db.js";
 import { backendFor, listBackends, readRuns, recordRun, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
@@ -528,10 +529,27 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     }
     throw new HttpError(404, "not found");
   }
+  // The records of applications that were deleted: their credit, ledger lines and runs stay
+  // until the owner removes them here.
+  if (parts[1] === "records") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can remove records", "owner_required");
+    const registered = new Set(listApplications().map((a) => a.name));
+    if (route === "GET /records") return json(res, 200, { applications: applicationsWithRecords().map((name) => ({ name, registered: registered.has(name) })) });
+    if (parts.length === 3 && req.method === "DELETE") {
+      const name = decodeURIComponent(parts[2]!);
+      if (registered.has(name)) throw new HttpError(409, `${name} is registered: delete the application first`, "application_registered");
+      const removed = forgetApplication(name);
+      if (!removed.balances && !removed.ledger && !removed.runs) throw new HttpError(404, `no records of ${name}`, "not_found");
+      return json(res, 200, { application: name, removed });
+    }
+    throw new HttpError(404, "not found");
+  }
   if (parts[1] === "runs") {
     if (who.kind !== "owner" && !keyOf) throw new HttpError(403, "only the owner's login can see the record of runs", "owner_required");
     const filter = {
       application: keyOf ? keyOf.name : url.searchParams.get("application") ?? undefined,
+      // ?registered=1 leaves out the runs of applications that were deleted.
+      applications: !keyOf && url.searchParams.get("registered") === "1" && !url.searchParams.get("application") ? listApplications().map((a) => a.name) : undefined,
       request: url.searchParams.get("request") ?? undefined,
       userToken: url.searchParams.get("userToken") ?? undefined,
     };

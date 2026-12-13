@@ -180,7 +180,9 @@ try {
   console.error(err);
 } finally {
   for (const id of made.sessions) await call("DELETE", `/sessions/${id}`).catch(() => {});
+  // The test leaves nothing behind: its applications, then their credit, ledger and runs.
   for (const name of made.apps) await call("DELETE", `/applications/${name}`).catch(() => {});
+  for (const name of made.apps) await call("DELETE", `/records/${name}`).catch(() => {});
   for (const id of made.tokens) await call("DELETE", `/tokens/${id}`).catch(() => {});
 }
 console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  - ${failures.join("\n  - ")}` : ""}`);

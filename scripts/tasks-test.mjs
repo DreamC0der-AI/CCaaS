@@ -188,6 +188,9 @@ try {
   for (const t of made.tracks) await call("DELETE", `/tasks/${t}`).catch(() => {});
   if (made.other) await call("DELETE", `/applications/${made.other}`).catch(() => {});
   if (made.app) await call("DELETE", `/applications/${made.app}`).catch(() => {});
+  // The test leaves nothing behind: also its applications' credit, ledger and runs.
+  if (made.other) await call("DELETE", `/records/${made.other}`).catch(() => {});
+  if (made.app) await call("DELETE", `/records/${made.app}`).catch(() => {});
 }
 console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  - ${failures.join("\n  - ")}` : ""}`);
 process.exit(failures.length ? 1 : 0);

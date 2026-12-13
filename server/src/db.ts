@@ -160,6 +160,26 @@ export function listBalances(application?: string, userToken?: string): { applic
   return rows.map((r) => ({ application: String(r.application), userToken: String(r.user_token), balance: Number(r.balance) }));
 }
 
+/**
+ * Removes every record of an application: its balances, its ledger lines and its runs.
+ * The ledger is otherwise never changed; this is for an application that was deleted
+ * and whose records are not wanted, such as one a test made. The caller checks that the
+ * application is not registered.
+ */
+export function forgetApplication(application: string): { balances: number; ledger: number; runs: number } {
+  return transaction((db) => ({
+    balances: Number(db.prepare("DELETE FROM balances WHERE application = ?").run(application).changes),
+    ledger: Number(db.prepare("DELETE FROM ledger WHERE application = ?").run(application).changes),
+    runs: Number(db.prepare("DELETE FROM runs WHERE application = ?").run(application).changes),
+  }));
+}
+
+/** The applications that have any record: a balance, a ledger line or a run. */
+export function applicationsWithRecords(): string[] {
+  const rows = open().prepare("SELECT application FROM balances UNION SELECT application FROM ledger UNION SELECT application FROM runs ORDER BY 1").all();
+  return rows.map((r) => String(r.application));
+}
+
 export type BalanceOrder = "recent" | "most" | "least" | "token";
 
 /**
@@ -271,13 +291,14 @@ export function insertRun(run: StoredRun): void {
   open().prepare(INSERT_RUN).run(...runValues(run));
 }
 
-export interface RunFilter { application?: string; request?: string; userToken?: string }
+export interface RunFilter { application?: string; applications?: string[]; request?: string; userToken?: string }
 
 /** The newest runs first, up to `limit` of them (all when it is left out). */
 export function selectRuns(filter: RunFilter, limit?: number): StoredRun[] {
   const where: string[] = [];
   const values: SQLInputValue[] = [];
   if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
+  if (filter.applications !== undefined) { where.push(`application IN (${filter.applications.map(() => "?").join(",") || "NULL"})`); values.push(...filter.applications); }
   if (filter.request !== undefined) { where.push("request = ?"); values.push(filter.request); }
   if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
   const rows = open().prepare(`SELECT * FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC ${limit === undefined ? "" : "LIMIT ?"}`)

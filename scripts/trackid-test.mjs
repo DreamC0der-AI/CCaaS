@@ -159,6 +159,8 @@ try {
 } finally {
   for (const t of tracks) await call("DELETE", `/tasks/${t}`).catch(() => {});
   await call("DELETE", `/applications/${APP}`).catch(() => {});
+  // The test leaves nothing behind: also the application's credit, ledger and runs.
+  await call("DELETE", `/records/${APP}`).catch(() => {});
 }
 console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  - ${failures.join("\n  - ")}` : ""}`);
 process.exit(failures.length ? 1 : 0);

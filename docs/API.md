@@ -390,6 +390,8 @@ payment's id. Because a payment counts once, the server can safely send the call
 when it did not get an answer. The ledger line is a `topup` with `source: "payment"`
 and the `paymentId`. Taking credit back (a refund) is the owner's, by hand.
 | `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first; each entry has an `id`. `?application=`, `?userToken=`, `?search=` (any part of a user token), `?before=<id>` for the next page, `?registered=1`, `?limit=` (default 100, at most 1000) |
+| `GET /records` | | Owner only. `{ applications: [{ name, registered }] }`: every application that has a balance, a ledger line or a run, also those that were deleted |
+| `DELETE /records/:application` | | Owner only. Removes the credit, ledger lines and runs of an application that was deleted: `{ application, removed: { balances, ledger, runs } }`. `409 application_registered` while it is registered, `404` when it has none. The ledger is otherwise never changed: use this for test applications or ones whose records are not wanted |
 
 The owner sees and tops up everything. An application's key may read `GET /quotas` and
 `GET /quotas/ledger` and gets its own application's only, so a program can show a user
