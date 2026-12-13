@@ -296,11 +296,20 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 | --- | --- | --- |
 | `ccaas_home` | `/home/node` | Your own sessions: Claude Code settings and conversation history |
 | `ccaas_spaces` | `/spaces` | The Claude Code login (`/spaces/login`), and a home and workspace per client token (`/spaces/c…`) |
-| `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token, the usage ledger, unsent login mails |
+| `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token, the usage ledger, unsent login mails, the application registry and price table, and the database `ccaas.db` |
 | `ccaas_caddy` | Caddy's `/data` | HTTPS certificates |
 | `ccaas_workspace` | `/workspace` | Your own sessions: one working folder each |
 
 `./ccaas down` keeps them. `docker compose down -v` deletes them.
+
+**The database.** Credit balances, the credit ledger and the record of runs are in one
+SQLite file, `/data/ccaas.db` (Node's built-in SQLite, no extra service). A balance and
+the ledger line that explains it are written in one transaction, so after a crash both
+are there or neither is. One container with one server process is what this is made
+for; all reading and writing of these records goes through `server/src/db.ts`, which is
+the one file to change for another database such as Postgres. A server that still has
+the earlier files (`quotas.json`, `credits.jsonl`, `runs.jsonl`) brings them over on its
+first start and keeps them as `<name>.imported`.
 
 ## Security notes for v1
 

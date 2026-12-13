@@ -1,0 +1,299 @@
+// The database of the quota manager and the dispatch manager's record: credit balances,
+// the credit ledger, and the record of runs. One SQLite file, <data>/ccaas.db.
+//
+// Everything that reads or writes these records goes through this file, so that another
+// database (Postgres, once CCaaS runs as more than one server process) can take its
+// place here without the quota manager or the dispatch manager changing what they mean.
+// The calls would become asynchronous then; today the server is one process and SQLite
+// answers within it.
+//
+// A balance and the ledger line that explains it are written in one transaction: after
+// a crash either both are there or neither is.
+import { chmodSync, existsSync, readFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { config } from "./config.js";
+
+export class DbError extends Error {}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+
+-- What each end user of each application has left.
+CREATE TABLE IF NOT EXISTS balances (
+  application TEXT NOT NULL,
+  user_token  TEXT NOT NULL,
+  balance     INTEGER NOT NULL CHECK (balance >= 0),
+  updated_at  TEXT NOT NULL,
+  PRIMARY KEY (application, user_token)
+) STRICT, WITHOUT ROWID;
+
+-- Everything that changed or tried a balance, in order. Never updated, never deleted.
+CREATE TABLE IF NOT EXISTS ledger (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts          TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('topup', 'spent', 'returned', 'refused')),
+  application TEXT NOT NULL,
+  user_token  TEXT NOT NULL,
+  credits     INTEGER NOT NULL,
+  balance     INTEGER NOT NULL,
+  source      TEXT,
+  note        TEXT,
+  request     TEXT,
+  track_id    TEXT,
+  price       INTEGER,
+  outcome     TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS ledger_by_user ON ledger (application, user_token, id);
+
+-- One request of one task, from acceptance to its end.
+CREATE TABLE IF NOT EXISTS runs (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts            TEXT NOT NULL,
+  application   TEXT NOT NULL,
+  request       TEXT NOT NULL,
+  user_token    TEXT NOT NULL,
+  track_id      TEXT NOT NULL,
+  session_id    TEXT NOT NULL,
+  model         TEXT NOT NULL,
+  backend       TEXT NOT NULL,
+  outcome       TEXT NOT NULL,
+  over_limit    TEXT,
+  duration_ms   INTEGER,
+  credit        INTEGER NOT NULL,
+  charged       INTEGER NOT NULL,
+  model_calls   INTEGER,
+  simulated_usd REAL,
+  -- The whole cost object (tokens by kind, by model) as JSON.
+  cost          TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS runs_by_request ON runs (application, request, id);
+CREATE INDEX IF NOT EXISTS runs_by_user ON runs (application, user_token, id);
+`;
+
+let handle: DatabaseSync | undefined;
+
+function open(): DatabaseSync {
+  if (handle) return handle;
+  const file = join(config.dataDir, "ccaas.db");
+  const db = new DatabaseSync(file);
+  // WAL: readers do not wait for the writer. FULL: a committed change survives a power cut.
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+  db.exec(SCHEMA);
+  try { chmodSync(file, 0o600); } catch { /* not ours to change */ }
+  handle = db;
+  try { importFiles(db); } catch (err) { handle = undefined; db.close(); throw err; }
+  return db;
+}
+
+/** Runs `work` in one transaction: all of it is written, or none. */
+function transaction<T>(work: (db: DatabaseSync) => T): T {
+  const db = open();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = work(db);
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch { /* nothing was begun */ }
+    throw err;
+  }
+}
+
+/** For tests and a clean stop. */
+export function closeDb(): void { handle?.close(); handle = undefined; }
+
+// ---------- balances and the ledger ----------
+
+export interface LedgerEntry {
+  ts: string;
+  /** topup: the owner changed the balance. spent: a request finished well. returned: it did not, nothing was charged. refused: there was too little credit. */
+  kind: "topup" | "spent" | "returned" | "refused";
+  application: string;
+  userToken: string;
+  /** How the balance changed: above 0 for a top-up, below for spending, 0 otherwise. */
+  credits: number;
+  /** The balance after this line. */
+  balance: number;
+  /** Where a top-up came from. "manual" for now; a payment later. */
+  source?: string;
+  note?: string;
+  request?: string;
+  trackId?: string;
+  /** The price of the request, for lines that did not change the balance. */
+  price?: number;
+  /** How the request ended, on a returned line. */
+  outcome?: string;
+}
+
+const INSERT_LEDGER = `INSERT INTO ledger (ts, kind, application, user_token, credits, balance, source, note, request, track_id, price, outcome)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const ledgerValues = (e: LedgerEntry): SQLInputValue[] =>
+  [e.ts, e.kind, e.application, e.userToken, e.credits, e.balance, e.source ?? null, e.note ?? null, e.request ?? null, e.trackId ?? null, e.price ?? null, e.outcome ?? null];
+
+const readBalance = (db: DatabaseSync, application: string, userToken: string): number =>
+  Number((db.prepare("SELECT balance FROM balances WHERE application = ? AND user_token = ?").get(application, userToken) as { balance: number } | undefined)?.balance ?? 0);
+
+export function balanceOf(application: string, userToken: string): number {
+  return readBalance(open(), application, userToken);
+}
+
+/** The pairs that have a balance, of one application, of one user token, or of all. */
+export function listBalances(application?: string, userToken?: string): { application: string; userToken: string; balance: number }[] {
+  const where: string[] = [];
+  const values: SQLInputValue[] = [];
+  if (application !== undefined) { where.push("application = ?"); values.push(application); }
+  if (userToken !== undefined) { where.push("user_token = ?"); values.push(userToken); }
+  const rows = open().prepare(`SELECT application, user_token, balance FROM balances ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY application, user_token`).all(...values);
+  return rows.map((r) => ({ application: String(r.application), userToken: String(r.user_token), balance: Number(r.balance) }));
+}
+
+/**
+ * Changes a balance by `credits` (0 for a line that only records) and writes the ledger
+ * line for it, in one transaction. `allowed` sees the balance as it is inside the
+ * transaction and throws to refuse the change. Returns the balance afterwards.
+ */
+export function changeBalance(entry: Omit<LedgerEntry, "ts" | "balance">, allowed?: (balance: number) => void): number {
+  return transaction((db) => {
+    const before = readBalance(db, entry.application, entry.userToken);
+    allowed?.(before);
+    const after = before + entry.credits;
+    if (after < 0) throw new DbError(`the balance of ${entry.application} / ${entry.userToken} would go below zero`);
+    const ts = new Date().toISOString();
+    if (entry.credits !== 0) {
+      db.prepare(`INSERT INTO balances (application, user_token, balance, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT (application, user_token) DO UPDATE SET balance = excluded.balance, updated_at = excluded.updated_at`)
+        .run(entry.application, entry.userToken, after, ts);
+    }
+    db.prepare(INSERT_LEDGER).run(...ledgerValues({ ...entry, ts, balance: after }));
+    return after;
+  });
+}
+
+/** The newest ledger lines first, of one application or user token or of all. */
+export function readLedger(filter: { application?: string; userToken?: string }, limit: number): LedgerEntry[] {
+  const where: string[] = [];
+  const values: SQLInputValue[] = [];
+  if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
+  if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
+  const rows = open().prepare(`SELECT * FROM ledger ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...values, limit);
+  return rows.map((r) => {
+    const entry: LedgerEntry = { ts: String(r.ts), kind: r.kind as LedgerEntry["kind"], application: String(r.application), userToken: String(r.user_token), credits: Number(r.credits), balance: Number(r.balance) };
+    if (r.source !== null) entry.source = String(r.source);
+    if (r.note !== null) entry.note = String(r.note);
+    if (r.request !== null) entry.request = String(r.request);
+    if (r.track_id !== null) entry.trackId = String(r.track_id);
+    if (r.price !== null) entry.price = Number(r.price);
+    if (r.outcome !== null) entry.outcome = String(r.outcome);
+    return entry;
+  });
+}
+
+// ---------- the record of runs ----------
+
+/** A run as it is kept. `cost` is whatever the dispatch manager counted. */
+export interface StoredRun {
+  ts: string;
+  application: string;
+  request: string;
+  userToken: string;
+  trackId: string;
+  sessionId: string;
+  model: string;
+  backend: string;
+  outcome: string;
+  overLimit?: string;
+  durationMs?: number;
+  credit: number;
+  charged: number;
+  cost?: { modelCalls?: number; simulatedUsd?: number };
+}
+
+const INSERT_RUN = `INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, over_limit, duration_ms, credit, charged, model_calls, simulated_usd, cost)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const whole = (n: unknown): number | null => (typeof n === "number" && Number.isFinite(n) ? Math.round(n) : null);
+const runValues = (r: StoredRun): SQLInputValue[] => [
+  r.ts, r.application, r.request, r.userToken, r.trackId, r.sessionId, r.model, r.backend, r.outcome, r.overLimit ?? null, whole(r.durationMs),
+  whole(r.credit) ?? 0, whole(r.charged) ?? 0, whole(r.cost?.modelCalls), typeof r.cost?.simulatedUsd === "number" ? r.cost.simulatedUsd : null, r.cost ? JSON.stringify(r.cost) : null,
+];
+
+export function insertRun(run: StoredRun): void {
+  open().prepare(INSERT_RUN).run(...runValues(run));
+}
+
+export interface RunFilter { application?: string; request?: string; userToken?: string }
+
+/** The newest runs first, up to `limit` of them (all when it is left out). */
+export function selectRuns(filter: RunFilter, limit?: number): StoredRun[] {
+  const where: string[] = [];
+  const values: SQLInputValue[] = [];
+  if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
+  if (filter.request !== undefined) { where.push("request = ?"); values.push(filter.request); }
+  if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
+  const rows = open().prepare(`SELECT * FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC ${limit === undefined ? "" : "LIMIT ?"}`)
+    .all(...values, ...(limit === undefined ? [] : [limit]));
+  return rows.map((r) => {
+    const run: StoredRun = {
+      ts: String(r.ts), application: String(r.application), request: String(r.request), userToken: String(r.user_token), trackId: String(r.track_id),
+      sessionId: String(r.session_id), model: String(r.model), backend: String(r.backend), outcome: String(r.outcome), credit: Number(r.credit), charged: Number(r.charged),
+    };
+    if (r.over_limit !== null) run.overLimit = String(r.over_limit);
+    if (r.duration_ms !== null) run.durationMs = Number(r.duration_ms);
+    if (r.cost !== null) { try { run.cost = JSON.parse(String(r.cost)); } catch { /* kept without its cost */ } }
+    return run;
+  });
+}
+
+// ---------- the files these records were kept in before ----------
+
+/**
+ * Before the database, balances were in quotas.json, the ledger in credits.jsonl and
+ * the runs in runs.jsonl. They are brought over once, in one transaction, and then
+ * renamed to <name>.imported so that they are not read again.
+ */
+function importFiles(db: DatabaseSync): void {
+  const path = (name: string) => join(config.dataDir, name);
+  const names = ["quotas.json", "credits.jsonl", "runs.jsonl"].filter((n) => existsSync(path(n)));
+  if (!names.length) return;
+  const lines = (name: string): any[] => readFileSync(path(name), "utf8").split("\n").flatMap((line) => {
+    if (!line.trim()) return [];
+    try { return [JSON.parse(line)]; } catch { return []; }
+  });
+  const count = { balances: 0, ledger: 0, runs: 0 };
+  transaction(() => {
+    const empty = (table: string) => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n) === 0;
+    if (names.includes("quotas.json") && empty("balances")) {
+      let rows: unknown;
+      try { rows = JSON.parse(readFileSync(path("quotas.json"), "utf8")); } catch { /* reported below */ }
+      // Balances that cannot be read must not count as zero.
+      if (!Array.isArray(rows)) throw new DbError(`${path("quotas.json")} cannot be read: it holds the credit balances. Restore it, or remove it to start from the database as it is.`);
+      const insert = db.prepare("INSERT INTO balances (application, user_token, balance, updated_at) VALUES (?, ?, ?, ?)");
+      const now = new Date().toISOString();
+      for (const row of rows) {
+        const [application, userToken, balance] = Array.isArray(row) ? row : [];
+        if (typeof application !== "string" || typeof userToken !== "string" || !Number.isSafeInteger(balance) || balance < 0) continue;
+        insert.run(application, userToken, balance, now);
+        count.balances++;
+      }
+    }
+    if (names.includes("credits.jsonl") && empty("ledger")) {
+      const insert = db.prepare(INSERT_LEDGER);
+      for (const e of lines("credits.jsonl")) {
+        if (typeof e?.ts !== "string" || !["topup", "spent", "returned", "refused"].includes(e.kind) || typeof e.application !== "string" || typeof e.userToken !== "string") continue;
+        insert.run(...ledgerValues({ ...e, credits: whole(e.credits) ?? 0, balance: whole(e.balance) ?? 0, price: whole(e.price) ?? undefined }));
+        count.ledger++;
+      }
+    }
+    if (names.includes("runs.jsonl") && empty("runs")) {
+      const insert = db.prepare(INSERT_RUN);
+      for (const r of lines("runs.jsonl")) {
+        if (typeof r?.ts !== "string" || typeof r.application !== "string" || typeof r.request !== "string") continue;
+        const text = (v: unknown) => (typeof v === "string" ? v : "");
+        insert.run(...runValues({ ...r, userToken: text(r.userToken), trackId: text(r.trackId), sessionId: text(r.sessionId), model: text(r.model), backend: text(r.backend), outcome: text(r.outcome) || "failed" }));
+        count.runs++;
+      }
+    }
+  });
+  for (const name of names) renameSync(path(name), path(`${name}.imported`));
+  console.log(`database: brought over ${count.balances} balances, ${count.ledger} ledger lines and ${count.runs} runs from ${names.join(", ")} (kept as <name>.imported)`);
+}

@@ -6,9 +6,7 @@
 // The other parts of the dispatch manager live where the work is done: the queue and
 // the limit of turns at once in runner.ts, the provider credential, the counting of
 // model calls and the hard stop in gateway.ts, the price table in prices.ts.
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { config } from "./config.js";
+import { insertRun, type RunFilter, selectRuns } from "./db.js";
 import type { Actor, RunCost } from "./runner.js";
 import { startTurnWhenFree } from "./runner.js";
 
@@ -45,7 +43,7 @@ export const backendFor = (model: string): Backend | undefined => backends.find(
 
 // ---------- the record of runs ----------
 
-/** One request of one task, from acceptance to its end: one line in <data>/runs.jsonl. */
+/** One request of one task, from acceptance to its end: one row in the database (db.ts). */
 export interface RunRecord {
   ts: string;
   application: string;
@@ -66,36 +64,17 @@ export interface RunRecord {
   cost?: RunCost;
 }
 
-const file = () => join(config.dataDir, "runs.jsonl");
-
 export function recordRun(run: Omit<RunRecord, "ts">): void {
-  try { appendFileSync(file(), JSON.stringify({ ts: new Date().toISOString(), ...run }) + "\n", { mode: 0o600 }); }
+  try { insertRun({ ts: new Date().toISOString(), ...run }); }
   catch (err) { console.error("could not write the record of runs:", err); }
 }
 
-export interface RunFilter { application?: string; request?: string; userToken?: string }
+export type { RunFilter } from "./db.js";
 
-function* allRuns(filter: RunFilter, newestFirst: boolean): Generator<RunRecord> {
-  if (!existsSync(file())) return;
-  const lines = readFileSync(file(), "utf8").split("\n");
-  if (newestFirst) lines.reverse();
-  for (const line of lines) {
-    if (!line) continue;
-    let run: RunRecord;
-    try { run = JSON.parse(line); } catch { continue; }
-    if (filter.application !== undefined && run.application !== filter.application) continue;
-    if (filter.request !== undefined && run.request !== filter.request) continue;
-    if (filter.userToken !== undefined && run.userToken !== filter.userToken) continue;
-    yield run;
-  }
-}
+const allRuns = (filter: RunFilter, limit?: number): RunRecord[] => selectRuns(filter, limit) as RunRecord[];
 
 /** The newest runs first. */
-export function readRuns(filter: RunFilter, limit: number): RunRecord[] {
-  const out: RunRecord[] = [];
-  for (const run of allRuns(filter, true)) { out.push(run); if (out.length >= limit) break; }
-  return out;
-}
+export const readRuns = (filter: RunFilter, limit: number): RunRecord[] => allRuns(filter, limit);
 
 /** Cost against credit for one request of one application: what setting a price needs. */
 export interface RunSummary {
@@ -119,7 +98,7 @@ const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length 
 /** `last`: only the newest so many runs of each request, so that old prompts and prices do not blur the picture. */
 export function summarizeRuns(filter: RunFilter, last?: number): RunSummary[] {
   const groups = new Map<string, RunRecord[]>();
-  for (const run of allRuns(filter, true)) {
+  for (const run of allRuns(filter)) {
     const key = `${run.application}\n${run.request}`;
     const list = groups.get(key) ?? [];
     if (last !== undefined && list.length >= last) continue;

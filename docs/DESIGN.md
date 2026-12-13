@@ -139,6 +139,11 @@ knows its users; CCaaS does not need their names. With each request the program 
 **user token**: any fixed id the program gives that user. The quota manager keeps one
 balance for each pair of application and user token.
 
+Balances, the ledger and the record of runs are kept in a SQLite database
+(`<data>/ccaas.db`, see `server/src/db.ts`); a balance and its ledger line are written
+in one transaction. SQLite is enough for one container serving a few applications;
+Postgres can take its place behind the same file later.
+
 The ledger has one line for everything that changes or tries a balance: a top-up (by
 hand now, with a `source` field so that a payment can be the source later), credit
 spent, credit given back, and a request refused for lack of credit.
