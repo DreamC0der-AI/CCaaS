@@ -1,0 +1,17 @@
+# Used by scripts/fixes-test.sh on top of compose.yaml: a CCaaS container of its own,
+# with a stand-in for the claude command (scripts/fake-claude.mjs), no .env, no login,
+# nothing sent to Claude, and volumes that are removed afterwards. The test changes
+# CCAAS_TEST_MODE and ANTHROPIC_API_KEY between its parts.
+services:
+  ccaas:
+    restart: "no"
+    env_file: !reset []
+    environment:
+      CLAUDE_BIN: /opt/fake/claude
+      CCAAS_TOKEN: ${CCAAS_TOKEN}
+      CCAAS_TEST_MODE: ${CCAAS_TEST_MODE:-1}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CCAAS_STOP_GRACE_SEC: "30"
+    stop_grace_period: 40s
+    volumes:
+      - ./scripts/fake-claude.mjs:/opt/fake/claude:ro

@@ -8,6 +8,7 @@
 //   - a prompt with "sleep <n>" runs `sleep <n>` and waits for it, like a long Bash call,
 //     and with "nohup" also in it starts the sleep in the background and answers at once;
 //   - a prompt with "how many" answers how many prompts its conversation had before;
+//   - a prompt with "fail on purpose" ends with an error result, like a run that failed;
 //   - anything else is answered "ok".
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -45,6 +46,8 @@ lines.on("line", (line) => {
     result("started");
   } else if (sleep) {
     spawn("sleep", [sleep[1]], { stdio: "ignore" }).on("exit", () => result("done"));
+  } else if (/fail on purpose/i.test(text)) {
+    out({ type: "result", subtype: "error_during_execution", is_error: true, result: "failed on purpose", total_cost_usd: 0, duration_ms: 1, modelUsage: {} });
   } else if (/how many/i.test(text)) {
     result(String(before));
   } else {

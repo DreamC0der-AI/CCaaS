@@ -6,7 +6,7 @@
 import { sessionPage, sessionsPage } from "./pages/sessions.js";
 import { api, type Application, get, health, whenLoggedOut } from "./api.js";
 import { at, place } from "./router.js";
-import { $, h, icon, link } from "./ui.js";
+import { $, chip, h, icon, link } from "./ui.js";
 import { appPage } from "./pages/app.js";
 import { homePage, newAppPage } from "./pages/home.js";
 import { requestPage } from "./pages/request.js";
@@ -75,6 +75,8 @@ $("login-form").addEventListener("submit", async (e) => {
 
 let claude: { installed?: boolean; loggedIn?: boolean } = {};
 let version = "";
+/** Test mode (CCAAS_TEST_MODE=1): applications may run on a subscription login. Marked in the sidebar. */
+let testMode = false;
 
 function sidebar(apps: Application[], inApp: Application | undefined, tab: string): void {
   const item = (to: string, text: Node | string, on: boolean, cls = "") => { const a = link(to, text, `nav${on ? " on" : ""}${cls ? ` ${cls}` : ""}`); if (on) a.setAttribute("aria-current", "page"); return a; };
@@ -106,7 +108,9 @@ function sidebar(apps: Application[], inApp: Application | undefined, tab: strin
     );
   }
   const ok = claude.installed !== false && claude.loggedIn !== false;
-  $("side-status").replaceChildren(h("span", `dot${ok ? " on" : " bad"}`), ok ? "Claude Code logged in" : claude.installed === false ? "Claude Code is not installed" : "Claude Code is not logged in",
+  $("side-status").replaceChildren(
+    testMode ? h("div", "testmode", chip("Test mode", "warn"), h("span", "hint", "applications run on the subscription login")) : "",
+    h("span", `dot${ok ? " on" : " bad"}`), ok ? "Claude Code logged in" : claude.installed === false ? "Claude Code is not installed" : "Claude Code is not logged in",
     version ? h("div", "hint", `CCaaS ${version}`) : "");
 }
 
@@ -194,6 +198,7 @@ async function start(): Promise<void> {
   try { status = await get.status(); } catch { return; } // not logged in: the login screen is up
   claude = status.claude ?? {};
   version = status.version ?? "";
+  testMode = status.testMode === true;
   $("login").hidden = true;
   $("app").hidden = false;
   await show();

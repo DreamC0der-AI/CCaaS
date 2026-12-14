@@ -26,6 +26,12 @@ services:
       # shielded (default): no turn can read the Claude Code login. direct: your own sessions
       # keep it, and with it your claude.ai connectors; client tokens never get it. See the README.
       CCAAS_OWNER_LOGIN: ${CCAAS_OWNER_LOGIN:-shielded}
+      # Test mode: on this machine, applications may run on your Claude subscription login,
+      # and the console says so. On a server set CCAAS_TEST_MODE=0 and ANTHROPIC_API_KEY.
+      CCAAS_TEST_MODE: ${CCAAS_TEST_MODE:-1}
+    # On a stop or restart, running requests get up to CCAAS_STOP_GRACE_SEC (100 s) to
+    # finish; Docker waits a little longer before it stops the container by force.
+    stop_grace_period: 120s
     ports:
       # Bound to this machine only. On a server, put HTTPS (Caddy) in front
       # before changing CCAAS_BIND to 0.0.0.0.
@@ -33,6 +39,7 @@ services:
     volumes:
       - home:/home/node          # the owner's Claude Code settings and conversation history
       - data:/data               # CCaaS sessions, event logs, tokens: the server's user only
+      - backups:/backups         # backups of /data: one a day, and ./ccaas backup
       - workspace:/workspace     # the owner's sessions: one working folder each
       - spaces:/spaces           # a home and workspace per client token, and the Claude Code login
     # --- sandbox ---
@@ -72,6 +79,7 @@ services:
 volumes:
   home: {}
   data: {}
+  backups: {}
   workspace: {}
   spaces: {}
   caddy: {}

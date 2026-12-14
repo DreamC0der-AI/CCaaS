@@ -161,6 +161,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .dot.on { background: var(--ok); } .dot.bad { background: var(--danger); }
 .side-status { font-size: 12.5px; color: var(--text-2); padding: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; border-top: var(--rule-hair) solid var(--border); }
 .side-status .hint { flex-basis: 100%; }
+.side-status .testmode { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 8px; margin-bottom: 6px; }
 .side-foot { display: flex; gap: 2px; padding: 4px 4px 0; }
 .main { flex: 1; min-width: 0; padding: 34px 44px 72px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; max-width: 1340px; }
 .main.loading { opacity: .6; transition: opacity var(--dur-micro) 150ms; }

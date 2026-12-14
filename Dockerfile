@@ -38,7 +38,7 @@ COPY docker/entrypoint.sh /opt/ccaas/entrypoint.sh
 # user of its own for each client token (c20001 ... c24999, given out by the server),
 # with a home and a workspace under /spaces. "claude-login" keeps the Claude Code login
 # in /spaces/login, where no turn can read it. The entrypoint starts as root only to set
-# this up (see entrypoint.sh). The four directories are the only writable places;
+# this up (see entrypoint.sh). The five directories are the only writable places;
 # compose mounts volumes on them.
 RUN useradd --system --uid 990 --user-group --home-dir /data --shell /usr/sbin/nologin ccaas \
  && useradd --system --uid 991 --user-group --home-dir /spaces/login --shell /bin/bash claude-login \
@@ -46,16 +46,17 @@ RUN useradd --system --uid 990 --user-group --home-dir /data --shell /usr/sbin/n
       echo "c$id:x:$id:$id::/spaces/c$id/home:/bin/bash" >> /etc/passwd; \
       echo "c$id:x:$id:" >> /etc/group; \
     done \
- && mkdir -p /data /workspace /spaces/login \
- && chown ccaas:ccaas /data /spaces && chmod 700 /data && chmod 771 /spaces \
+ && mkdir -p /data /backups /workspace /spaces/login \
+ && chown ccaas:ccaas /data /backups /spaces && chmod 700 /data /backups && chmod 771 /spaces \
  && chown claude-login:claude-login /spaces/login && chmod 700 /spaces/login \
  && chown node:node /workspace && chmod 700 /workspace /home/node
-COPY docker/claude-login.sh docker/owner-shell.sh /opt/ccaas/
+COPY docker/claude-login.sh docker/owner-shell.sh docker/restore.sh /opt/ccaas/
 ENV HOME=/home/node \
     NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \
     CCAAS_DATA_DIR=/data \
+    CCAAS_BACKUP_DIR=/backups \
     CCAAS_WORKSPACE_DIR=/workspace \
     CCAAS_SPACES_DIR=/spaces \
     CCAAS_APPS_DIR=/apps \
@@ -68,7 +69,7 @@ ENV HOME=/home/node \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PATH=/home/node/.local/bin:$PATH
 WORKDIR /workspace
-VOLUME ["/home/node", "/data", "/workspace", "/spaces"]
+VOLUME ["/home/node", "/data", "/backups", "/workspace", "/spaces"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD curl -fsS http://127.0.0.1:8787/api/v1/health || exit 1

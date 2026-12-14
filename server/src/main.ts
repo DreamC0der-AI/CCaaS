@@ -7,8 +7,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { extname, join, normalize, resolve, sep } from "node:path";
 import {
   createClientToken, identify, identifyToken, initToken, ISSUED_TTL_SEC, issueToken, listClientTokens, loginCookie,
-  MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, setClientTokenSecret,
+  MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, rotateClientToken, setClientTokenSecret,
 } from "./auth.js";
+import { BackupError, listBackups, makeBackup, startBackups } from "./backup.js";
 import { purgeSession, purgeSpace, sweepIdle, sweepOrphans } from "./cleanup.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { outcomeOf } from "./outcomes.js";
@@ -16,23 +17,23 @@ import { applicationsWithRecords, forgetApplication, ledgerTotals, useByUser } f
 import { backendFor, countRuns, listBackends, readRuns, recordRun, runTotals, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
-import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
+import { credentialKind, gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
 import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
 import {
-  applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  givenKey, keyVariable, originIsRegistered, setCreditRate, setKeyToken, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  applicationOfToken, callerAddress, checkDomainsForPublicUse, checkedName, filterWarnings, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
+  givenKey, keyVariable, originIsRegistered, setCreditRate, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
   type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import type { RunCost } from "./runner.js";
 import {
-  answerPermission, claudeStatus, interruptTurn, isRunning, knownConnectors, lastPrompt, openPermissions, queuedTasks, startTurn,
+  answerPermission, claudeStatus, drain, interruptTurn, isRunning, isStopping, runningCount, knownConnectors, lastPrompt, openPermissions, queuedTasks, startTurn,
   startTurnWhenFree, stopAll, TurnError,
 } from "./runner.js";
 import {
-  appendEvent, CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, listSessions, liveEvents, loadStore, ownFolder, pageSessions, readEvents,
+  appendEvent, CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, lastTurn, listSessions, loadStore, ownFolder, pageSessions, readEvents,
   subscribe, updateMeta, type ClientNote, type LiveMessage, type SessionMeta, type StoredEvent,
 } from "./store.js";
 import { ownerSpace, separated, type Space, SpaceError, spaceOf, spaceOfSession } from "./spaces.js";
@@ -429,12 +430,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const app = getApplication(decodeURIComponent(parts[2]));
       if (!app) throw new HttpError(404, "no such application", "application_not_found");
       if (app.source === "file") throw new HttpError(409, `the application ${app.name} is defined by a file: its key is the one the deployment gives it`, "defined_by_file");
-      // The old token gives up its name first; if making the new one fails, the application is left without a working key, which is said.
-      revokeClientToken(app.tokenId);
-      stopWorker(app.tokenId);
-      const made = createClientToken(`app:${app.name}`);
-      setKeyToken(app.name, made.token.id);
-      return json(res, 201, { application: getApplication(app.name), key: made.secret });
+      // The same token gets a new secret: its id stays, and with it the application's space,
+      // so its tasks, conversations and files go on as before. Only the old key stops working.
+      const key = rotateClientToken(app.tokenId, `app:${app.name}`);
+      return json(res, 201, { application: getApplication(app.name), key });
     }
     if (parts[2] && parts[3] === "topup-key" && parts.length === 4) {
       // The key the application's server uses to add credit after it took a payment.
@@ -626,6 +625,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     throw new HttpError(404, "not found");
   }
 
+  // Backups of the data folder (backup.ts). Only the owner makes and lists them.
+  if (parts[1] === "backups") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can make and list backups", "owner_required");
+    if (route === "GET /backups") return json(res, 200, { folder: config.backupDir, keep: config.backupKeep, hour: config.backupHour, backups: listBackups() });
+    if (route === "POST /backups") return json(res, 201, { backup: await makeBackup("manual") });
+    throw new HttpError(404, "not found");
+  }
+
   if (route === "GET /status") {
     return json(res, 200, {
       version: VERSION,
@@ -648,6 +655,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         // sessions hold the login, clients do not), "none" (every turn holds it).
         credential: loginMode(),
       },
+      // Test mode: requests of applications may run on a subscription login (CCAAS_TEST_MODE=1).
+      testMode: config.testMode,
+      // What pays for model calls: "api-key", "subscription" or "cloud".
+      credentialKind: credentialKind(),
+      // Things the owner should know about the setup, such as the address filter behind a proxy.
+      warnings: who.kind === "owner" ? [...filterWarnings] : [],
     });
   }
 
@@ -719,16 +732,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const scopeId = (app: Application | undefined) => app?.tokenId ?? "owner";
     const mine = (app: Application | undefined) => (s: SessionMeta) => s.trackId !== undefined && (s.space ?? "owner") === scopeId(app);
     const find = (app: Application | undefined, trackId: string) => listSessions().find((s) => mine(app)(s) && s.trackId === trackId);
+    // From the task's record only: a list of tasks never reads the event logs.
     const describe = (s: SessionMeta) => {
-      const live = liveEvents(s.id);
-      const end = live.findLast((e) => e.type === "turn_end");
-      const result = live.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
+      const last = lastTurn(s.id);
       return {
         trackId: s.trackId, application: s.application ?? null, request: s.request ?? null, userToken: s.userToken ?? null,
         sessionId: s.id, status: s.status, turns: s.turns, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
         totalCostUsd: s.totalCostUsd,
         // The last finished request of this track-id.
-        last: end ? { outcome: end.outcome, result: result && result.is_error !== true && (end.seq as number) > 0 ? result.result ?? null : null, endedAt: end.ts } : null,
+        last,
       };
     };
 
@@ -748,6 +760,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     }
 
     if (route === "POST /tasks") {
+      if (isStopping()) throw new HttpError(503, "the server is stopping: it lets the running runs finish and starts no new ones. Try again in a minute", "server_stopping");
       const body = await readJson(req);
       // The registry first: an undefined call is refused before anything else is looked at.
       const app = await admit(body.application ?? named);
@@ -789,6 +802,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       // conversation is deleted with all its files.
       if ("fresh" in body && typeof body.fresh !== "boolean") throw new HttpError(400, "fresh must be true or false");
       let session = find(app, trackId);
+      // A track-id belongs to the end user who first used it: another user's request never
+      // goes on with that conversation, nor takes the task over.
+      if (session?.userToken !== undefined && session.userToken !== userToken) {
+        throw new HttpError(409, `the track-id ${trackId} belongs to another end user of ${app.name}; use a track-id of this user's own`, "track_id_taken");
+      }
+      // Requests of applications are for end users, and a subscription login is for the owner's own use.
+      if (!config.testMode && credentialKind() === "subscription") {
+        throw new HttpError(503, "CCaaS runs on a Claude subscription login, which is not for end users: set ANTHROPIC_API_KEY, or switch test mode on (CCAAS_TEST_MODE=1) for trying it yourself", "api_key_required");
+      }
       if (session && body.fresh === true && session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
       const title = optString(body.title, "title");
       // The quota: the request's price is set aside now, or the call is refused (402) and no task is made.
@@ -829,8 +851,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const started = backend.start({ sessionId: id, text, by, signal: abort.signal });
       started.then(() => pendingBy(-1), () => pendingBy(-1));
       // Settling the credit does not depend on the caller still waiting: it is spent when
-      // this request's turn ends well and given back when it fails, is stopped or never
-      // starts. A task deleted while its request runs is charged: otherwise a caller could
+      // the work was done (the turn completed, or ran into its request's limit or the
+      // server's time limit) and given back when it fails, is stopped or never starts. A task deleted while its request runs is charged: otherwise a caller could
       // read the answer as it comes and delete the task just before the end.
       {
         let startSeq: number | undefined;
@@ -850,11 +872,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         };
         const settle = (end: StoredEvent) => {
           stop();
-          const outcome = String(end.outcome ?? "failed");
-          if (outcome === "completed") hold.spend(); else hold.giveBack(outcome);
+          const outcome = outcomeOf(end.outcome).name;
+          // Charged when the work was done: it completed, or ran into a limit (outcomes.ts).
+          if (outcomeOf(outcome).charged) hold.spend(outcome); else hold.giveBack(outcome);
           record(outcome, end);
         };
-        const deletedWhileRunning = () => { hold.spend(); record("deleted"); };
+        const deletedWhileRunning = () => { hold.spend("deleted"); record("deleted"); };
         const stop = subscribe(id, (m) => {
           if (m.kind === "deleted") { stop(); gone = true; if (startSeq !== undefined) deletedWhileRunning(); }
           else if (m.kind === "event" && m.event.type === "turn_end") { if (startSeq === undefined) ends.push(m.event); else if (m.event.seq > startSeq) settle(m.event); }
@@ -1086,7 +1109,7 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError || err instanceof PriceError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError || err instanceof PriceError || err instanceof BackupError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     // `error` is for a person; `code` is for a program and does not change with the wording.
@@ -1107,6 +1130,7 @@ if (config.appsDir) {
   // A key is never logged.
   for (const r of fileReports) console[r.ok ? "log" : "error"](`Application file ${r.file}${r.application ? ` (${r.application})` : ""}: ${r.ok ? r.message : `NOT USED. ${r.message}`}`);
 }
+checkDomainsForPublicUse();
 await settleLogin();
 await startGateway();
 await startWorker(ownerSpace());
@@ -1130,6 +1154,7 @@ const cleanup = async () => {
   } catch (err) { console.error("cleanup failed:", err); }
 };
 void cleanup();
+startBackups();
 setInterval(() => void cleanup(), 86_400_000).unref();
 backfillUsage(listSessions().map((s) => ({ sessionId: s.id, events: readEvents(s.id) })));
 server.listen(config.port, config.host, () => {
@@ -1137,6 +1162,10 @@ server.listen(config.port, config.host, () => {
   console.log(`Turns at once: ${config.maxConcurrentTurns}${config.turnsFromMemory ? " (from the memory; CCAAS_MAX_CONCURRENT_TURNS sets it)" : ""}. ` +
     (config.idleDays ? `Sessions unused for ${config.idleDays} days are deleted (CCAAS_IDLE_DAYS).` : "Unused sessions are kept (CCAAS_IDLE_DAYS=0)."));
   // The token itself is never logged. `./ccaas token` prints it.
+  console.log(config.testMode ? "Test mode is on (CCAAS_TEST_MODE=1): requests of applications may run on a Claude subscription login"
+    : credentialKind() === "subscription" ? "Test mode is off and there is no API key: requests of applications are refused (api_key_required) until ANTHROPIC_API_KEY is set"
+    : `Model calls are paid with: ${credentialKind()}`);
+  console.log(config.backupKeep ? `Backups: ${config.backupDir}, one a day at ${config.backupHour}:00 (time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}), the newest ${config.backupKeep} kept` : `Automatic backups are off (CCAAS_BACKUP_KEEP=0); ./ccaas backup still makes one in ${config.backupDir}`);
   console.log(`Login token: ${source === "env" ? "taken from CCAAS_TOKEN" : `${source === "generated" ? "generated, " : ""}stored in ${config.dataDir}/token`}`);
   console.log(config.claudeUser
     ? `Claude Code runs as the user "${config.claudeUser}"; ${config.dataDir} is closed to it`
@@ -1150,12 +1179,26 @@ server.listen(config.port, config.host, () => {
   });
 });
 
+// Stopping: running runs may finish first (up to CCAAS_STOP_GRACE_SEC), while new ones are
+// refused with 503 server_stopping. What still runs after that is stopped, and closed as
+// server_restarted when the server starts again. A second signal stops at once.
+let stopRequested = false;
+const stopNow = () => {
+  stopAll();
+  stopWorkers();
+  stopGateway();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+};
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
-    stopAll();
-    stopWorkers();
-    stopGateway();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref();
+    if (stopRequested) return stopNow();
+    stopRequested = true;
+    const busy = runningCount();
+    if (busy) console.log(`stopping: ${busy} run${busy === 1 ? "" : "s"} still going; waiting up to ${config.stopGraceSec}s for them to finish, and starting no new ones`);
+    void drain(config.stopGraceSec * 1000).then((left) => {
+      if (left) console.log(`stopping: ${left} run${left === 1 ? "" : "s"} did not finish in ${config.stopGraceSec}s and ${left === 1 ? "is" : "are"} stopped (server_restarted)`);
+      stopNow();
+    });
   });
 }

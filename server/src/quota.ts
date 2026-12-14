@@ -93,8 +93,11 @@ export function topUpForPayment(application: string, userToken: string, credits:
   }
 }
 
-/** A request's credit, set aside. Settle it once: `spend` when the request finished well, `giveBack` otherwise. */
-export interface Hold { price: number; spend(): Quota; giveBack(outcome: string): Quota; settled(): { charged: number } | undefined }
+/**
+ * A request's credit, set aside. Settle it once: `spend` when the request is charged (it
+ * finished, or ran into a limit), `giveBack` otherwise. `outcome` goes on the ledger line.
+ */
+export interface Hold { price: number; spend(outcome?: string): Quota; giveBack(outcome: string): Quota; settled(): { charged: number } | undefined }
 
 /**
  * Sets a request's price aside, or refuses with 402 when the user has too little
@@ -117,12 +120,12 @@ export function setAside(application: string, userToken: string, price: number, 
   return {
     price,
     settled: () => done,
-    spend() {
+    spend(outcome?: string) {
       if (!done) {
         done = { charged: price };
         release();
         // The balance and its ledger line, in one transaction.
-        changeBalance({ kind: "spent", application, userToken, credits: -price, ...about });
+        changeBalance({ kind: "spent", application, userToken, credits: -price, ...(outcome && outcome !== "completed" ? { outcome } : {}), ...about });
       }
       return describe(application, userToken);
     },

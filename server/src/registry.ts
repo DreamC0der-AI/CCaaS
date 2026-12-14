@@ -116,18 +116,6 @@ export const applicationOfToken = (tokenId: string): Application | undefined => 
 /** The application a token is the top-up key of. */
 export const topupApplicationOfToken = (tokenId: string): Application | undefined => load().find((a) => a.topupTokenId === tokenId);
 
-/** Gives an application a new key. Returns the token it had before, for the caller to revoke. */
-export function setKeyToken(name: string, tokenId: string): string {
-  const app = getApplication(name);
-  if (!app) throw new RegistryError(404, "no such application", "application_not_found");
-  if (app.source === "file") throw new RegistryError(409, `the application ${app.name} is defined by a file: its key is the one the deployment gives it`, "defined_by_file");
-  const before = app.tokenId;
-  app.tokenId = tokenId;
-  app.updatedAt = new Date().toISOString();
-  save();
-  return before;
-}
-
 /** Sets or removes an application's top-up key. Returns the token it had before, for the caller to revoke. */
 export function setTopupToken(name: string, tokenId: string | undefined): string | undefined {
   const app = getApplication(name);
@@ -448,11 +436,66 @@ function trustedProxies(): BlockList {
 export function callerAddress(req: IncomingMessage): string {
   const peer = plain(req.socket.remoteAddress ?? "");
   const version = isIP(peer);
+  const forwarded = req.headers["x-forwarded-for"] !== undefined;
   if (version && trustedProxies().check(peer, version === 4 ? "ipv4" : "ipv6")) {
     const said = String(req.headers["x-forwarded-for"] ?? "").split(",").map((s) => plain(s.trim())).filter(Boolean).pop();
     if (said && isIP(said)) return said;
-  }
+  } else if (forwarded && version) untrustedProxy(peer);
   return peer;
+}
+
+// ---------- warnings about the address filter ----------
+
+const warned = new Set<string>();
+/** What the owner should know about the address filter: in the log once, and in GET /status. */
+export const filterWarnings: string[] = [];
+function warn(key: string, text: string): void {
+  if (warned.has(key) || warned.size > 100) return;
+  warned.add(key);
+  filterWarnings.push(text);
+  console.error(`WARNING: ${text}`);
+}
+
+/**
+ * A request came through a proxy (it says who it is for in X-Forwarded-For) that is not
+ * in CCAAS_TRUSTED_PROXIES: to the domain filter every caller then looks like the proxy.
+ */
+function untrustedProxy(peer: string): void {
+  const open = load().filter((a) => a.enabled && a.domain.some((d) => d === "*" || covers(d, peer))).map((a) => a.name);
+  warn(`proxy ${peer}`, `requests come through a proxy at ${peer} (they carry X-Forwarded-For), which is not in CCAAS_TRUSTED_PROXIES: every caller looks like ${peer} to the domain filter.` +
+    (open.length ? ` The domain of ${open.join(", ")} lets ${peer} in, so it lets everyone in.` : "") + ` Set CCAAS_TRUSTED_PROXIES=${peer}.`);
+}
+
+/** Whether a domain entry (an address or range) holds this address. */
+function covers(entry: string, address: string): boolean {
+  const version = isIP(address);
+  if (!version) return false;
+  const family = version === 4 ? "ipv4" : "ipv6";
+  const list = new BlockList();
+  const net = subnet(entry);
+  if (net) list.addSubnet(net.address, net.prefix, net.family);
+  else if (isIP(entry)) list.addAddress(entry, isIP(entry) === 4 ? "ipv4" : "ipv6");
+  else return false;
+  return list.check(address, family);
+}
+
+/**
+ * When CCaaS has a public address (CCAAS_PUBLIC_URL), an application whose domain is
+ * anywhere ("*") or a wide private range (such as 172.16.0.0/12, which on a Mac stands for
+ * "this Mac") lets in more than meant: behind a proxy, everyone. Said once at start.
+ */
+export function checkDomainsForPublicUse(): void {
+  let host = "";
+  try { host = new URL(config.publicUrl).hostname; } catch { return; }
+  if (host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost")) return;
+  for (const app of load().filter((a) => a.enabled)) {
+    const wide = app.domain.filter((d) => {
+      if (d === "*") return true;
+      const net = subnet(d);
+      return net !== undefined && net.prefix <= (net.family === "ipv4" ? 16 : 48);
+    });
+    if (wide.length) warn(`domain ${app.name}`, `CCaaS is public (${config.publicUrl}), and the domain of the application ${app.name} lets in ${wide.join(", ")}. That is meant for trying it on one machine; on a server, name the application's own addresses or domain.`);
+  }
 }
 
 // What a domain name points to, kept for five minutes (half a minute when the lookup failed).

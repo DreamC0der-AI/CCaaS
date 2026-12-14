@@ -221,6 +221,9 @@ plan, with the API backends that come next, is in [docs/DESIGN.md](docs/DESIGN.m
 | `./ccaas logs` | Follow the server log |
 | `./ccaas claude [args]` | Interactive Claude Code in the container |
 | `./ccaas shell` | A shell in the container, as Claude's user (`node`) |
+| `./ccaas backup` | Make a backup now (see [Backups](#backups)) |
+| `./ccaas backups` | List the backups |
+| `./ccaas restore <name>` | Put a backup back. It stops the server, saves what is there now as a backup of its own, and starts it again |
 | `./ccaas build-multiarch [image:tag]` | Build for linux/amd64 and linux/arm64, pushing if a tag is given |
 
 ## Settings
@@ -246,6 +249,11 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_APPS_DIR` | `/apps` in the image | A folder of application files, registered when the server starts. See [Deploying it beside an application](#deploying-it-beside-an-application) |
 | `CCAAS_APP_KEY_<NAME>` | unset | The key of the application `<name>` from that folder (32+ characters) |
 | `CCAAS_TRUSTED_PROXIES` | none | Addresses or ranges of proxies in front of the server (Caddy), separated by commas. Only from these is `X-Forwarded-For` believed when an application's domain is checked |
+| `CCAAS_TEST_MODE` | `1` here, `0` in `deploy/` | `1`: applications may run on a Claude subscription login, and the console shows "Test mode". `0`: application requests are refused with `api_key_required` until `ANTHROPIC_API_KEY` is set. The owner's own sessions work either way |
+| `CCAAS_STOP_GRACE_SEC` | `100` | On stop or restart, new runs are refused with `server_stopping` and running ones get this long to finish. Keep it below the compose `stop_grace_period` (120 s) |
+| `CCAAS_BACKUP_HOUR` | `3` | Hour of the day (server time) for the automatic backup |
+| `CCAAS_BACKUP_KEEP` | `7` | Automatic backups kept. `0` turns them off; `./ccaas backup` still works |
+| `CCAAS_BACKUP_DIR` | `/backups` in the image | Where backups are written |
 | `CCAAS_TURN_TIMEOUT_SEC` | `1800` | A turn is stopped after this long |
 | `CCAAS_MAX_UPLOAD_MB` | `200` | Largest file that can be uploaded |
 | `CCAAS_MEMORY` / `CCAAS_CPUS` | `4g` / `2` | Container limits |
@@ -295,10 +303,36 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 | `ccaas_home` | `/home/node` | Your own sessions: Claude Code settings and conversation history |
 | `ccaas_spaces` | `/spaces` | The Claude Code login (`/spaces/login`), and a home and workspace per client token (`/spaces/c…`) |
 | `ccaas_data` | `/data` | CCaaS sessions, event logs, the generated login token, the usage ledger, unsent login mails, the application registry and price table, and the database `ccaas.db` |
+| `ccaas_backups` | `/backups` | Backups of `/data`, one `.tar.gz` each |
 | `ccaas_caddy` | Caddy's `/data` | HTTPS certificates |
 | `ccaas_workspace` | `/workspace` | Your own sessions: one working folder each |
 
 `./ccaas down` keeps them. `docker compose down -v` deletes them.
+
+### Backups
+
+Once a day (at 3 by the server's clock) the server writes a backup of `/data` to the
+`ccaas_backups` volume and keeps the newest 7. A backup holds credit and its ledger, the
+record of runs, the applications, the tokens, and the tasks with their event logs. It does
+not hold the working folders, Claude Code's own conversation files or the Claude Code
+login; those are in `ccaas_spaces` and `ccaas_home`. The backups are on the same machine,
+so copy them elsewhere if the machine itself may be lost.
+
+```bash
+./ccaas backup
+```
+
+```bash
+./ccaas backups
+```
+
+```bash
+./ccaas restore ccaas-auto-2026-12-14T03-00-00Z.tar.gz
+```
+
+Restore asks first, stops the server, saves the current data as a new manual backup (so a
+restore can be undone), puts the chosen one back and starts the server again. The console
+shows the backups on the System page, with a button to make one.
 
 **Top-ups after a payment.** `./ccaas topup-key <application>` (or "Top-up key" in the
 console) makes a second key for an application. The application's own server uses it to

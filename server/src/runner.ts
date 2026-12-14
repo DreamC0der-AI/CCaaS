@@ -290,6 +290,7 @@ export function lastPrompt(id: string): { seq: number; text: string; attachments
  * (conversationExists); the first turn creates it, later turns resume it.
  */
 export async function startTurn(id: string, text: string, attachments: Attachment[], retry: boolean, resume: boolean, by?: Actor): Promise<number> {
+  if (stopping) throw new TurnError(503, "the server is stopping: it lets the running runs finish and starts no new ones. Try again in a minute", "server_stopping");
   const session = getSession(id);
   if (!session) throw new TurnError(404, "no such session", "session_not_found");
   if (running.has(id)) throw new TurnError(409, "this session is already running a turn", "session_busy");
@@ -591,6 +592,31 @@ export function killTurn(id: string): boolean {
   signalTurn(state, "SIGKILL");
   return true;
 }
+
+// --- stopping the server without cutting runs off ---
+
+let stopping = false;
+export const isStopping = () => stopping;
+
+/**
+ * The server is stopping: no new turn starts (503 server_stopping), and those waiting in
+ * the queue are told so. Resolves when no turn runs any more, or after `graceMs`, with
+ * how many are still running then.
+ */
+export function drain(graceMs: number): Promise<number> {
+  stopping = true;
+  turnEnded.emit("end"); // the queue wakes up, and each waiting task is refused
+  return new Promise((resolve) => {
+    const check = () => { if (running.size === 0) done(); };
+    // A moment more, so that the last run's end is written and its waiting caller answered.
+    const done = () => { clearTimeout(timer); turnEnded.off("end", check); setTimeout(() => resolve(running.size), 300); };
+    const timer = setTimeout(done, graceMs);
+    turnEnded.on("end", check);
+    check();
+  });
+}
+
+export const runningCount = () => running.size;
 
 export function stopAll(): void {
   for (const [, state] of running) signalTurn(state, "SIGKILL");

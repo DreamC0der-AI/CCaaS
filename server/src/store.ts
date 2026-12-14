@@ -53,12 +53,20 @@ export interface SessionMeta {
   pending?: number;
   /** True while the running turn is waiting for the user to allow or deny a tool call. */
   waiting?: boolean;
+  /**
+   * How the last turn ended and its answer, kept when it ends, so that a list of tasks
+   * never has to read the event logs. null: no turn has ended yet.
+   */
+  last?: TurnSummary | null;
   createdAt: string;
   updatedAt: string;
   lastSeq: number;
   turns: number;
   totalCostUsd: number;
 }
+
+/** The last turn of a session: how it ended, its answer when it gave one, and when. */
+export interface TurnSummary { outcome: string; result: string | null; endedAt: string }
 
 export const CLIENT_NOTES = ["none", "web"] as const;
 export type ClientNote = (typeof CLIENT_NOTES)[number];
@@ -240,10 +248,14 @@ export function deleteSession(id: string): void {
   const meta = sessions.get(id);
   if (!meta) return;
   sessions.delete(id);
+  answers.delete(id);
   emit(id, { kind: "deleted" });
   listeners.delete(id);
   rmSync(dirOf(id), { recursive: true, force: true });
 }
+
+/** The answer of the turn that is running, per session, until its turn_end is written. */
+const answers = new Map<string, string | null>();
 
 export function appendEvent(id: string, type: StoredEvent["type"], fields: Record<string, unknown>): StoredEvent {
   const meta = sessions.get(id);
@@ -251,12 +263,39 @@ export function appendEvent(id: string, type: StoredEvent["type"], fields: Recor
   const event: StoredEvent = { ...fields, seq: meta.lastSeq + 1, ts: new Date().toISOString(), type };
   appendFileSync(join(dirOf(id), "events.jsonl"), JSON.stringify(event) + "\n");
   meta.lastSeq = event.seq;
+  // The turn's summary is kept as it goes: its answer, then how it ended.
+  if (type === "prompt") answers.delete(id);
+  else if (type === "claude" && (fields.message as any)?.type === "result") {
+    const m = fields.message as any;
+    answers.set(id, m.is_error !== true && typeof m.result === "string" ? m.result : null);
+  } else if (type === "turn_end") {
+    meta.last = { outcome: String(fields.outcome ?? "failed"), result: answers.get(id) ?? null, endedAt: event.ts };
+    answers.delete(id);
+    saveMeta(meta);
+  }
   emit(id, { kind: "event", event });
   return event;
 }
 
 export function emitDelta(id: string, data: unknown): void {
   emit(id, { kind: "delta", data });
+}
+
+/**
+ * How a session's last turn ended. Sessions from before this was kept get it worked out
+ * from their event log once, and kept from then on.
+ */
+export function lastTurn(id: string): TurnSummary | null {
+  const meta = sessions.get(id);
+  if (!meta) return null;
+  if (meta.last === undefined) {
+    const live = liveEvents(id);
+    const end = live.findLast((e) => e.type === "turn_end");
+    const result = live.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
+    meta.last = end ? { outcome: String(end.outcome ?? "failed"), result: result && result.is_error !== true && typeof result.result === "string" ? result.result : null, endedAt: end.ts } : null;
+    saveMeta(meta);
+  }
+  return meta.last;
 }
 
 /** Events after `afterSeq`, oldest first; with `limit`, at most that many. */

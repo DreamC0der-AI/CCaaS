@@ -84,6 +84,9 @@ export interface FileProblem { file: string; application?: string; message: stri
 
 const days = (d: string) => (d === "0" ? undefined : d);
 
+/** A backup of the data folder (GET /backups). */
+export interface Backup { name: string; kind: "auto" | "manual"; createdAt: string; bytes: number }
+
 export const get = {
   status: () => api("GET", "/status"),
   applications: () => api<{ applications: Application[]; files: { folder: string | null; problems: FileProblem[] } }>("GET", "/applications"),
@@ -96,6 +99,7 @@ export const get = {
   prices: () => api<{ prices: PriceLine[] }>("GET", "/prices").then((r) => r.prices),
   backends: () => api<{ backends: { name: string; title: string; agent: boolean }[] }>("GET", "/backends").then((r) => r.backends),
   records: () => api<{ applications: { name: string; registered: boolean }[] }>("GET", "/records").then((r) => r.applications),
+  backups: () => api<{ folder: string; keep: number; hour: number; backups: Backup[] }>("GET", "/backups"),
   runTotals: (q: { application?: string; request?: string; userToken?: string; days: string }) =>
     api<{ totals: RunTotals[] }>("GET", `/runs/totals${query({ ...q, days: days(q.days), registered: q.application ? undefined : 1 })}`).then((r) => r.totals),
   runSummary: (application: string, d: string) => api<{ summary: RunSummary[] }>("GET", `/runs/summary${query({ application, days: days(d) })}`).then((r) => r.summary),
@@ -128,4 +132,5 @@ export const put = {
   price: (model: string, body: Record<string, number>) => api("PUT", `/prices/${e(model)}`, body),
   resetPrice: (model: string) => api("DELETE", `/prices/${e(model)}`),
   forget: (name: string) => api("DELETE", `/records/${e(name)}`),
+  backup: () => api<{ backup: Backup }>("POST", "/backups", {}),
 };

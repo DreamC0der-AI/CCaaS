@@ -3,10 +3,10 @@
 import { get, put } from "../api.js";
 import { go, at } from "../router.js";
 import { sessionColumns } from "./sessions.js";
-import { button, chip, h, head, hint, notice, openDialog, section, table } from "../ui.js";
+import { button, chip, h, head, hint, notice, openDialog, section, table, when } from "../ui.js";
 
 export async function systemPage(): Promise<Node[]> {
-  const [status, backends, { files }, records, loose] = await Promise.all([get.status(), get.backends(), get.applications(), get.records(), get.sessions("", 200)]);
+  const [status, backends, { files }, records, loose, backups] = await Promise.all([get.status(), get.backends(), get.applications(), get.records(), get.sessions("", 200), get.backups()]);
   const claude = status.claude ?? {};
   const row = (label: string, value: Node | string) => h("div", "kv", h("span", "hint", label), h("span", null, value));
   const credential: Record<string, string> = {
@@ -15,8 +15,15 @@ export async function systemPage(): Promise<Node[]> {
   const parts: Node[] = [head("System")];
   if (!claude.installed) parts.push(notice("bad", "Claude Code is not installed in this container, so no request can run."));
   else if (!claude.loggedIn) parts.push(notice("bad", "Claude Code is not logged in, so no request can run. Log in with ./ccaas login on the machine that runs the container."));
+  for (const w of status.warnings ?? []) parts.push(notice("warn", String(w)));
+  if (!status.testMode && status.credentialKind === "subscription") {
+    parts.push(notice("bad", "There is no API key and test mode is off, so requests of applications are refused (api_key_required). Set ANTHROPIC_API_KEY, or CCAAS_TEST_MODE=1 for trying it yourself."));
+  }
+  const paidBy: Record<string, string> = { "api-key": "an API key, per token", subscription: "the Claude subscription login", cloud: "a cloud provider (Bedrock, Vertex or Foundry)" };
   parts.push(h("div", "card kvs",
     row("CCaaS", `version ${status.version}, API ${status.apiVersion}`),
+    row("Model calls are paid with", paidBy[status.credentialKind] ?? String(status.credentialKind ?? "")),
+    row("Test mode", status.testMode ? h("span", null, chip("on", "warn"), " applications may run on the subscription login (for trying it yourself)") : "off: applications need an API key"),
     row("Claude Code", claude.installed ? String(claude.version ?? "installed") : "not installed"),
     row("Login", claude.loggedIn ? h("span", null, chip("logged in", "ok"), claude.authMethod ? ` by ${claude.authMethod}` : "") : chip("not logged in", "bad")),
     row("Where the login is", credential[status.isolation?.credential] ?? String(status.isolation?.credential ?? "")),
@@ -46,6 +53,18 @@ export async function systemPage(): Promise<Node[]> {
     parts.push(hint("These sessions were started with the owner's login, not by an application, so no user was charged for them. They can be read here."));
     parts.push(table(sessionColumns(undefined), loose.sessions, { href: (s) => at.session(undefined, s.id) }));
   }
+
+  parts.push(section("Backups"));
+  parts.push(hint(`A backup holds the credit and its ledger, the record of runs, the applications, the tokens and the tasks. ${backups.keep ? `One is made every day at ${backups.hour}:00 (the server's time) and the newest ${backups.keep} are kept` : "Automatic backups are off (CCAAS_BACKUP_KEEP=0)"}, in ${backups.folder} on the server. To put one back: ./ccaas restore <name>.`));
+  parts.push(h("div", "acts", button("Make a backup now", async () => { await put.backup(); go(at.system()); })));
+  if (backups.backups.length) {
+    parts.push(table<(typeof backups.backups)[number]>([
+      { head: "Made", cell: (b) => when(b.createdAt) },
+      { head: "How", cell: (b) => (b.kind === "auto" ? "every day" : "by hand") },
+      { head: "Size", cls: "num", cell: (b) => `${(b.bytes / 1024 / 1024).toFixed(1)} MB` },
+      { head: "Name", cls: "mono", cell: (b) => b.name },
+    ], backups.backups));
+  } else parts.push(hint("No backup yet."));
 
   const left = records.filter((r) => !r.registered);
   parts.push(section("Records of deleted applications"));

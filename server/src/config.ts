@@ -105,13 +105,34 @@ export const config = {
    * cleanup when the server starts and once a day. 0 turns the cleanup off.
    */
   idleDays: count(env.CCAAS_IDLE_DAYS, 30),
+  /**
+   * Backups of the data folder (credit and its ledger, the record of runs, applications,
+   * tokens, tasks): one a day at CCAAS_BACKUP_HOUR (0-23, the server's time zone, TZ) and
+   * on request (./ccaas backup). The newest CCAAS_BACKUP_KEEP automatic ones are kept;
+   * 0 turns the automatic ones off.
+   */
+  backupDir: resolve(env.CCAAS_BACKUP_DIR || join(dirname(resolve(env.CCAAS_DATA_DIR || "/data")), "backups")),
+  backupKeep: count(env.CCAAS_BACKUP_KEEP, 7),
+  backupHour: Math.min(23, count(env.CCAAS_BACKUP_HOUR, 3)),
   /** The server's log file (<data>/logs/server.log): its size before it is rotated, and how many files are kept. */
   logMaxMb: int(env.CCAAS_LOG_MAX_MB, 10),
   logFiles: int(env.CCAAS_LOG_FILES, 5),
   /** How many tasks (POST /tasks) may wait for a free place before new ones are refused. */
   maxQueuedTasks: int(env.CCAAS_MAX_QUEUED_TASKS, 100),
   turnTimeoutSec: int(env.CCAAS_TURN_TIMEOUT_SEC, 1800),
+  /**
+   * When the server is told to stop (a restart, a new image), how long running runs may
+   * take to finish before they are stopped. compose.yaml gives Docker a little longer
+   * (stop_grace_period). 0: stop them at once.
+   */
+  stopGraceSec: count(env.CCAAS_STOP_GRACE_SEC, 100),
   maxUploadMb: int(env.CCAAS_MAX_UPLOAD_MB, 200),
+  /**
+   * Test mode: requests of applications may run on a Claude subscription login, as when
+   * the owner tries things out. Off (the default, and what a server should use): they are
+   * refused with 503 api_key_required until an API key is set (ANTHROPIC_API_KEY).
+   */
+  testMode: env.CCAAS_TEST_MODE === "1",
   /** Set when the site is served over HTTPS, so the login cookie is marked Secure. */
   secureCookie: env.CCAAS_SECURE_COOKIE === "1",
   token: env.CCAAS_TOKEN || undefined,
