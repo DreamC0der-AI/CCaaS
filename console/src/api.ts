@@ -75,6 +75,11 @@ export interface LedgerEntry {
 export interface PriceLine { model: string; input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number; source: "default" | "owner" }
 export interface QuotaPage { quotas: Quota[]; total: number; totals: { balance: number; reserved: number; available: number } }
 export type LedgerTotals = Record<string, { lines: number; credits: number } | undefined>;
+export interface Session {
+  id: string; title: string; model?: string; systemPrompt?: string; application?: string; request?: string; userToken?: string; trackId?: string;
+  status?: string; createdAt: string; updatedAt: string; turns?: number; totalCostUsd?: number;
+}
+export interface SessionEvent { type: string; seq: number; ts: string; [more: string]: unknown }
 export interface FileProblem { file: string; application?: string; message: string }
 
 const days = (d: string) => (d === "0" ? undefined : d);
@@ -102,6 +107,8 @@ export const get = {
     (await api<{ quotas: Quota[] }>("GET", `/quotas${query({ application, userToken })}`)).quotas[0] ?? { application, userToken, balance: 0, reserved: 0, available: 0 },
   ledger: (q: { application: string; userToken?: string; search?: string; kind?: string; before?: number; limit: number }) =>
     api<{ entries: LedgerEntry[] }>("GET", `/quotas/ledger${query({ ...q, runs: 1 })}`).then((r) => r.entries),
+  /** The sessions of one application, latest first; of none, with an empty name. */
+  sessions: (application: string, limit: number) => api<{ sessions: Session[]; nextCursor: string | null }>("GET", `/sessions?limit=${limit}&application=${encodeURIComponent(application)}`),
   ledgerTotals: (q: { application: string; userToken?: string; days?: string }) =>
     api<{ totals: LedgerTotals }>("GET", `/quotas/totals${query({ ...q, days: q.days === undefined ? undefined : days(q.days) })}`).then((r) => r.totals),
 };

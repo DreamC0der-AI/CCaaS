@@ -1,6 +1,6 @@
 # CCaaS HTTP API (v1)
 
-This is the contract between the CCaaS server and its clients. The web page that ships
+This is the contract between the CCaaS server and its clients. The console that ships
 with CCaaS uses exactly this API and nothing else, so anything the page does, another
 client (a second front end, a CLI, another agent) can do too.
 
@@ -647,7 +647,7 @@ A session is one Claude Code conversation plus a working folder. Its `id` is a U
 
 | Call | Body | Result |
 | --- | --- | --- |
-| `GET /sessions?limit=&cursor=` | | `{ sessions: [Session], nextCursor }`, most recently updated first, in pages. See below |
+| `GET /sessions?limit=&cursor=&application=` | | `{ sessions: [Session], nextCursor }`, most recently updated first, in pages. See below |
 | `POST /sessions` | `{ title?, model?, permissionMode?, systemPrompt?, cwd?, disabledConnectors?, clientNote? }` | `201 { session }` |
 | `GET /sessions/:id` | | `{ session }` |
 | `PATCH /sessions/:id` | any of the same seven fields | `{ session }`. `400` if no known field is given |
@@ -690,7 +690,8 @@ Changes made with `PATCH` apply from the next turn; a running turn is not affect
 
 ### Paging the session list
 
-`GET /sessions` returns at most `limit` sessions (default 100, at most 500) and
+`?application=<name>` narrows the list to the sessions of one application, and an empty
+`?application=` to those that belong to none. `GET /sessions` returns at most `limit` sessions (default 100, at most 500) and
 `nextCursor`. To get the next page, send the same call with `cursor=<nextCursor>`;
 `nextCursor: null` means that was the last page. The cursor is opaque
 (`400 invalid_cursor` for anything else). The order is by `updatedAt`, newest first,
@@ -1205,6 +1206,10 @@ Things a client author should know about the current version:
 ## Changes
 
 **0.3.1** (API `v1`)
+
+- **Sessions are read in the console.** The owner's session page (`/apps/workbench/`) is
+  gone; the console has a read-only Sessions tab in each application. Nothing in the API
+  was removed. `GET /sessions` takes `application`.
 
 - **The format of a request.** A registered request may carry `input` (a format in a
   small part of JSON Schema) and `text: false`. New error code `invalid_input` (`400`).

@@ -2,10 +2,11 @@
 // could not be read, and the records that deleted applications left behind.
 import { get, put } from "../api.js";
 import { go, at } from "../router.js";
+import { sessionColumns } from "./sessions.js";
 import { button, chip, h, head, hint, notice, openDialog, section, table } from "../ui.js";
 
 export async function systemPage(): Promise<Node[]> {
-  const [status, backends, { files }, records] = await Promise.all([get.status(), get.backends(), get.applications(), get.records()]);
+  const [status, backends, { files }, records, loose] = await Promise.all([get.status(), get.backends(), get.applications(), get.records(), get.sessions("", 200)]);
   const claude = status.claude ?? {};
   const row = (label: string, value: Node | string) => h("div", "kv", h("span", "hint", label), h("span", null, value));
   const credential: Record<string, string> = {
@@ -37,6 +38,13 @@ export async function systemPage(): Promise<Node[]> {
     parts.push(table<(typeof files.problems)[number]>([
       { head: "File", cls: "mono", cell: (p) => p.file }, { head: "Application", cell: (p) => p.application ?? "" }, { head: "What is wrong", cls: "wrap", cell: (p) => p.message },
     ], files.problems));
+  }
+
+  parts.push(section("Sessions outside applications"));
+  if (!loose.sessions.length) parts.push(hint("None. Every session on this server belongs to an application and is read there, under Sessions."));
+  else {
+    parts.push(hint("These sessions were started with the owner's login, not by an application, so no user was charged for them. They can be read here."));
+    parts.push(table(sessionColumns(undefined), loose.sessions, { href: (s) => at.session(undefined, s.id) }));
   }
 
   const left = records.filter((r) => !r.registered);

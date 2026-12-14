@@ -3,6 +3,7 @@
 // working view (requests, users, credit, runs, settings) is inside one application.
 // It uses the HTTP API only. This file is the frame: login, the sidebar, and which page
 // an address leads to.
+import { sessionPage, sessionsPage } from "./pages/sessions.js";
 import { api, type Application, get, health, whenLoggedOut } from "./api.js";
 import { at, place } from "./router.js";
 import { $, h, icon, link } from "./ui.js";
@@ -20,7 +21,7 @@ for (const n of document.querySelectorAll<HTMLElement>("[data-icon]")) {
   if (!n.textContent && n.title) n.setAttribute("aria-label", n.title);
 }
 
-// ---------- login (the owner's, the same one as the workbench) ----------
+// ---------- login (the owner's) ----------
 
 function showLogin(): void {
   $("app").hidden = true;
@@ -88,6 +89,7 @@ function sidebar(apps: Application[], inApp: Application | undefined, tab: strin
       item(at.app(inApp.name), "Overview", tab === "overview"),
       item(at.users(inApp.name), "Users", tab === "users"),
       item(at.runs(inApp.name), "Runs", tab === "runs"),
+      item(at.sessions(inApp.name), "Sessions", tab === "sessions"),
       item(at.settings(inApp.name), "Settings", tab === "settings"),
     );
   } else {
@@ -129,9 +131,12 @@ async function show(): Promise<void> {
     else if (what === "users") { tab = "users"; page = () => usersPage(name, query); }
     else if (what === "ledger") { tab = "users"; page = () => ledgerPage(name, query); }
     else if (what === "runs") { tab = "runs"; page = () => runsPage(name, query); }
+    else if (what === "sessions" && item) { tab = "sessions"; page = () => sessionPage(name, item); }
+    else if (what === "sessions") { tab = "sessions"; page = () => sessionsPage(name, query); }
     else if (what === "settings") { tab = "settings"; page = () => settingsPage(name); }
     else page = async () => [h("div", "notice bad", "There is no such page.")];
-  } else if (path[0] === "system") { tab = "system"; page = systemPage; }
+  } else if (path[0] === "system" && path[1] === "sessions" && path[2]) { tab = "system"; const id = path[2]; page = () => sessionPage(undefined, id); }
+  else if (path[0] === "system") { tab = "system"; page = systemPage; }
   else if (path[0] === "new") { tab = "new"; page = newAppPage; }
   else if (!path.length) page = () => homePage(query);
   else page = async () => [h("div", "notice bad", "There is no such page.")];
@@ -160,7 +165,7 @@ window.addEventListener("hashchange", () => { if (!$("app").hidden || location.h
 $("refresh").addEventListener("click", () => void show());
 $("logout").addEventListener("click", async () => { await api("POST", "/logout", {}); showLogin(); });
 
-// ---------- theme (shared with the workbench) ----------
+// ---------- theme ----------
 
 const THEMES = ["auto", "light", "dark"] as const;
 function applyTheme(): void {

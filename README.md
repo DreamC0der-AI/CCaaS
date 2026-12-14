@@ -43,9 +43,7 @@ is stored in a Docker volume, so you do this once.
 ./ccaas token
 ```
 
-Open <http://localhost:8787> and paste the token: that is the console. The owner's own
-page for working with Claude Code in sessions, the workbench, is at
-<http://localhost:8787/apps/workbench/> ("Workbench" in the console). The chat demo, an
+Open <http://localhost:8787> and paste the token: that is the console. The chat demo, an
 example application with its own server, users and simulated payment, is in
 [applications/chat](applications/chat/README.md).
 
@@ -105,44 +103,16 @@ On a server with direct internet access none of this is needed.
 - **Chat demo** in [applications/chat](applications/chat/README.md): an example of an
   application beside CCaaS. Its own small server holds the application's two keys, has
   its own users and makes their user tokens, and adds credit after a simulated payment.
-- **Workbench** at `/apps/workbench/`, the owner's page for sessions: session list, streaming replies, cost and timing per turn, a
-  Stop button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
-- **Tool calls, folded**: what Claude does between two pieces of text is one line
-  ("4 actions · Read, Write ×2"). Click it for one row per step, and a row for that
-  step's input and output (diffs for edits). It is open while Claude works and folds after.
-- **Model and permission mode per session**, next to the Attach button. A change applies
-  from the next message. "Bypass permissions" lets Claude Code run tools without asking;
-  "Ask first" shows Allow, Always allow and Deny buttons on each tool call that needs permission.
-- **Edit and retry**: under your last message, Edit changes it and Retry asks for a new
-  reply. Either one takes that message and Claude's reply out of the conversation and
-  continues from just before it. Files Claude changed in the meantime stay as they are.
-- **Session settings** (the Settings button): instructions that are added to Claude's
-  system prompt, the working folder (a folder inside `/workspace`; give two sessions the
-  same one to let them share files), cloning a git repository into the session, and
-  which of the Claude account's connectors the session may use.
-- **Side by side**: up to four sessions next to each other, each one fully usable. Made
-  for watching agents that work together.
-- **Usage by day**: turns, tokens and cost per day and model, from the account menu.
-- **Light and dark**, following the system or set in the account menu, and a layout for phones.
-- **Attachments**: attach files to a message with the + button in the message box, by
-  dropping them on the page, or by pasting. They land in the session's `uploads/` folder
-  and Claude Code is told where they are.
-- **Artifacts**: whatever a turn makes is shown under it, pictures inline and everything
-  else as a card (page, document, data, code). A card opens the artifact in place of the
-  chat, with a back arrow. HTML is rendered in a sandboxed frame, Markdown is formatted,
-  and both have a Source switch. "Artifacts" in the list on the left shows everything
-  Claude made in the open session, and under "All files" its whole working folder with
-  download and delete.
-- **Account and settings**: the button at the bottom left opens a menu with the session's
-  settings, raw events, usage by day, the theme and Log out.
-- **Layout**: the page follows the Claude-style thread of
-  [assistant-ui](https://github.com/assistant-ui/assistant-ui): one centred column, a
-  rounded message box, quiet one-line steps for tool calls. It is imitated in plain
-  TypeScript and CSS; assistant-ui itself (React) is not a dependency.
+- **Sessions**, a tab inside each application in the console: the conversation behind
+  every track id, to read. Each request the application sent, the steps Claude took
+  (one line per tool call, which opens to its input and what the tool answered), the
+  reply, and how the turn ended with its tokens and cost. A run in the console links to
+  its session. Nothing is started or changed there: work starts only from an application.
+  Sessions that belong to no application are listed on the System page.
 - **HTTP API** under `/api/v1`: create sessions, send prompts, stream events (SSE),
-  resume. The web client uses only this API, and other clients (another front end, a
+  resume. The console uses only this API, and other clients (another front end, a
   CLI, an agent) can use all of it: each gets a token of its own (`./ccaas add-token
-  <name>`, or "API tokens" in the account menu), and a front end on another origin is
+  <name>`), and a front end on another origin is
   allowed with `CCAAS_CORS_ORIGINS`. See [docs/API.md](docs/API.md).
   `node scripts/api-test.mjs http://localhost:8787 "$(./ccaas token)"` checks a running
   server over HTTP; with `--turns` it also runs a few short turns.
@@ -430,10 +400,9 @@ npm run dev
 `claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
 uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
 client is in two parts: the console in `console/` (`src/console.ts` is the frame,
-`src/pages/` has one file per page, `src/api.ts` the shapes of what the API answers), and the applications that come with
-CCaaS in `applications/`: the workbench in `applications/workbench/`, served under
-`/apps/workbench/`, and the chat demo in `applications/chat/`, which runs as a server of
-its own.
+`src/pages/` has one file per page, `src/api.ts` the shapes of what the API answers), and the example application,
+the chat demo, in `applications/chat/`, which runs as a server of its own (and in a container of its own with
+`docker compose -f applications/chat/compose.yaml up -d`).
 
 ## Roadmap
 

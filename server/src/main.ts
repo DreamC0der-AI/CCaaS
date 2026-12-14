@@ -194,9 +194,9 @@ const SECURITY_HEADERS = {
 
 function serveStatic(res: ServerResponse, path: string): void {
   // The console is at /, each application that comes with CCaaS in a folder of its own under /apps.
-  // The owner's session page was at /apps/chat before it was named the workbench.
-  if (path === "/apps/chat" || path === "/apps/chat/") {
-    res.writeHead(302, { Location: "/apps/workbench/", ...SECURITY_HEADERS });
+  // The owner's session page (the workbench, at /apps/chat before that) is gone: sessions are read in the console.
+  if (/^\/apps\/(chat|workbench)(\/.*)?$/.test(path)) {
+    res.writeHead(302, { Location: "/", ...SECURITY_HEADERS });
     return void res.end();
   }
   const rel = normalize(path.endsWith("/") ? `${path}index.html` : path);
@@ -659,7 +659,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   }
 
   if (route === "GET /sessions") {
-    const page = pageSessions(intParam(url, "limit", 100, 1, 500), url.searchParams.get("cursor") || undefined, visible);
+    // ?application=<name> narrows to the sessions of one application; an empty one, to those of none.
+    const of = url.searchParams.get("application");
+    const shown = of === null ? visible : (m: SessionMeta) => visible(m) && (of === "" ? !m.application : m.application === of);
+    const page = pageSessions(intParam(url, "limit", 100, 1, 500), url.searchParams.get("cursor") || undefined, shown);
     if (!page) throw new HttpError(400, "cursor is not one this server gave out", "invalid_cursor");
     return json(res, 200, page);
   }

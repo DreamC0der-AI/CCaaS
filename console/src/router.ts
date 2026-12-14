@@ -34,6 +34,8 @@ export const at = {
   user: (app: string, token: string, q?: Record<string, string | undefined>) => withQuery(`/apps/${e(app)}/users/${e(token)}`, q),
   ledger: (app: string, q?: Record<string, string | undefined>) => withQuery(`/apps/${e(app)}/ledger`, q),
   runs: (app: string, q?: Record<string, string | number | undefined>) => withQuery(`/apps/${e(app)}/runs`, q),
+  sessions: (app: string, q?: Record<string, string | undefined>) => withQuery(`/apps/${e(app)}/sessions`, q),
+  session: (app: string | undefined, id: string) => (app ? `/apps/${e(app)}/sessions/${e(id)}` : `/system/sessions/${e(id)}`),
   settings: (app: string) => `/apps/${e(app)}/settings`,
 };
 

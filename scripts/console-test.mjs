@@ -7,7 +7,7 @@
 // and removes the folder again. It never touches a running CCaaS or its database.
 // Build first (npm run build). It needs Chrome, or a Chromium that Playwright installed.
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +30,26 @@ const section = (title) => console.log(`\n${title}`);
 
 const root = mkdtempSync(join(tmpdir(), "ccaas-console-test-"));
 for (const d of ["data", "ws", "spaces", "home", "claude"]) mkdirSync(join(root, d));
+
+// Two sessions that are on disk when the server starts: one an application made, one the owner's own.
+const SESSION = "11111111-1111-4111-8111-111111111111", LOOSE = "22222222-2222-4222-8222-222222222222";
+{
+  const ts = new Date(Date.now() - 3_600_000).toISOString();
+  const put = (id, meta, events) => {
+    mkdirSync(join(root, "data", "sessions", id), { recursive: true });
+    writeFileSync(join(root, "data", "sessions", id, "meta.json"), JSON.stringify({ id, cwd: join(root, "ws", id), permissionMode: "bypassPermissions", clientNote: "none", status: "idle", createdAt: ts, updatedAt: ts, lastSeq: events.length, turns: 1, totalCostUsd: 0.0042, waiting: false, ...meta }));
+    writeFileSync(join(root, "data", "sessions", id, "events.jsonl"), events.map((e, i) => JSON.stringify({ ...e, seq: i + 1, ts })).join("\n") + "\n");
+  };
+  const said = (content) => ({ type: "claude", message: { type: "assistant", message: { role: "assistant", content } } });
+  put(SESSION, { title: "trk_1000", trackId: "trk_1000", application: "chat", request: "chat-haiku", userToken: "alice@example.com", model: "claude-haiku-5-5", systemPrompt: "Be brief." }, [
+    { type: "prompt", text: "What is in the notes folder?", trackId: "trk_1000" },
+    said([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls notes" } }]),
+    { type: "claude", message: { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "plan.md" }] } } },
+    said([{ type: "text", text: "One file: plan.md <b>not markup</b>" }]),
+    { type: "turn_end", exitCode: 0, outcome: "completed", cost: { modelCalls: 2, simulatedUsd: 0.0042, tokens: { input: 900, output: 40, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } } },
+  ]);
+  put(LOOSE, { title: "The owner tried something" }, [{ type: "prompt", text: "Hello" }, said([{ type: "text", text: "Hello back" }]), { type: "turn_end", exitCode: 0, outcome: "completed" }]);
+}
 const port = await freePort(), gateway = await freePort();
 const TOKEN = "console-test-token";
 const BASE = `http://127.0.0.1:${port}`;
@@ -94,7 +114,7 @@ try {
     const track = `trk_${1000 + i}`;
     const balance = db.prepare("SELECT balance FROM balances WHERE application = ? AND user_token = ?").get(app, user).balance - charged;
     db.prepare("INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, over_limit, duration_ms, credit, charged, model_calls, simulated_usd, cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(ts, app, request, user, track, `s${i}`, def.model, "claude-code", outcome, outcome === "over_limit" ? "costUsd" : null, 4000 + i * 310, def.credit, charged, 2, cost,
+      .run(ts, app, request, user, track, i === 0 ? SESSION : `s${i}`, def.model, "claude-code", outcome, outcome === "over_limit" ? "costUsd" : null, 4000 + i * 310, def.credit, charged, 2, cost,
         JSON.stringify({ modelCalls: 2, simulatedUsd: cost, realUsd: 0, countedBy: "gateway", tokens: { input: 1000 + i, output: 100, cacheRead: 2000, cacheWrite5m: 50, cacheWrite1h: 0 } }));
     if (charged) db.prepare("UPDATE balances SET balance = ?, updated_at = ? WHERE application = ? AND user_token = ?").run(balance, ts, app, user);
     db.prepare("INSERT INTO ledger (ts, kind, application, user_token, credits, balance, request, track_id, price, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)")
@@ -179,7 +199,7 @@ try {
   await after(() => page.locator("#body table").nth(1).locator("a", { hasText: "chat" }).click());
   check("an application opens at its own address", page.url().endsWith("#/apps/chat") && (await text("#body h1")) === "Overview", page.url());
   const side = await text("#side-nav");
-  check("its sidebar is its own: Overview, Users, Runs, Settings, and the way back", ["CCaaS", "Overview", "Users", "Runs", "Settings"].every((w) => side.includes(w)) && !side.includes("memo"), side);
+  check("its sidebar is its own: Overview, Users, Runs, Sessions, Settings, and the way back", ["CCaaS", "Overview", "Users", "Runs", "Sessions", "Settings"].every((w) => side.includes(w)) && !side.includes("memo"), side);
   check("requests are listed with price and margin", (await text("#body table >> nth=0")).includes("chat-opus") && /\d+%/.test(await text("#body table >> nth=0")));
   await shot("application");
   await after(() => page.goBack());
@@ -280,6 +300,35 @@ try {
   await dialogSubmit();
   await page.waitForFunction(() => !document.querySelector("#body").innerText.includes("gone"));
   check("and removes them", !(await api("GET", "/records")).body.applications.some((a) => a.name === "gone"));
+
+  section("Sessions");
+  {
+    const mine = await api("GET", "/sessions?application=chat"), none = await api("GET", "/sessions?application=");
+    check("sessions can be asked for by application, or for those of none", mine.body.sessions?.length === 1 && mine.body.sessions[0].id === SESSION && none.body.sessions?.length === 1 && none.body.sessions[0].id === LOOSE, { mine: mine.body.sessions?.length, none: none.body.sessions?.length });
+  }
+  await open("/apps/chat/sessions");
+  check("an application has a Sessions tab with its own sessions only", (await text("#side-nav")).includes("Sessions") && (await text("#body table")).includes("trk_1000") && !(await text("#body")).includes("The owner tried"));
+  await after(() => page.locator("#body table tbody tr").first().click());
+  const talk = await text("#body .talk");
+  check("a session opens as the conversation: request, step, reply, how it ended", page.url().endsWith(`#/apps/chat/sessions/${SESSION}`) && ["What is in the notes folder?", "Bash", "One file: plan.md <b>not markup</b>", "completed", "2 model calls"].every((w) => talk.includes(w)), talk);
+  await page.locator("#body .talk details.step summary").click();
+  check("a step opens to what the tool was given and what it answered", (await text("#body .talk details.step")).includes("ls notes") && (await text("#body .talk details.step")).includes("plan.md"));
+  check("a session is only read: nothing to type into, nothing to press", (await page.locator("#body textarea, #body input, #body button").count()) === 0);
+  await shot("session");
+  await open(`/apps/memo/sessions/${SESSION}`);
+  check("a session is not shown under another application", (await text("#body")).includes("does not belong to memo"));
+  await open("/apps/chat/runs?search=trk_1000&days=0");
+  await page.locator("#body table tbody tr").first().click();
+  await after(() => page.locator("dialog[open] a", { hasText: "read the conversation" }).click());
+  check("a run leads to its session", page.url().endsWith(`#/apps/chat/sessions/${SESSION}`) && (await text("#body .talk")).includes("plan.md"), page.url());
+  await open("/system");
+  check("System lists the sessions that belong to no application", (await text("#body")).includes("The owner tried something") && !(await text("#body")).includes("trk_1000"));
+  await after(() => page.locator("#body tr", { hasText: "The owner tried something" }).click());
+  check("and opens them to read", page.url().endsWith(`#/system/sessions/${LOOSE}`) && (await text("#body .talk")).includes("Hello back"));
+  {
+    const old = await fetch(`${BASE}/apps/workbench/`, { redirect: "manual" });
+    check("the old session page's address leads to the console", old.status === 302 && old.headers.get("location") === "/", old.status);
+  }
 
   section("Other");
   await open("/apps/nothere");
