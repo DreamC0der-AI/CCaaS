@@ -236,7 +236,7 @@ export function changeBalance(entry: Omit<LedgerEntry, "ts" | "balance">, allowe
 }
 
 /** The newest ledger lines first, of one application or user token or of all. */
-export function readLedger(filter: { application?: string; applications?: string[]; userToken?: string; search?: string; before?: number }, limit: number): LedgerEntry[] {
+export function readLedger(filter: { application?: string; applications?: string[]; userToken?: string; search?: string; before?: number; kind?: string; since?: string }, limit: number): LedgerEntry[] {
   const where: string[] = [];
   const values: SQLInputValue[] = [];
   if (filter.applications !== undefined) { where.push(`application IN (${filter.applications.map(() => "?").join(",") || "NULL"})`); values.push(...filter.applications); }
@@ -244,6 +244,8 @@ export function readLedger(filter: { application?: string; applications?: string
   if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
   if (filter.search) { where.push("instr(lower(user_token), lower(?)) > 0"); values.push(filter.search); }
   if (filter.before !== undefined) { where.push("id < ?"); values.push(filter.before); }
+  if (filter.kind !== undefined) { where.push("kind = ?"); values.push(filter.kind); }
+  if (filter.since !== undefined) { where.push("ts >= ?"); values.push(filter.since); }
   const rows = open().prepare(`SELECT * FROM ledger ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...values, limit);
   return rows.map(ledgerEntry);
 }
@@ -294,19 +296,100 @@ export function insertRun(run: StoredRun): void {
   open().prepare(INSERT_RUN).run(...runValues(run));
 }
 
-export interface RunFilter { application?: string; applications?: string[]; request?: string; userToken?: string }
+export interface RunFilter {
+  application?: string; applications?: string[]; request?: string; userToken?: string;
+  /** completed, over_limit, timed_out, or other for every other ending. */
+  outcome?: string;
+  /** Only runs from this time on (an ISO time). */
+  since?: string;
+  /** A part of a user token or of a track id. */
+  search?: string;
+}
 
-/** The newest runs first, up to `limit` of them (all when it is left out). */
-export function selectRuns(filter: RunFilter, limit?: number): StoredRun[] {
+const NAMED_OUTCOMES = ["completed", "over_limit", "timed_out"];
+
+function runWhere(filter: RunFilter): { w: string; values: SQLInputValue[] } {
   const where: string[] = [];
   const values: SQLInputValue[] = [];
   if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
   if (filter.applications !== undefined) { where.push(`application IN (${filter.applications.map(() => "?").join(",") || "NULL"})`); values.push(...filter.applications); }
   if (filter.request !== undefined) { where.push("request = ?"); values.push(filter.request); }
   if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
-  const rows = open().prepare(`SELECT * FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC ${limit === undefined ? "" : "LIMIT ?"}`)
-    .all(...values, ...(limit === undefined ? [] : [limit]));
-  return rows.map((r) => {
+  if (filter.outcome === "other") where.push(`outcome NOT IN (${NAMED_OUTCOMES.map((o) => `'${o}'`).join(",")})`);
+  else if (filter.outcome !== undefined) { where.push("outcome = ?"); values.push(filter.outcome); }
+  if (filter.since !== undefined) { where.push("ts >= ?"); values.push(filter.since); }
+  if (filter.search) { where.push("(instr(lower(user_token), lower(?)) > 0 OR instr(lower(track_id), lower(?)) > 0)"); values.push(filter.search, filter.search); }
+  return { w: where.length ? `WHERE ${where.join(" AND ")}` : "", values };
+}
+
+/** How many runs the filter selects. */
+export function countRuns(filter: RunFilter): number {
+  const { w, values } = runWhere(filter);
+  return Number((open().prepare(`SELECT count(*) AS n FROM runs ${w}`).get(...values) as { n: number }).n);
+}
+
+export interface RunTotals {
+  application: string; model: string; runs: number; completed: number; overLimit: number; timedOut: number;
+  charged: number; costUsd: number;
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number };
+}
+
+/** Sums over the runs the filter selects, for each application and model: how they ended, credits charged, cost and tokens. */
+export function runTotals(filter: RunFilter): RunTotals[] {
+  const { w, values } = runWhere(filter);
+  const token = (kind: string) => `coalesce(sum(CASE WHEN json_valid(cost) THEN json_extract(cost, '$.tokens.${kind}') END), 0) AS t_${kind}`;
+  const rows = open().prepare(`SELECT application, model, count(*) AS runs,
+      sum(outcome = 'completed') AS completed, sum(outcome = 'over_limit') AS over_limit, sum(outcome = 'timed_out') AS timed_out,
+      coalesce(sum(charged), 0) AS charged, coalesce(sum(simulated_usd), 0) AS usd,
+      ${["input", "output", "cacheRead", "cacheWrite5m", "cacheWrite1h"].map(token).join(", ")}
+    FROM runs ${w} GROUP BY application, model ORDER BY application, model`).all(...values);
+  return rows.map((r) => ({
+    application: String(r.application), model: String(r.model), runs: Number(r.runs), completed: Number(r.completed), overLimit: Number(r.over_limit), timedOut: Number(r.timed_out),
+    charged: Number(r.charged), costUsd: Number(r.usd),
+    tokens: { input: Number(r.t_input), output: Number(r.t_output), cacheRead: Number(r.t_cacheRead), cacheWrite5m: Number(r.t_cacheWrite5m), cacheWrite1h: Number(r.t_cacheWrite1h) },
+  }));
+}
+
+/** What each of these users of one application did since a time: runs, credits charged, cost, the last run. */
+export function useByUser(application: string, userTokens: string[], since?: string): Map<string, { runs: number; charged: number; costUsd: number; lastRun: string }> {
+  const out = new Map<string, { runs: number; charged: number; costUsd: number; lastRun: string }>();
+  if (!userTokens.length) return out;
+  const rows = open().prepare(`SELECT user_token, count(*) AS runs, coalesce(sum(charged), 0) AS charged, coalesce(sum(simulated_usd), 0) AS usd, max(ts) AS last
+    FROM runs WHERE application = ? AND user_token IN (${userTokens.map(() => "?").join(",")}) ${since ? "AND ts >= ?" : ""} GROUP BY user_token`)
+    .all(application, ...userTokens, ...(since ? [since] : []));
+  for (const r of rows) out.set(String(r.user_token), { runs: Number(r.runs), charged: Number(r.charged), costUsd: Number(r.usd), lastRun: String(r.last) });
+  return out;
+}
+
+/** How many ledger lines of each kind an application or one of its users has since a time, and the credits they moved. */
+export function ledgerTotals(filter: { application: string; userToken?: string; since?: string }): Record<string, { lines: number; credits: number }> {
+  const where = ["application = ?"];
+  const values: SQLInputValue[] = [filter.application];
+  if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
+  if (filter.since !== undefined) { where.push("ts >= ?"); values.push(filter.since); }
+  const out: Record<string, { lines: number; credits: number }> = {};
+  for (const r of open().prepare(`SELECT kind, count(*) AS n, coalesce(sum(credits), 0) AS c FROM ledger WHERE ${where.join(" AND ")} GROUP BY kind`).all(...values)) {
+    out[String(r.kind)] = { lines: Number(r.n), credits: Number(r.c) };
+  }
+  return out;
+}
+
+/** The runs of one application that belong to these track ids. */
+export function runsOfTracks(application: string, trackIds: string[]): StoredRun[] {
+  if (!trackIds.length) return [];
+  return open().prepare(`SELECT * FROM runs WHERE application = ? AND track_id IN (${trackIds.map(() => "?").join(",")}) ORDER BY id DESC`).all(application, ...trackIds).map(storedRun);
+}
+
+/** The newest runs first, up to `limit` of them (all when it is left out), after the first `offset`. */
+export function selectRuns(filter: RunFilter, limit?: number, offset = 0): StoredRun[] {
+  const { w, values } = runWhere(filter);
+  const rows = open().prepare(`SELECT * FROM runs ${w} ORDER BY id DESC ${limit === undefined ? "" : "LIMIT ? OFFSET ?"}`)
+    .all(...values, ...(limit === undefined ? [] : [limit, offset]));
+  return rows.map(storedRun);
+}
+
+function storedRun(r: Record<string, unknown>): StoredRun {
+  {
     const run: StoredRun = {
       ts: String(r.ts), application: String(r.application), request: String(r.request), userToken: String(r.user_token), trackId: String(r.track_id),
       sessionId: String(r.session_id), model: String(r.model), backend: String(r.backend), outcome: String(r.outcome), credit: Number(r.credit), charged: Number(r.charged),
@@ -315,7 +398,7 @@ export function selectRuns(filter: RunFilter, limit?: number): StoredRun[] {
     if (r.duration_ms !== null) run.durationMs = Number(r.duration_ms);
     if (r.cost !== null) { try { run.cost = JSON.parse(String(r.cost)); } catch { /* kept without its cost */ } }
     return run;
-  });
+  }
 }
 
 // ---------- the files these records were kept in before ----------

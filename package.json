@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p server && tsc --noEmit -p console && tsc --noEmit -p applications/workbench",
+    "typecheck": "tsc --noEmit -p server && tsc --noEmit -p console",
     "build": "node scripts/build.mjs",
     "start": "node dist/server.js",
     "dev": "node scripts/build.mjs && CCAAS_PERMISSION_MODE=${CCAAS_PERMISSION_MODE:-acceptEdits} CCAAS_DATA_DIR=./.dev/data CCAAS_WORKSPACE_DIR=./.dev/workspace node dist/server.js"
@@ -22,6 +22,7 @@
     "highlight.js": "^11.12.0",
     "marked": "^15.0.0",
     "nodemailer": "^10.6.4",
+    "playwright-core": "^1.66.0",
     "typescript": "^5.7.0"
   }
 }

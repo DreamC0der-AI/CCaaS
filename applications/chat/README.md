@@ -31,6 +31,13 @@ node applications/chat/setup.mjs http://localhost:8787 "$(./ccaas token)"
 node applications/chat/server.mjs
 ```
 
+To keep it running, start it in a container of its own beside CCaaS instead of the last
+line (it joins the CCaaS container's network and restarts by itself):
+
+```bash
+docker compose -f applications/chat/compose.yaml up -d
+```
+
 Then open <http://localhost:8790>, create an account, buy credits, and write a message.
 In the CCaaS console the application `chat-demo` shows its users, their credit, each
 payment in the ledger, and what every message cost.
@@ -47,5 +54,5 @@ Docker's networks. For a deployed application, put its server's address there.
 
 It is a demo: one process, no email check, no password reset, replies arrive whole
 instead of streaming, and the assistant has no tools (the registered request `chat`
-allows none). The owner's own page for working with Claude Code in sessions, with files
-and tool steps, is the workbench at `/apps/workbench/` of CCaaS.
+allows none). What Claude did in each conversation can be read in the CCaaS console, under
+the application's Sessions.

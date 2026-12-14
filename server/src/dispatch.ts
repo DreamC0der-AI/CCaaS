@@ -6,7 +6,7 @@
 // The other parts of the dispatch manager live where the work is done: the queue and
 // the limit of turns at once in runner.ts, the provider credential, the counting of
 // model calls and the hard stop in gateway.ts, the price table in prices.ts.
-import { insertRun, type RunFilter, selectRuns } from "./db.js";
+import { countRuns, insertRun, type RunFilter, runTotals, selectRuns } from "./db.js";
 import type { Actor, RunCost } from "./runner.js";
 import { startTurnWhenFree } from "./runner.js";
 
@@ -74,7 +74,8 @@ export type { RunFilter } from "./db.js";
 const allRuns = (filter: RunFilter, limit?: number): RunRecord[] => selectRuns(filter, limit) as RunRecord[];
 
 /** The newest runs first. */
-export const readRuns = (filter: RunFilter, limit: number): RunRecord[] => allRuns(filter, limit);
+export const readRuns = (filter: RunFilter, limit: number, offset = 0): RunRecord[] => selectRuns(filter, limit, offset) as RunRecord[];
+export { countRuns, runTotals };
 
 /** Cost against credit for one request of one application: what setting a price needs. */
 export interface RunSummary {

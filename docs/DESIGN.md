@@ -25,7 +25,7 @@ ChatGPT API are the backends for real use, added later.
 
 ```mermaid
 flowchart TD
-    P["Your programs<br/>(for example the BaZi program)<br/>each with its own end users"]
+    P["Your programs<br/>(for example the chat demo)<br/>each with its own end users"]
     W["Owner console<br/>(the web page)"]
 
     subgraph CCaaS["CCaaS (one Docker container today)"]
@@ -76,14 +76,14 @@ An application is one of your programs. You register it once, with the owner tok
 
 ```jsonc
 {
-  "name": "bazi",
-  "title": "BaZi fortune telling",
-  "domain": ["172.16.0.0/12"],            // local use: IP addresses. Deployed: ["bazi.example.com"]
+  "name": "chat-demo",
+  "title": "Chat demo",
+  "domain": ["172.16.0.0/12"],            // local use: IP addresses. Deployed: ["chat.example.com"]
   "requests": {                           // allowed requests
-    "reading": {
-      "credit": 12,                       // the price of one call, in the application's credit ($bazi)
+    "chat": {
+      "credit": 12,                       // the price of one call, in the application's credit ($chat-demo)
       "model": "claude-haiku-5-5",        // the model it always runs on; another model is another request
-      "systemPrompt": "Each request is a birth time. Reply with the reading as JSON.",
+      "systemPrompt": "Answer the user's message briefly.",
       "tools": ["Read", "Write", "WebSearch"],   // what the agent may use; nothing else
       "subAgents": false,
       "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }
@@ -96,9 +96,9 @@ An application is one of your programs. You register it once, with the owner tok
 A call names the application's request and the end user:
 
 ```jsonc
-POST /api/v1/tasks          Authorization: Bearer <application key of bazi>
-{ "request": "reading", "userToken": "u-48213", "trackId": "bazi-2026-000123",
-  "input": { "birth": "1990-05-17T08:30", "sex": "f" } }
+POST /api/v1/tasks          Authorization: Bearer <application key of chat-demo>
+{ "request": "chat", "userToken": "u-48213", "trackId": "chat-2026-000123",
+  "input":{"message":"Hello"} }
 ```
 
 Rules:

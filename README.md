@@ -43,9 +43,7 @@ is stored in a Docker volume, so you do this once.
 ./ccaas token
 ```
 
-Open <http://localhost:8787> and paste the token: that is the console. The owner's own
-page for working with Claude Code in sessions, the workbench, is at
-<http://localhost:8787/apps/workbench/> ("Workbench" in the console). The chat demo, an
+Open <http://localhost:8787> and paste the token: that is the console. The chat demo, an
 example application with its own server, users and simulated payment, is in
 [applications/chat](applications/chat/README.md).
 
@@ -93,53 +91,28 @@ On a server with direct internet access none of this is needed.
 
 ## What you get
 
-- **Console** at `/`, a page of its own behind the owner's login: the application registry (register, edit, switch on and off,
-  delete, the key shown once), users and their credit with top up by hand and the
-  latest movements, what runs cost per request next to the request's price in credits,
-  and the price table with the backends.
+- **Console** at `/`, a page of its own behind the owner's login. At the CCaaS level it
+  shows only what belongs to the whole service: the tokens each model used and what they
+  cost at its price, the applications as the way in, and the system (Claude Code's login,
+  backends). Everything else is inside one application: its requests as forms with price
+  against cost, its users and their credit with each credit line next to the run that
+  caused it, its runs, and its settings (callers, keys, what one credit is worth). Every
+  page has its own address, so Back, a reload and a link work.
 
   ![The console](page-console.png)
 - **Chat demo** in [applications/chat](applications/chat/README.md): an example of an
   application beside CCaaS. Its own small server holds the application's two keys, has
   its own users and makes their user tokens, and adds credit after a simulated payment.
-- **Workbench** at `/apps/workbench/`, the owner's page for sessions: session list, streaming replies, cost and timing per turn, a
-  Stop button, and a "Raw" switch that shows every event exactly as Claude Code emitted it.
-- **Tool calls, folded**: what Claude does between two pieces of text is one line
-  ("4 actions · Read, Write ×2"). Click it for one row per step, and a row for that
-  step's input and output (diffs for edits). It is open while Claude works and folds after.
-- **Model and permission mode per session**, next to the Attach button. A change applies
-  from the next message. "Bypass permissions" lets Claude Code run tools without asking;
-  "Ask first" shows Allow, Always allow and Deny buttons on each tool call that needs permission.
-- **Edit and retry**: under your last message, Edit changes it and Retry asks for a new
-  reply. Either one takes that message and Claude's reply out of the conversation and
-  continues from just before it. Files Claude changed in the meantime stay as they are.
-- **Session settings** (the Settings button): instructions that are added to Claude's
-  system prompt, the working folder (a folder inside `/workspace`; give two sessions the
-  same one to let them share files), cloning a git repository into the session, and
-  which of the Claude account's connectors the session may use.
-- **Side by side**: up to four sessions next to each other, each one fully usable. Made
-  for watching agents that work together.
-- **Usage by day**: turns, tokens and cost per day and model, from the account menu.
-- **Light and dark**, following the system or set in the account menu, and a layout for phones.
-- **Attachments**: attach files to a message with the + button in the message box, by
-  dropping them on the page, or by pasting. They land in the session's `uploads/` folder
-  and Claude Code is told where they are.
-- **Artifacts**: whatever a turn makes is shown under it, pictures inline and everything
-  else as a card (page, document, data, code). A card opens the artifact in place of the
-  chat, with a back arrow. HTML is rendered in a sandboxed frame, Markdown is formatted,
-  and both have a Source switch. "Artifacts" in the list on the left shows everything
-  Claude made in the open session, and under "All files" its whole working folder with
-  download and delete.
-- **Account and settings**: the button at the bottom left opens a menu with the session's
-  settings, raw events, usage by day, the theme and Log out.
-- **Layout**: the page follows the Claude-style thread of
-  [assistant-ui](https://github.com/assistant-ui/assistant-ui): one centred column, a
-  rounded message box, quiet one-line steps for tool calls. It is imitated in plain
-  TypeScript and CSS; assistant-ui itself (React) is not a dependency.
+- **Sessions**, a tab inside each application in the console: the conversation behind
+  every track id, to read. Each request the application sent, the steps Claude took
+  (one line per tool call, which opens to its input and what the tool answered), the
+  reply, and how the turn ended with its tokens and cost. A run in the console links to
+  its session. Nothing is started or changed there: work starts only from an application.
+  Sessions that belong to no application are listed on the System page.
 - **HTTP API** under `/api/v1`: create sessions, send prompts, stream events (SSE),
-  resume. The web client uses only this API, and other clients (another front end, a
+  resume. The console uses only this API, and other clients (another front end, a
   CLI, an agent) can use all of it: each gets a token of its own (`./ccaas add-token
-  <name>`, or "API tokens" in the account menu), and a front end on another origin is
+  <name>`), and a front end on another origin is
   allowed with `CCAAS_CORS_ORIGINS`. See [docs/API.md](docs/API.md).
   `node scripts/api-test.mjs http://localhost:8787 "$(./ccaas token)"` checks a running
   server over HTTP; with `--turns` it also runs a few short turns.
@@ -167,20 +140,20 @@ same track-id:
 The program has to be registered first, in the **application registry**: where its
 calls may come from (its domain), which models it may use, and which requests it may
 make, each with a price in credits. A call that is not registered is refused. Describe
-the program in a file, for example `bazi.json`:
+the program in a file, for example `chat-demo.json` (the chat demo keeps its own in `applications/chat/application.json`):
 
 ```json
 {
-  "name": "bazi",
+  "name": "chat-demo",
   "domain": ["172.16.0.0/12"],
   "requests": {
-    "reading": { "credit": 5, "model": "claude-haiku-5-5", "systemPrompt": "Each request is a birth time. Reply with the reading as JSON." }
+    "chat": { "credit": 5, "model": "claude-haiku-5-5", "systemPrompt": "Answer the user's message briefly." }
   }
 }
 ```
 
 ```bash
-./ccaas add-app bazi.json
+./ccaas add-app chat-demo.json
 ```
 
 That prints the application's key once. Each request is charged to one of the
@@ -188,16 +161,16 @@ program's own end users, named by any id the program gives them (the **user toke
 A user starts with no credit, so give them some:
 
 ```bash
-./ccaas topup bazi u-48213 100
+./ccaas topup chat-demo u-48213 100
 ```
 
 The program sends its key and the user token with every call:
 
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
-  -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
-  -d '{"request":"reading","userToken":"u-48213","trackId":"reading-0001","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
-# {"ok":true,"trackId":"reading-0001","request":"reading","credit":5,"charged":5,"creditLeft":95,"result":"…", ...}
+  -H "Authorization: Bearer $CHAT_DEMO_KEY" -H "Content-Type: application/json" \
+  -d '{"request":"chat","userToken":"u-48213","trackId":"chat-0001","input":{"message":"Hello"}}'
+# {"ok":true,"trackId":"chat-0001","request":"chat","credit":5,"charged":5,"creditLeft":95,"result":"…", ...}
 ```
 
 A request that completes costs its price; one that fails costs nothing. A user without
@@ -208,7 +181,7 @@ safe: which tools the agent gets (`"tools": ["Read", "Write"]`), whether it may 
 sub-agents (off unless `"subAgents": true`), and limits per run
 (`"limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }`). A run that reaches a
 limit is stopped and not charged. Every run is given a cost in dollars at the API's
-list prices, also while you run on a subscription login, and `./ccaas costs bazi`
+list prices, also while you run on a subscription login, and `./ccaas costs chat-demo`
 shows that cost against the credits taken for each request, which is what you need to
 set a price.
 
@@ -405,6 +378,10 @@ copy your login.
   login for your own Claude Code, also on a server you run. They do not allow routing
   other people's requests through it. Before you give client tokens to other people's
   agents, switch to an API key: set `ANTHROPIC_API_KEY` in `.env`. Nothing else changes.
+- `node scripts/console-test.mjs` checks the console in a real browser (Chrome). It starts
+  a server of its own on a free port with an empty data folder in the temporary folder,
+  fills it with sample data, walks every page, and removes the folder: it never touches
+  a running CCaaS.
 - `node scripts/gateway-test.mjs` checks what the gateway sends out, against a stand-in
   for the API; `node scripts/isolation-test.mjs ... --turns` checks with real turns that
   neither your own nor a client's turn can read the credential or another's files.
@@ -422,10 +399,10 @@ npm run dev
 `npm run dev` runs the server directly on this machine (port 8787) with the local
 `claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
 uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
-client is in two parts: the console in `console/`, and the applications that come with
-CCaaS in `applications/`: the workbench in `applications/workbench/`, served under
-`/apps/workbench/`, and the chat demo in `applications/chat/`, which runs as a server of
-its own.
+client is in two parts: the console in `console/` (`src/console.ts` is the frame,
+`src/pages/` has one file per page, `src/api.ts` the shapes of what the API answers), and the example application,
+the chat demo, in `applications/chat/`, which runs as a server of its own (and in a container of its own with
+`docker compose -f applications/chat/compose.yaml up -d`).
 
 ## Roadmap
 

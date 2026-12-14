@@ -116,6 +116,18 @@ export const applicationOfToken = (tokenId: string): Application | undefined => 
 /** The application a token is the top-up key of. */
 export const topupApplicationOfToken = (tokenId: string): Application | undefined => load().find((a) => a.topupTokenId === tokenId);
 
+/** Gives an application a new key. Returns the token it had before, for the caller to revoke. */
+export function setKeyToken(name: string, tokenId: string): string {
+  const app = getApplication(name);
+  if (!app) throw new RegistryError(404, "no such application", "application_not_found");
+  if (app.source === "file") throw new RegistryError(409, `the application ${app.name} is defined by a file: its key is the one the deployment gives it`, "defined_by_file");
+  const before = app.tokenId;
+  app.tokenId = tokenId;
+  app.updatedAt = new Date().toISOString();
+  save();
+  return before;
+}
+
 /** Sets or removes an application's top-up key. Returns the token it had before, for the caller to revoke. */
 export function setTopupToken(name: string, tokenId: string | undefined): string | undefined {
   const app = getApplication(name);
@@ -301,7 +313,7 @@ export function deleteApplication(name: string): Application | undefined {
 
 // ---------- applications from files ----------
 
-/** The environment variable that may carry an application's key: CCAAS_APP_KEY_BAZI for "bazi", CCAAS_APP_KEY_MY_APP for "my-app". */
+/** The environment variable that may carry an application's key: CCAAS_APP_KEY_CHAT_DEMO for "chat-demo", CCAAS_APP_KEY_MY_APP for "my-app". */
 export const keyVariable = (name: string) => `CCAAS_APP_KEY_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
 
 export interface FileReport { file: string; application?: string; ok: boolean; message: string }
