@@ -127,6 +127,10 @@ try {
     check("the ledger can be narrowed to a kind", refused.length === 1 && refused[0].kind === "refused", refused.length);
     const lt = (await api("GET", "/quotas/totals?application=chat")).body.totals;
     check("ledger totals by kind", lt.topup?.credits === 1500 && lt.refused?.lines === 1 && lt.spent?.credits < 0, lt);
+    const topup = (await api("POST", "/applications/chat/topup-key", {})).body.key;
+    const asTopup = (path) => fetch(`${BASE}/api/v1${path}`, { headers: { Authorization: `Bearer ${topup}` } }).then((r) => r.json());
+    const seen = [await asTopup("/quotas/ledger?runs=1&limit=50"), await asTopup("/quotas?limit=10&use=1")];
+    check("a top-up key is not shown runs or their cost", seen[0].entries.length > 0 && seen[0].entries.every((e) => !e.run) && seen[1].quotas.every((q) => q.use === undefined), seen[1].quotas?.[0]);
     check("ledger totals need an application", (await api("GET", "/quotas/totals")).status === 400);
   }
 

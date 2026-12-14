@@ -508,6 +508,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const search = url.searchParams.get("search")?.trim().slice(0, 200) || undefined;
     // ?registered=1 leaves out the credit of applications that were deleted: it stays on record.
     const applications = url.searchParams.get("registered") === "1" && application === undefined ? listApplications().map((a) => a.name) : undefined;
+    // What runs cost is for the owner and the application's own key, as on GET /runs: a top-up key reads balances and the ledger only.
+    const mayReadRuns = who.kind === "owner" || keyOf !== undefined;
     const whole = (name: string) => { const v = url.searchParams.get(name); if (v === null) return undefined; const n = Number.parseInt(v, 10); return Number.isSafeInteger(n) && n >= 0 ? n : undefined; };
     if (route === "GET /quotas") {
       // With ?limit= the answer is one page of a list that may be long, with its total.
@@ -517,7 +519,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (!["recent", "most", "least", "token"].includes(sort)) throw new HttpError(400, "sort is recent, most, least or token", "invalid_sort");
       const page = pageOfQuotas({ application, applications, search }, sort as "recent", Math.min(Math.max(limit, 1), 200), whole("offset") ?? 0);
       // ?use=1, for one application: what each user on the page did since ?since=.
-      if (url.searchParams.get("use") !== "1" || application === undefined) return json(res, 200, page);
+      if (url.searchParams.get("use") !== "1" || application === undefined || !mayReadRuns) return json(res, 200, page);
       const use = useByUser(application, page.quotas.map((q) => q.userToken), sinceParam(url));
       return json(res, 200, { ...page, quotas: page.quotas.map((q) => ({ ...q, use: use.get(q.userToken) ?? null })) });
     }
@@ -532,7 +534,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (kind !== undefined && !["topup", "spent", "returned", "refused"].includes(kind)) throw new HttpError(400, "kind is topup, spent, returned or refused", "invalid_kind");
       const entries = readLedger({ application, applications, userToken, search, before: whole("before"), kind, since: sinceParam(url) }, limit);
       // ?runs=1, for one application: each spent or returned line comes with its run.
-      return json(res, 200, { entries: url.searchParams.get("runs") === "1" && application !== undefined ? withRuns(application, entries) : entries });
+      return json(res, 200, { entries: url.searchParams.get("runs") === "1" && application !== undefined && mayReadRuns ? withRuns(application, entries) : entries });
     }
     if (route === "POST /quotas") {
       if (who.kind !== "owner" && !topupOf) throw new HttpError(403, "only the owner's login or the application's top-up key can top up", "owner_required");
