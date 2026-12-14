@@ -576,7 +576,7 @@ is logged in and what a session may be set to.
 
 ```jsonc
 {
-  "version": "0.3.1",
+  "version": "0.3.2",
   "apiVersion": "v1",
   "claude": {
     "installed": true,
@@ -1205,11 +1205,21 @@ Things a client author should know about the current version:
 
 ## Changes
 
-**0.3.1** (API `v1`)
+**0.3.2** (API `v1`)
 
 - **Sessions are read in the console.** The owner's session page (`/apps/workbench/`) is
   gone; the console has a read-only Sessions tab in each application. Nothing in the API
   was removed. `GET /sessions` takes `application`.
+- **The top-up key.** `POST /applications/:name/topup-key` and `DELETE` make and remove
+  an application's second key, which can only add credit: `POST /quotas` with
+  `paymentId`, each payment counted once. New error codes `topup_only`,
+  `payment_id_required`, `payment_id_used`. `GET /whoami` and `GET /tokens` show
+  `topUpFor`.
+- **Each application has its own credit.** `PUT /applications/:name/credit-rate` sets what
+  one credit is worth in dollars (`creditUsd`). New: `GET /records`.
+- The console is restyled; the chat demo runs in its own container.
+
+**0.3.1** (API `v1`)
 
 - **The format of a request.** A registered request may carry `input` (a format in a
   small part of JSON Schema) and `text: false`. New error code `invalid_input` (`400`).

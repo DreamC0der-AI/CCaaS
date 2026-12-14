@@ -38,7 +38,7 @@ import {
   removePrompt, sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.3.1";
+const VERSION = "0.3.2";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
 
