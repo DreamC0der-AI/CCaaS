@@ -70,20 +70,20 @@ try {
   const limits = { modelCalls: 5, costUsd: 0.05, minutes: 3 };
   const apps = {
     chat: { title: "Chat demo", rate: 0.01, requests: { "chat-haiku": { credit: 2, model: "claude-haiku-5-5", tools: [], limits }, "chat-opus": { credit: 40, model: "claude-opus-5-5", tools: [], limits: { modelCalls: 10, costUsd: 1, minutes: 5 } } } },
-    notes: { title: "Notes", rate: 0.1, requests: { reading: { credit: 5, model: "claude-haiku-5-5", systemPrompt: "Tidy the note.", tools: [], limits } } },
+    memo: { title: "Memo", rate: 0.1, requests: { reading: { credit: 5, model: "claude-haiku-5-5", systemPrompt: "Tidy the note.", tools: [], limits } } },
   };
   for (const [name, a] of Object.entries(apps)) {
     await api("POST", "/applications", { name, title: a.title, domain: ["127.0.0.1"], requests: a.requests, enabled: true });
     await api("PUT", `/applications/${name}/credit-rate`, { creditUsd: a.rate });
   }
-  const users = { chat: ["alice@example.com", "bob@example.com", "carol@example.com"], notes: ["u_1", "u_2"] };
+  const users = { chat: ["alice@example.com", "bob@example.com", "carol@example.com"], memo: ["u_1", "u_2"] };
   for (const [app, list] of Object.entries(users)) for (const u of list) await api("POST", "/quotas", { application: app, userToken: u, credits: 500, note: "welcome" });
   // Runs cannot be made without a model, so they and their ledger lines are written into this server's own database.
   const db = new DatabaseSync(join(root, "data", "ccaas.db"));
   const usd = { "claude-haiku-5-5": 0.004, "claude-opus-5-5": 0.22 };
   const now = Date.now();
   for (let i = 0; i < 80; i++) {
-    const app = i % 4 === 3 ? "notes" : "chat";
+    const app = i % 4 === 3 ? "memo" : "chat";
     const names = Object.keys(apps[app].requests);
     const request = names[i % names.length], def = apps[app].requests[request];
     const user = users[app][i % users[app].length];
@@ -158,7 +158,7 @@ try {
   await page.click("#login-submit");
   await page.waitForFunction(() => document.querySelector("#body")?.dataset.drawn);
   check("after login the page is Tokens and price", (await text("#body h1")) === "Tokens and price" && page.url().endsWith("#/"), page.url());
-  check("the sidebar lists the applications as the way in", (await text("#side-nav")).includes("chat") && (await text("#side-nav")).includes("notes") && (await text("#side-nav")).includes("System"));
+  check("the sidebar lists the applications as the way in", (await text("#side-nav")).includes("chat") && (await text("#side-nav")).includes("memo") && (await text("#side-nav")).includes("System"));
   check("every model with a price has a row", (await page.locator("#body table").first().locator("tbody tr").count()) >= 4);
   check("the cost of all runs is shown in dollars", /^\$\d/.test(await text(".stat:nth-child(2) .stat-value")), await text(".stat:nth-child(2) .stat-value"));
   check("no user or run is listed at the CCaaS level", !(await text("#body")).includes("alice@example.com") && !(await text("#body")).includes("trk_"));
@@ -179,7 +179,7 @@ try {
   await after(() => page.locator("#body table").nth(1).locator("a", { hasText: "chat" }).click());
   check("an application opens at its own address", page.url().endsWith("#/apps/chat") && (await text("#body h1")) === "Overview", page.url());
   const side = await text("#side-nav");
-  check("its sidebar is its own: Overview, Users, Runs, Settings, and the way back", ["CCaaS", "Overview", "Users", "Runs", "Settings"].every((w) => side.includes(w)) && !side.includes("notes"), side);
+  check("its sidebar is its own: Overview, Users, Runs, Settings, and the way back", ["CCaaS", "Overview", "Users", "Runs", "Settings"].every((w) => side.includes(w)) && !side.includes("memo"), side);
   check("requests are listed with price and margin", (await text("#body table >> nth=0")).includes("chat-opus") && /\d+%/.test(await text("#body table >> nth=0")));
   await shot("application");
   await after(() => page.goBack());
