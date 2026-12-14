@@ -1,0 +1,12 @@
+# Used by scripts/reclaim-test.sh on top of compose.yaml: a CCaaS container of its own,
+# with a stand-in for the claude command (scripts/fake-claude.mjs), no .env, no login,
+# nothing sent to Claude, and volumes that are removed afterwards.
+services:
+  ccaas:
+    restart: "no"
+    env_file: !reset []
+    environment:
+      CLAUDE_BIN: /opt/fake/claude
+      CCAAS_TOKEN: ${CCAAS_TOKEN}
+    volumes:
+      - ./scripts/fake-claude.mjs:/opt/fake/claude:ro

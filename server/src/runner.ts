@@ -1,6 +1,6 @@
 // Runs one turn of a session: a headless `claude -p` process whose stream-json
 // output is copied into the session's event log and pushed to live subscribers.
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { config } from "./config.js";
 import { changedFiles } from "./files.js";
-import { appendEvent, emitDelta, getSession, liveEvents, updateMeta } from "./store.js";
+import { appendEvent, emitDelta, getSession, liveEvents, setClaudeSessionId, updateMeta } from "./store.js";
+import { OUTCOMES, type OutcomeName } from "./outcomes.js";
 import { recordUsage } from "./usage.js";
 import { gatewayEnv, hasCredential, issueKey, loginEnv, loginMode, loginPlace, type Meter, newMeter, revokeKey, usesGateway } from "./gateway.js";
 import { costOf, noTokens, type Tokens } from "./prices.js";
@@ -26,7 +27,7 @@ export interface OpenPermission {
 }
 /** Who did something: "owner" or a client token's id, with its name. */
 export interface Actor { id: string; name: string }
-interface Turn { child: ChildProcess; interrupted: boolean; asks: Map<string, Ask>; overLimit?: string }
+interface Turn { child: ChildProcess; interrupted: boolean; asks: Map<string, Ask>; overLimit?: string; family: Map<number, string>; space: string }
 
 /** What a turn used, at list prices: the dispatch manager's record of the real cost of a run. */
 export interface RunCost {
@@ -75,6 +76,82 @@ function costFromResult(result: any): RunCost | undefined {
 
 /** The tool that starts a sub-agent, and the ones that start work of their own in other ways. */
 const SUB_AGENT_TOOLS = ["Task", "Agent", "Workflow"];
+
+// --- stopping a turn and everything it started ---
+// Each turn is started in a process group of its own (spawn with `detached`), so a
+// signal to the group reaches Claude Code and what it started. But Claude Code runs each
+// shell command in a group of its own, and a background job (`cmd &`) stays alive after
+// its shell, and after Claude Code, has gone. So the processes below Claude Code are
+// written down while the turn runs (every few seconds, and when the answer comes), and
+// whatever of them is still alive when the turn ends or is stopped is stopped with it.
+// A process is known by its pid and its start time, so a pid that was given to another
+// process meanwhile is never hit.
+
+interface Proc { ppid: number; start: string }
+
+/** Every process, as `ps` sees them now: pid → parent and start time. */
+function processTable(): Map<number, Proc> {
+  const table = new Map<number, Proc>();
+  let out: string;
+  try { out = execFileSync("ps", ["-A", "-o", "pid=,ppid=,lstart="], { encoding: "utf8", timeout: 5000 }); } catch { return table; }
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (m) table.set(Number(m[1]), { ppid: Number(m[2]), start: m[3]! });
+  }
+  return table;
+}
+
+/** Writes down every process below a turn's Claude Code that is there now. */
+function noteFamily(state: Turn, table = processTable()): void {
+  const pid = state.child.pid;
+  if (!pid) return;
+  const children = new Map<number, number[]>();
+  for (const [p, { ppid }] of table) {
+    const list = children.get(ppid);
+    if (list) list.push(p); else children.set(ppid, [p]);
+  }
+  const todo = [pid];
+  while (todo.length) {
+    for (const c of children.get(todo.pop()!) ?? []) { state.family.set(c, table.get(c)!.start); todo.push(c); }
+  }
+}
+
+/** Sends `signal` to a turn's process, its group, and every process of its family that is still the same process. */
+function signalTurn(state: Turn, signal: NodeJS.Signals): void {
+  const pid = state.child.pid;
+  if (!pid) return;
+  const table = processTable();
+  noteFamily(state, table);
+  try { process.kill(-pid, signal); } catch { /* the group is empty */ }
+  for (const [p, start] of state.family) {
+    if (table.get(p)?.start !== start) { state.family.delete(p); continue; }
+    try { process.kill(p, signal); } catch { /* already gone */ }
+  }
+}
+
+/**
+ * With a user of its own for each space (the Docker image), a space's processes are known
+ * by their user. A process of that user whose parent is gone (its parent is now process 1,
+ * the container's init) was left by a turn: a background job whose shell has ended. When
+ * no turn of the space runs any more, nothing of the space may go on running but its
+ * workspace worker, whose parent is the server: those left behind are stopped.
+ */
+function stopLeftovers(spaceId: string, user: string | undefined): void {
+  if (!user || [...running.values()].some((t) => t.space === spaceId)) return;
+  let out: string;
+  try { out = execFileSync("ps", ["-A", "-o", "pid=,ppid=,user="], { encoding: "utf8", timeout: 5000 }); } catch { return; }
+  for (const line of out.split("\n")) {
+    const [pid, ppid, owner] = line.trim().split(/\s+/);
+    if (owner !== user || ppid !== "1" || !pid) continue;
+    try { process.kill(Number(pid), "SIGKILL"); console.log(`stopped process ${pid} of ${user}, left running by a turn that has ended`); } catch { /* gone */ }
+  }
+}
+
+/** Asks a turn to stop (SIGINT), and makes sure it does five seconds later (SIGKILL). */
+function stopTurn(id: string, state: Turn): void {
+  signalTurn(state, "SIGINT");
+  setTimeout(() => { if (running.get(id) === state) signalTurn(state, "SIGKILL"); }, 5000).unref();
+}
 
 const running = new Map<string, Turn>();
 /** Tasks that wait for a free place are woken when a turn ends. */
@@ -258,12 +335,20 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   } else if (replaced) {
     // The first prompt is being replaced: start a new conversation.
     const fresh = randomUUID();
-    updateMeta(id, { claudeSessionId: fresh });
+    setClaudeSessionId(id, fresh);
     args.push("--session-id", fresh);
   } else {
     // First turn creates the Claude Code conversation; later turns resume it.
     args.push(resume ? "--resume" : "--session-id", claudeId);
   }
+  // Whether this turn goes on with what was said before. "lost": the session had turns,
+  // but Claude Code no longer has their conversation, so Claude starts with nothing.
+  const conversation: "new" | "continued" | "lost" = replaced ? (replaced.resumeAt ? "continued" : "new")
+    : resume ? "continued" : session.turns > 0 ? "lost" : "new";
+  // Claude Code deletes its own conversations after cleanupPeriodDays (30 by default).
+  // CCaaS removes unused sessions itself (CCAAS_IDLE_DAYS), so Claude Code is told to
+  // keep them longer than that and never empties a session that CCaaS still has.
+  args.push("--settings", JSON.stringify({ cleanupPeriodDays: config.idleDays ? config.idleDays + 30 : 3650 }));
   // A task of a registered application runs by its request: only the listed tools, no
   // sub-agents unless the request allows them, and inside the request's limits.
   const def = requestOfTask(session);
@@ -275,6 +360,9 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   if (denied.length) args.push("--disallowedTools", ...denied);
 
   if (replaced) appendEvent(id, "rewind", { promptSeq: replaced.seq });
+  if (conversation === "lost") {
+    appendEvent(id, "stderr", { text: "Claude Code no longer has the earlier conversation of this session, so this turn starts with nothing said before." });
+  }
   const prompt = appendEvent(id, "prompt", {
     text,
     attachments: attachments.length ? attachments.map(({ path, size }) => ({ path, size })) : undefined,
@@ -292,8 +380,7 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
     if (state.overLimit) return;
     state.overLimit = reason;
     if (getSession(id)) appendEvent(id, "stderr", { text: `Request stopped: ${reason}.` });
-    child.kill("SIGINT");
-    setTimeout(() => { if (running.get(id) === state) child.kill("SIGKILL"); }, 5000).unref();
+    stopTurn(id, state);
   };
   const meter = usesGateway(space) ? newMeter({ modelCalls: limits.modelCalls, costUsd: limits.costUsd }, overLimit) : undefined;
   const gatewayKey = meter ? issueKey({ space: space.id, session: id, meter }) : undefined;
@@ -302,8 +389,13 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
     cwd: how.cwd,
     env: { ...spaceEnv(space), ...(gatewayKey ? gatewayEnv(gatewayKey) : {}) },
     stdio: ["pipe", "pipe", "pipe"],
+    // A process group of its own: see signalTurn.
+    detached: true,
   });
-  const state: Turn = { child, interrupted: false, asks: new Map() };
+  const state: Turn = { child, interrupted: false, asks: new Map(), family: new Map(), space: space.id };
+  // What the turn starts is written down as it runs: see noteFamily.
+  const watch = setInterval(() => noteFamily(state), 3000);
+  watch.unref();
   let timedOut = false;
   /** Claude Code's `result` message, when the turn got that far. */
   let result: any;
@@ -317,20 +409,29 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
     if (finished) return;
     finished = true;
     clearTimeout(timer);
+    clearInterval(watch);
     revokeKey(gatewayKey);
     void (async () => {
       let files: { path: string; size: number }[] = [];
       try { files = changedFiles(await before, (await listFiles(space, session.cwd)).files); } catch { /* folder gone */ }
       running.delete(id);
+      stopLeftovers(space.id, space.user);
       turnEnded.emit("end");
-      if (!getSession(id)) return; // deleted while running
+      if (!getSession(id)) { // deleted while running
+        console.log(`run deleted (${OUTCOMES.deleted.label}): session ${id}${session.trackId ? `, track-id ${session.trackId}` : ""}`);
+        return;
+      }
       // Claude Code's own budget stop counts as the request's limit too.
       if (!state.overLimit && result?.is_error && /budget/i.test(String(result.subtype ?? ""))) state.overLimit = `it cost more than the limit of $${limits.costUsd} of its request`;
+      // One word for how the turn went, so a client need not work it out from the log (outcomes.ts).
+      const outcome: OutcomeName = state.overLimit ? "over_limit" : result && !result.is_error ? "completed" : timedOut ? "timed_out" : state.interrupted ? "interrupted" : "failed";
+      const s = getSession(id);
+      console.log(`run ${outcome} (${OUTCOMES[outcome].label}): session ${id}${s?.trackId ? `, track-id ${s.trackId}` : ""}${s?.application ? `, application ${s.application}` : ""}`);
       appendEvent(id, "turn_end", {
         ...fields,
         trackId: session.trackId,
-        // One word for how the turn went, so a client need not work it out from the log.
-        outcome: state.overLimit ? "over_limit" : result && !result.is_error ? "completed" : timedOut ? "timed_out" : state.interrupted ? "interrupted" : "failed",
+        outcome,
+        conversation,
         overLimit: state.overLimit,
         cost: meter ? costFromMeter(meter) : costFromResult(result),
         interrupted: state.interrupted || undefined,
@@ -351,7 +452,7 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
       timedOut = true;
       appendEvent(id, "stderr", { text: `Turn stopped: it ran longer than ${config.turnTimeoutSec}s.` });
     }
-    child.kill("SIGKILL");
+    stopTurn(id, state);
   }, (ownSeconds ?? config.turnTimeoutSec) * 1000);
 
   child.on("error", (err) => {
@@ -404,11 +505,13 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
       if (space.id === "owner") rememberConnectors(msg.mcp_servers);
       const s = getSession(id);
       if (s && typeof msg.session_id === "string" && msg.session_id !== (s.claudeSessionId ?? id)) {
-        updateMeta(id, { claudeSessionId: msg.session_id });
+        setClaudeSessionId(id, msg.session_id);
       }
     }
     if (msg?.type === "result") {
       result = msg;
+      // Background jobs are started before the answer: write them down while Claude Code is still their parent.
+      noteFamily(state);
       // With stream-json input Claude Code waits for another prompt. One turn per process: close stdin.
       child.stdin!.end();
       try { recordUsage(id, msg, session.space); } catch (err) { console.error("could not record usage:", err); }
@@ -426,6 +529,9 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   });
 
   child.on("close", (code, signal) => {
+    // Nothing a turn started outlives it: what is left of it (a background job) goes too.
+    clearInterval(watch);
+    signalTurn(state, "SIGKILL");
     if (stderr.trim() && getSession(id)) appendEvent(id, "stderr", { text: stderr.trim() });
     finish({ exitCode: code, signal: signal ?? undefined });
   });
@@ -473,13 +579,21 @@ export function interruptTurn(id: string): boolean {
   const state = running.get(id);
   if (!state) return false;
   state.interrupted = true;
-  state.child.kill("SIGINT");
-  setTimeout(() => { if (running.get(id) === state) state.child.kill("SIGKILL"); }, 5000).unref();
+  stopTurn(id, state);
+  return true;
+}
+
+/** Stops a turn at once, with everything it started: for a session that is being deleted. */
+export function killTurn(id: string): boolean {
+  const state = running.get(id);
+  if (!state) return false;
+  state.interrupted = true;
+  signalTurn(state, "SIGKILL");
   return true;
 }
 
 export function stopAll(): void {
-  for (const [, state] of running) state.child.kill("SIGKILL");
+  for (const [, state] of running) signalTurn(state, "SIGKILL");
 }
 
 // --- Claude Code status (version and whether it is logged in), cached briefly ---

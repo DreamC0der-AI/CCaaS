@@ -13,6 +13,11 @@ services:
     image: ${CCAAS_IMAGE:-ccaas:latest}
     restart: unless-stopped
     init: true
+    # What `docker logs` keeps: at most 3 files of 10 MB. The server also keeps its own
+    # log in the data volume (logs/server.log), which stays when the container is made anew.
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
     # Optional settings and credentials (ANTHROPIC_API_KEY, CCAAS_TOKEN, ...). See the README.
     env_file:
       - path: .env

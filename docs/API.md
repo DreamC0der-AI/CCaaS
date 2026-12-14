@@ -246,7 +246,7 @@ and `limits` say what a run of the request may do; the
 | `GET /applications/:name` | | `{ application }`, or `404 application_not_found` |
 | `PUT /applications/:name/credit-rate` | `{ creditUsd }` | Owner only. `{ application }`. What one credit of the application is worth in dollars, above 0; `null` clears it. Works also for an application from a file, and is kept across restarts |
 | `PUT /applications/:name` | `{ title?, domain, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition. `409 defined_by_file` for an application that comes from a file |
-| `DELETE /applications/:name` | | `{ ok: true }`. The key stops working at once. The application's tasks stay as sessions, for the owner to look at or delete. `409 defined_by_file` for an application whose file is there |
+| `DELETE /applications/:name` | | `{ ok: true, deletedTasks }`. The key stops working at once, and the application's tasks are deleted with it: running requests are stopped, and its sessions, working folders and Claude Code conversations are removed. Its credit, ledger and record of runs stay, for the owner's accounts, until `DELETE /records/:name`. `409 defined_by_file` for an application whose file is there |
 
 The same from the machine that runs CCaaS: `./ccaas apps`, `./ccaas add-app <file.json>`,
 `./ccaas set-app <name> <file.json>`, `./ccaas remove-app <name>`.
@@ -521,7 +521,7 @@ settled.
 // Run
 { "ts": "…", "application": "chat-demo", "request": "chat", "userToken": "u-48213", "trackId": "chat-2026-000123",
   "sessionId": "8c1f…", "model": "claude-haiku-5-5", "backend": "claude-code",
-  "outcome": "completed",          // or failed, interrupted, timed_out, over_limit, deleted, not_started
+  "outcome": "completed",          // or failed, interrupted, timed_out, over_limit, deleted, not_started, server_restarted (see Outcomes)
   "overLimit": "…",                // which limit stopped it, on over_limit
   "durationMs": 5210, "credit": 5, "charged": 5, "cost": { … } }
 
@@ -842,8 +842,9 @@ The answer, when the request has finished:
   "cost": { "modelCalls": 3, "simulatedUsd": 0.0087, "realUsd": 0, "tokens": { … }, "countedBy": "gateway" },   // see Dispatch
   "model": "claude-haiku-5-5",
   "result": "…",              // Claude's final text
-  "outcome": "completed",
+  "outcome": "completed",     // see Outcomes
   "created": true,            // this request started the task; false: it went on with it
+  "conversation": "new",      // "new", "continued", or "lost": the task had a conversation, but it was gone, so this request started with nothing
   "sessionId": "8c1f…",       // the session behind the task
   "seq": 1,                   // the seq of this request's prompt event
   "queuedMs": 0,              // how long it waited for a free place
@@ -863,11 +864,11 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over
 - **The same track-id continues.** A later request with a track-id that exists goes on
   in the same conversation, with what was said before. A new track-id starts with
   nothing. `fresh: true` starts an existing track-id over; the earlier conversation is
-  kept as an ordinary session without the track-id. `fresh` must be `true` or `false`;
+  deleted with all its files. `fresh` must be `true` or `false`;
   anything else is a 400, so a mistyped value never continues or restarts by accident.
   Track-ids are exact, capitals included, and the rule holds across a server restart.
-- **In parallel, up to a limit.** Up to `CCAAS_MAX_CONCURRENT_TURNS` requests (default
-  5) run at once, counted over all sessions and tasks. A request over the limit is not
+- **In parallel, up to a limit.** Up to `CCAAS_MAX_CONCURRENT_TURNS` requests (by
+  default one per 1.5 GB of memory, at most 5: 2 on a 4 GB server) run at once, counted over all sessions and tasks. A request over the limit is not
   refused: it waits for a free place, roughly in the order of arrival, and `queuedMs`
   says how long. Two requests for the same track-id run one after the other. When
   `CCAAS_MAX_QUEUED_TASKS` (default 100) are waiting, a new one gets `429 queue_full`.
@@ -883,7 +884,13 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over
 | --- | --- |
 | `GET /tasks` | `{ tasks: [Task], running, limit, queued }`: the caller's tasks, how many turns run on the server now, the limit, and how many requests wait |
 | `GET /tasks/:trackId` | `{ task: Task }`, or `404 task_not_found` |
-| `DELETE /tasks/:trackId` | `{ ok: true }`. Stops a running request and deletes the task with its working folder |
+| `DELETE /tasks/:trackId` | `{ ok: true }`. Stops a running request, with everything it started, and deletes the task: its session, working folder, uploads and Claude Code's conversation |
+| `DELETE /tasks?userToken=` | `{ ok: true, application, userToken, deletedTasks }`. Deletes every task of the application whose last request was for this user token, in the same way. The application's key, or the owner with `?application=`. The user's credit and ledger stay |
+
+**How long a task lives.** A task, like every session, lives until it is deleted or until
+nobody has used it for `CCAAS_IDLE_DAYS` (30 by default): a cleanup when the server
+starts and once a day then deletes it with all its files. A later request with its
+track-id starts a new task (`created: true`, `conversation: "new"`).
 
 ```jsonc
 // Task
@@ -919,7 +926,7 @@ Every session has an append-only log. Each event has `seq` (1, 2, 3, … with no
 | `permission_request` | `requestId`, `toolUseId`, `toolName`, `input`, `alwaysRule?` | Claude Code asks whether it may run this tool call |
 | `permission_response` | `requestId`, `behavior` (`allow`, `deny`, `cancelled`), `always?`, `by?` (`{ id, name }`) | The answer that was given, and by whom. `cancelled`: Claude Code withdrew the question |
 | `rewind` | `promptSeq` | The prompt with that `seq` and every event after it (up to this one) are no longer part of the conversation |
-| `turn_end` | `outcome`, `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` (`[{ path, size }]`) | The turn is over. Always the last event of a turn |
+| `turn_end` | `outcome`, `conversation?`, `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` (`[{ path, size }]`) | The turn is over. Always the last event of a turn. `conversation`: `new`, `continued` or `lost` (see the task reply) |
 
 Events written before a field existed do not have it (`by`, `outcome`).
 
@@ -943,11 +950,34 @@ A turn that was stopped, timed out or crashed usually has no `result` message.
 | `completed` | Claude finished and reported no error | `exitCode: 0` |
 | `failed` | Claude Code reported an error (its `result` message has `is_error: true`), or exited without a result | an `exitCode`, often `1` |
 | `failed` | Claude Code could not be started | `exitCode: null`, `error` |
-| `failed` | The server restarted during the turn | `exitCode: null`, `error` (written when the server comes back) |
+| `server_restarted` | The server restarted during the turn, or before a waiting request of a task could start | `exitCode: null`, `error` (written when the server comes back) |
 | `interrupted` | Stopped by `/interrupt` | `interrupted: true`, plus an `exitCode` or `signal` |
 | `timed_out` | Stopped by the turn timeout | `interrupted: true`, `signal`; a `stderr` event before it says so |
 
 `files` lists up to 100 files the turn created or changed in the working folder.
+
+### Outcomes
+
+Each way a run can end has one name. The same name is the `outcome` of `turn_end`, of a
+task's reply and of the record of runs; the console shows it, and the server's log
+writes a line `run <outcome> (<words>): session …` for every run that ends. A waiting
+call (`POST /tasks`, `POST …/messages?wait=1`) that did not complete answers with the
+status and `code` of its outcome:
+
+| `outcome` | Status | `code` | What happened |
+| --- | --- | --- | --- |
+| `completed` | `200` | | The run finished |
+| `failed` | `502` | `turn_failed` | Claude Code reported an error, could not start, or ended without a result |
+| `interrupted` | `409` | `turn_interrupted` | Stopped by `/interrupt` |
+| `timed_out` | `504` | `turn_timed_out` | Stopped by the turn timeout |
+| `over_limit` | `409` | `over_limit` | Stopped at a limit of its request |
+| `deleted` | `410` | `session_deleted` | Its session or task was deleted while it ran |
+| `not_started` | `503` | `not_started` | It could not be started (record of runs only) |
+| `server_restarted` | `503` | `server_restarted` | The server restarted before it could finish |
+
+Stopping a run (interrupt, timeout, a limit, deleting its session) stops everything it
+started too: shell commands, background jobs and the headless browser. A background
+job that a finished run left behind is stopped when no run of its space is going on.
 
 ### `claude` events
 
@@ -1166,7 +1196,8 @@ each one you want.
 | Limit | Default | Setting |
 | --- | --- | --- |
 | Turns per session at a time | 1 | |
-| Turns on the server at a time | 5 | `CCAAS_MAX_CONCURRENT_TURNS` |
+| Turns on the server at a time | one per 1.5 GB of the container's memory, 1 to 5 (2 on 4 GB) | `CCAAS_MAX_CONCURRENT_TURNS` |
+| Sessions and tasks nobody uses | deleted after 30 days | `CCAAS_IDLE_DAYS` (`0`: kept) |
 | Requests to `POST /tasks` waiting for a place | 100 | `CCAAS_MAX_QUEUED_TASKS` |
 | Length of a turn | 30 minutes, then it is stopped | `CCAAS_TURN_TIMEOUT_SEC` |
 | Upload size | 200 MB | `CCAAS_MAX_UPLOAD_MB` |
@@ -1204,6 +1235,21 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**Next version** (API `v1`)
+
+- **Deleting removes everything.** Deleting a session or task also removes Claude Code's
+  own record of its conversation. `fresh: true` deletes the earlier conversation instead
+  of keeping it as a session. `DELETE /applications/:name` deletes the application's
+  tasks and answers `deletedTasks`. New: `DELETE /tasks?userToken=`.
+- **Unused sessions are deleted** after `CCAAS_IDLE_DAYS` (30).
+- **Outcomes have one name everywhere** (see [Outcomes](#outcomes)). New outcome
+  `server_restarted` (before, a turn cut short by a restart was `failed`), with code
+  `server_restarted`; it also closes requests that were waiting when the server stopped.
+  A waiting `POST …/messages` answers `outcome` too.
+- **`conversation`** in a task's reply and in `turn_end`: `new`, `continued` or `lost`.
+- Stopping a run stops what it started. `CCAAS_MAX_CONCURRENT_TURNS` follows the memory
+  when it is not set. The server keeps its log in `/data/logs/server.log`.
 
 **0.3.2** (API `v1`)
 

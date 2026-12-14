@@ -2,7 +2,7 @@
 //
 //   - the same track-id goes on with its conversation, request after request;
 //   - a track-id not used before starts with nothing;
-//   - "fresh": true starts a track-id over, and later requests go on from there;
+//   - "fresh": true starts a track-id over (the old conversation is deleted), and later requests go on from there;
 //   - track-ids running at the same time never see each other's conversation;
 //   - a deleted track-id starts with nothing when it is used again;
 //   - with --restart, a track-id goes on with its conversation after the server restarts.
@@ -98,7 +98,7 @@ try {
   const f3 = await task(a, { text: ASK });
   check("later requests go on from the new start, not from the old conversation", knows(f3, "GRAPE-88") && !said(f3).includes("MANGO") && !said(f3).includes("LEMON") && f3.body.sessionId === f1.body.sessionId, said(f3) || f3.body);
   r = await call("GET", `/sessions/${a1.body.sessionId}`);
-  check("the old conversation is kept as a session, no longer under the track-id", r.status === 200 && r.body.session.trackId === undefined && r.body.session.turns === 4, r.body.session ?? r.body);
+  check("the old conversation is deleted", r.status === 404, r.body);
   const old = r.status === 200 ? a1.body.sessionId : undefined;
   r = await call("GET", "/tasks");
   check("the track-id names one task only", r.body.tasks.filter((t) => t.trackId === a).length === 1, r.body.tasks.map((t) => t.trackId));

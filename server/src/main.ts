@@ -1,5 +1,7 @@
 // CCaaS server: a small HTTP API over Claude Code sessions, plus the web client.
 // See docs/API.md for the API. The web client uses exactly this API.
+// First: from here on, what the server prints also goes to its log file (log.ts).
+import "./log.js";
 import { chmodSync, createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -7,7 +9,9 @@ import {
   createClientToken, identify, identifyToken, initToken, ISSUED_TTL_SEC, issueToken, listClientTokens, loginCookie,
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, setClientTokenSecret,
 } from "./auth.js";
+import { purgeSession, purgeSpace, sweepIdle, sweepOrphans } from "./cleanup.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
+import { outcomeOf } from "./outcomes.js";
 import { applicationsWithRecords, forgetApplication, ledgerTotals, useByUser } from "./db.js";
 import { backendFor, countRuns, listBackends, readRuns, recordRun, runTotals, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
@@ -34,8 +38,8 @@ import {
 import { ownerSpace, separated, type Space, SpaceError, spaceOf, spaceOfSession } from "./spaces.js";
 import { backfillUsage, usageByDay } from "./usage.js";
 import {
-  checkAttachments, conversationExists, gitClone, gitInfo, listFiles, makeFolder, receiveFile, removeFile, removeFolder,
-  removePrompt, sendFile, startWorker, stopWorker, stopWorkers,
+  checkAttachments, conversationExists, gitClone, gitInfo, listFiles, makeFolder, receiveFile, removeFile,
+  sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
 const VERSION = "0.3.2";
@@ -466,11 +470,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (method === "DELETE") {
         const gone = deleteApplication(name);
         if (!gone) throw new HttpError(404, "no such application", "application_not_found");
-        // Its key stops working with it. Its tasks stay, for the owner to look at or delete.
+        // Its key stops working with it, and its tasks go with it: their runs are stopped and
+        // its space (conversations, working folders) is emptied. Its credit, ledger and record
+        // of runs stay, for the owner's accounts (DELETE /records/:name removes them).
         revokeClientToken(gone.tokenId);
-        stopWorker(gone.tokenId);
         if (gone.topupTokenId) { revokeClientToken(gone.topupTokenId); stopWorker(gone.topupTokenId); }
-        return json(res, 200, { ok: true });
+        const tasks = await purgeSpace(gone.tokenId);
+        stopWorker(gone.tokenId);
+        return json(res, 200, { ok: true, deletedTasks: tasks });
       }
     }
     throw new HttpError(404, "not found");
@@ -731,6 +738,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, 200, { tasks: listSessions().filter(shown).map(describe), running: listSessions().filter((s) => s.status === "running").length, limit: config.maxConcurrentTurns, queued: queuedTasks() });
     }
 
+    if (route === "DELETE /tasks") {
+      // Everything of one end user of an application: each task whose last request was for that user token.
+      if (!scope) throw new HttpError(400, "application is required: the name of a registered application", "application_required");
+      const userToken = checkedUserToken(url.searchParams.get("userToken") ?? undefined);
+      const theirs = listSessions().filter((s) => mine(scope)(s) && s.userToken === userToken);
+      for (const s of theirs) await purgeSession(s);
+      return json(res, 200, { ok: true, application: scope.name, userToken, deletedTasks: theirs.length });
+    }
+
     if (route === "POST /tasks") {
       const body = await readJson(req);
       // The registry first: an undefined call is refused before anything else is looked at.
@@ -770,7 +786,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const settings: Partial<SessionMeta> = { model, systemPrompt: def.systemPrompt, permissionMode: config.permissionMode, application: app.name, request: requestName, userToken };
 
       // Same track-id: the same conversation goes on. `fresh` starts it over; the earlier
-      // conversation is kept as an ordinary session, without the track-id.
+      // conversation is deleted with all its files.
       if ("fresh" in body && typeof body.fresh !== "boolean") throw new HttpError(400, "fresh must be true or false");
       let session = find(app, trackId);
       if (session && body.fresh === true && session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
@@ -780,7 +796,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       let created: boolean;
       try {
         if (session && body.fresh === true) {
-          updateMeta(session.id, { trackId: undefined, title: `${session.title} (earlier)`.slice(0, 120) });
+          // The record goes at once (purgeSession removes it before its first wait), the files after.
+          void purgeSession(session);
           session = undefined;
         }
         created = !session;
@@ -806,7 +823,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         if (m.kind === "deleted") { deleted = true; ended?.(); }
         else if (m.kind === "event") { events.push(m.event); if (m.event.type === "turn_end") ended?.(); }
       });
+      // Until it starts, the request is counted as waiting, so that a restart can say it was lost.
+      const pendingBy = (n: number) => { const s = getSession(id); if (s) updateMeta(id, { pending: Math.max(0, (s.pending ?? 0) + n) || undefined }); };
+      pendingBy(1);
       const started = backend.start({ sessionId: id, text, by, signal: abort.signal });
+      started.then(() => pendingBy(-1), () => pendingBy(-1));
       // Settling the credit does not depend on the caller still waiting: it is spent when
       // this request's turn ends well and given back when it fails, is stopped or never
       // starts. A task deleted while its request runs is charged: otherwise a caller could
@@ -867,14 +888,18 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const own = events.filter((e) => e.seq >= seq);
       const message = own.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
       const end = own.findLast((e) => e.type === "turn_end");
-      const outcome = deleted ? "deleted" : String(end?.outcome ?? "failed");
+      const outcome = outcomeOf(deleted ? "deleted" : end?.outcome).name;
       const reply = {
         trackId, application: app.name, request: requestName, userToken, model, backend: backend.name,
         // What the run used, at list prices: see "Cost" in docs/API.md.
         cost: end?.cost,
         // What the request costs, what was charged for this run (0 unless it completed), and what the user has left.
         credit: def.credit, charged: hold.settled()?.charged ?? 0, creditLeft: quotaOf(app.name, userToken).available,
-        sessionId: id, created, outcome, result: message?.result ?? null, seq, queuedMs,
+        sessionId: id, created, outcome,
+        // "new": this request started the conversation; "continued": it went on with what was said
+        // before; "lost": the track-id had a conversation, but it was gone, and this request started with nothing.
+        conversation: created ? "new" : (end?.conversation as string | undefined) ?? "continued",
+        result: message?.result ?? null, seq, queuedMs,
         durationMs: typeof message?.duration_ms === "number" ? message.duration_ms : undefined,
         costUsd: typeof message?.total_cost_usd === "number" ? message.total_cost_usd : undefined,
         files: end?.files,
@@ -882,13 +907,13 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       };
       if (outcome === "completed") return json(res, 200, { ok: true, ...reply });
       const lastStderr = own.findLast((e) => e.type === "stderr")?.text as string | undefined;
-      const [status, code, error] =
-        outcome === "deleted" ? [410, "session_deleted", "the task was deleted while the request was running"]
-        : outcome === "timed_out" ? [504, "turn_timed_out", `the request ran longer than ${config.turnTimeoutSec}s and was stopped`]
-        : outcome === "interrupted" ? [409, "turn_interrupted", "the request was stopped before it finished"]
-        : outcome === "over_limit" ? [409, "over_limit", `the request was stopped: ${String(end?.overLimit ?? "it reached a limit of its request")}`]
-        : [502, "turn_failed", String((message?.is_error && (message.result || message.subtype)) || end?.error || lastStderr?.slice(-2000) || "the request ended without a result")];
-      return json(res, status as number, { ok: false, error, code, ...reply });
+      // The status and code come with the outcome (outcomes.ts); the words say what happened here.
+      const { status, code, text: said } = outcomeOf(outcome);
+      const error = outcome === "timed_out" ? `the request ran longer than ${config.turnTimeoutSec}s and was stopped`
+        : outcome === "over_limit" ? `the request was stopped: ${String(end?.overLimit ?? "it reached a limit of its request")}`
+        : outcome === "failed" ? String((message?.is_error && (message.result || message.subtype)) || end?.error || lastStderr?.slice(-2000) || said)
+        : String(end?.error ?? said);
+      return json(res, status, { ok: false, error, code, ...reply });
     }
 
     if (parts[2] && parts.length === 3) {
@@ -899,11 +924,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       res.setHeader("X-Track-Id", trackId);
       if (method === "GET") return json(res, 200, { task: describe(session) });
       if (method === "DELETE") {
-        if (isRunning(session.id)) interruptTurn(session.id);
-        deleteSession(session.id);
-        const taskSpace = spaceOfSession(session);
-        await removeFolder(taskSpace, ownFolder(taskSpace.workspaceRoot, session.id)).catch((err) => console.error("could not remove the working folder:", err));
-        if (taskSpace.user) await removePrompt(taskSpace, session.id).catch(() => { /* there may be none */ });
+        await purgeSession(session);
         return json(res, 200, { ok: true });
       }
     }
@@ -948,11 +969,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     }
 
     if (sub === "DELETE ") {
-      if (isRunning(id)) interruptTurn(id);
-      deleteSession(id);
       // Only the session's own folder goes. A folder that was chosen for it may be shared.
-      if (url.searchParams.get("keepWorkspace") !== "1") await removeFolder(space, ownFolder(space.workspaceRoot, id)).catch((err) => console.error("could not remove the working folder:", err));
-      if (space.user) await removePrompt(space, id).catch(() => { /* there may be none */ });
+      await purgeSession(session, { keepWorkspace: url.searchParams.get("keepWorkspace") === "1" });
       return json(res, 200, { ok: true });
     }
 
@@ -996,16 +1014,16 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const message = events.findLast((e) => e.type === "claude" && (e.message as any)?.type === "result")?.message as any;
       const result = message?.result ?? null;
       const end = events.findLast((e) => e.type === "turn_end");
-      const outcome = deleted ? "deleted" : String(end?.outcome ?? "failed");
-      if (outcome === "completed") return json(res, 200, { ok: true, result, seq, events });
+      const outcome = outcomeOf(deleted ? "deleted" : end?.outcome).name;
+      if (outcome === "completed") return json(res, 200, { ok: true, outcome, result, seq, events });
       // The turn did not finish well: the status says so, and the body still carries what there is.
       const lastStderr = events.findLast((e) => e.type === "stderr")?.text as string | undefined;
-      const [status, code, error] =
-        outcome === "deleted" ? [410, "session_deleted", "the session was deleted while the turn was running"]
-        : outcome === "timed_out" ? [504, "turn_timed_out", `the turn ran longer than ${config.turnTimeoutSec}s and was stopped`]
-        : outcome === "interrupted" ? [409, "turn_interrupted", "the turn was stopped before it finished"]
-        : [502, "turn_failed", String((message?.is_error && (result || message.subtype)) || end?.error || lastStderr?.slice(-2000) || "the turn ended without a result")];
-      return json(res, status as number, { ok: false, error, code, result, seq, events });
+      const { status, code, text: said } = outcomeOf(outcome);
+      const error = outcome === "timed_out" ? `the turn ran longer than ${config.turnTimeoutSec}s and was stopped`
+        : outcome === "failed" ? String((message?.is_error && (result || message.subtype)) || end?.error || lastStderr?.slice(-2000) || said)
+        : outcome === "over_limit" ? `the turn was stopped: ${String(end?.overLimit ?? said)}`
+        : String(end?.error ?? said);
+      return json(res, status, { ok: false, outcome, error, code, result, seq, events });
     }
 
     if (parts[3] === "files") {
@@ -1080,7 +1098,7 @@ const server = createServer((req, res) => {
 // With Claude Code under a user of its own, the data folder is closed to everyone but the server.
 if (config.claudeUser) chmodSync(config.dataDir, 0o700);
 const { source } = initToken();
-loadStore();
+const cutShort = loadStore();
 if (config.appsDir) {
   fileReports = syncApplicationFiles(config.appsDir, (name, key) => {
     const set = setClientTokenSecret(`app:${name}`, key);
@@ -1092,9 +1110,32 @@ if (config.appsDir) {
 await settleLogin();
 await startGateway();
 await startWorker(ownerSpace());
+// Requests of applications that the last stop cut short leave a line in the record of runs, like every other.
+for (const { meta, running, waiting } of cutShort) {
+  if (!meta.application || !meta.request || !meta.userToken || !meta.trackId) continue;
+  const credit = getApplication(meta.application)?.requests[meta.request]?.credit ?? 0;
+  for (let i = 0; i < (running ? 1 : 0) + waiting; i++) {
+    recordRun({
+      application: meta.application, request: meta.request, userToken: meta.userToken, trackId: meta.trackId, sessionId: meta.id,
+      model: meta.model ?? "", backend: "claude-code", outcome: "server_restarted", credit, charged: 0,
+    });
+  }
+  console.log(`run server_restarted: session ${meta.id}, track-id ${meta.trackId}: ${running ? "its running request" : ""}${running && waiting ? " and " : ""}${waiting ? `${waiting} waiting` : ""} cut short by the restart`);
+}
+// The idle cleanup: now, and once a day. Also what Claude Code still keeps of sessions deleted before.
+const cleanup = async () => {
+  try {
+    await sweepIdle();
+    await sweepOrphans([ownerSpace(), ...(separated() ? listApplications().map((a) => spaceOf({ kind: "client", id: a.tokenId })) : [])]);
+  } catch (err) { console.error("cleanup failed:", err); }
+};
+void cleanup();
+setInterval(() => void cleanup(), 86_400_000).unref();
 backfillUsage(listSessions().map((s) => ({ sessionId: s.id, events: readEvents(s.id) })));
 server.listen(config.port, config.host, () => {
   console.log(`CCaaS ${VERSION} listening on http://${config.host}:${config.port}`);
+  console.log(`Turns at once: ${config.maxConcurrentTurns}${config.turnsFromMemory ? " (from the memory; CCAAS_MAX_CONCURRENT_TURNS sets it)" : ""}. ` +
+    (config.idleDays ? `Sessions unused for ${config.idleDays} days are deleted (CCAAS_IDLE_DAYS).` : "Unused sessions are kept (CCAAS_IDLE_DAYS=0)."));
   // The token itself is never logged. `./ccaas token` prints it.
   console.log(`Login token: ${source === "env" ? "taken from CCAAS_TOKEN" : `${source === "generated" ? "generated, " : ""}stored in ${config.dataDir}/token`}`);
   console.log(config.claudeUser

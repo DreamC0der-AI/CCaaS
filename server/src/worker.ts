@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { config } from "./config.js";
 import { checkAttachments, FileError, listFiles, openFile, receiveFile, removeFile } from "./files.js";
 import { GitError, gitClone, gitInfo } from "./git.js";
@@ -52,6 +52,38 @@ function conversationExists(id: unknown): boolean {
   return readdirSync(projects).some((p) => existsSync(join(projects, p, `${id}.jsonl`)));
 }
 
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Claude Code names the folder of a working folder's conversations after its path, every other character a "-". */
+const projectName = (cwd: string) => resolve(cwd).replace(/[^a-zA-Z0-9]/g, "-");
+const entries = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
+
+/**
+ * Removes Claude Code's own record of conversations: the conversation (projects/<folder>/<id>.jsonl),
+ * its sub-agents (projects/<folder>/<id>/), the file history and session environment of each,
+ * and with `cwd` (a session's own working folder) everything Claude Code keeps for that folder.
+ */
+async function removeConversations(a: Args): Promise<{ removed: number }> {
+  const ids = (Array.isArray(a.ids) ? a.ids : []).filter((id: unknown): id is string => typeof id === "string" && SESSION_ID.test(id));
+  const base = config.claudeConfigDir;
+  const projects = join(base, "projects");
+  const gone: string[] = [];
+  for (const folder of entries(projects)) {
+    for (const id of ids) gone.push(join(projects, folder, `${id}.jsonl`), join(projects, folder, id));
+  }
+  for (const id of ids) {
+    gone.push(join(base, "file-history", id), join(base, "session-env", id));
+    for (const f of entries(join(base, "todos"))) if (f.startsWith(id)) gone.push(join(base, "todos", f));
+  }
+  if (a.cwd !== undefined) gone.push(join(projects, projectName(inWorkspace(a.cwd))));
+  let removed = 0;
+  for (const path of gone) {
+    if (!existsSync(path)) continue;
+    await rm(path, { recursive: true, force: true });
+    removed++;
+  }
+  return { removed };
+}
+
 type Args = Record<string, any>;
 const ops: Record<string, (a: Args, req: IncomingMessage, res: ServerResponse) => Promise<unknown>> = {
   list: (a) => listFiles(inWorkspace(a.root)),
@@ -80,6 +112,34 @@ const ops: Record<string, (a: Args, req: IncomingMessage, res: ServerResponse) =
     return { path };
   },
   removePrompt: async (a) => { await rm(promptFile(a.name), { force: true }); return {}; },
+  removeConversations: (a) => removeConversations(a),
+  // The folders Claude Code keeps for sessions' own working folders (<workspace>/<session id>)
+  // whose session the server no longer has: left from before deleting removed them.
+  removeOrphanProjects: async (a) => {
+    const known = new Set((Array.isArray(a.known) ? a.known : []).filter((x: unknown) => typeof x === "string"));
+    const projects = join(config.claudeConfigDir, "projects");
+    const prefix = projectName(config.workspaceRoot) + "-";
+    let removed = 0;
+    for (const folder of entries(projects)) {
+      if (!folder.startsWith(prefix)) continue;
+      const rest = folder.slice(prefix.length);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rest) || known.has(rest)) continue;
+      await rm(join(projects, folder), { recursive: true, force: true });
+      removed++;
+    }
+    return { removed };
+  },
+  // Empties a client space for good: its home (Claude Code's settings and conversations),
+  // its workspace and its temporary folder. Only for the space of a deleted application.
+  wipeSpace: async () => {
+    // A client space is <spaces>/c<uid>/{home,work,tmp}: anything else is not one, and is left alone.
+    const dirs = [homedir(), config.workspaceRoot, process.env.TMPDIR ?? ""].map((d) => (d ? resolve(d) : ""));
+    const base = dirname(dirs[0]!);
+    if (dirs.some((d) => !d || dirname(d) !== base) || base === "/" || !/^c\d+$/.test(basename(base))) throw new FileError(400, "this is not a client space");
+    let removed = 0;
+    for (const dir of dirs) for (const f of entries(dir)) { await rm(join(dir, f), { recursive: true, force: true }); removed++; }
+    return { removed };
+  },
 };
 
 async function readArgs(req: IncomingMessage): Promise<Args> {

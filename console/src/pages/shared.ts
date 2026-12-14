@@ -3,15 +3,13 @@
 import { type Application, type LedgerEntry, put, type Run } from "../api.js";
 import { chip, credits, field, h, hint, link, openDialog, seconds, shortModel, textInput, toast, tokens, unit, usd, when } from "../ui.js";
 import { at, go, place } from "../router.js";
+import { type Outcome, type OutcomeName, OUTCOMES } from "../../../server/src/outcomes.js";
 
-const OUTCOME: Record<string, [string, "ok" | "warn" | "bad" | undefined]> = {
-  completed: ["completed", "ok"], over_limit: ["over limit", "warn"], timed_out: ["timed out", "warn"],
-  failed: ["failed", "bad"], interrupted: ["stopped", undefined], deleted: ["deleted", undefined], not_started: ["not started", undefined],
-};
+/** A run's ending, in the words the server uses for it too (server/src/outcomes.ts). */
 export function outcomeChip(outcome: string, title?: string): HTMLElement {
-  const [text, kind] = OUTCOME[outcome] ?? [outcome.replace(/_/g, " "), undefined];
-  const c = chip(text, kind);
-  if (title) c.title = title;
+  const known = Object.hasOwn(OUTCOMES, outcome) ? (OUTCOMES[outcome as OutcomeName] as Outcome) : undefined;
+  const c = chip(known?.label ?? outcome.replace(/_/g, " "), known?.tone);
+  c.title = [title, known ? `${outcome}: ${known.text}` : outcome].filter(Boolean).join("\n");
   return c;
 }
 export const OUTCOME_CHOICES: [string, string][] = [["", "Every result"], ["completed", "Completed"], ["over_limit", "Over limit"], ["timed_out", "Timed out"], ["other", "Failed or stopped"]];
