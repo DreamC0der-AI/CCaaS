@@ -67,7 +67,12 @@ export function chip(text: string, kind?: "ok" | "warn" | "bad"): HTMLElement {
 }
 
 export function stat(label: string, value: Child, sub?: Child): HTMLElement {
-  return h("div", "stat", h("div", "stat-label", label), h("div", "stat-value", value), sub ? h("div", "stat-sub", sub) : null);
+  // A figure with its unit ("926 $chat-demo") shows the number large and the unit small beside it, so it never wraps.
+  const parts = typeof value === "string" ? /^(\S+) (\$\S+)$/.exec(value) : null;
+  const shown = parts ? [parts[1]!, " ", h("span", "stat-unit", parts[2]!)] : [value];
+  const box = h("div", "stat-value", ...shown);
+  if (typeof value === "string") box.title = value;
+  return h("div", "stat", h("div", "stat-label", label), box, sub ? h("div", "stat-sub", sub) : null);
 }
 export const stats = (...boxes: Child[]) => h("div", "stats", ...boxes);
 

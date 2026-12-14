@@ -85,7 +85,10 @@ function sidebar(apps: Application[], inApp: Application | undefined, tab: strin
     nav.setAttribute("aria-label", `Application ${inApp.name}`);
     nav.replaceChildren(
       item(at.home(), h("span", "navline", icon("back"), "CCaaS"), false, "quiet"),
-      h("div", "side-app", h("div", "side-app-name", dot(inApp.enabled), inApp.name), h("div", "hint", inApp.title ? `${inApp.title} · counts in $${inApp.name}` : `counts in $${inApp.name}`)),
+      h("div", "side-app",
+        h("div", "side-app-name", dot(inApp.enabled), h("span", "side-app-text", inApp.name)),
+        inApp.title ? Object.assign(h("div", "side-app-line", inApp.title), { title: inApp.title }) : null,
+        h("div", "side-app-line", `counts in $${inApp.name}`)),
       item(at.app(inApp.name), "Overview", tab === "overview"),
       item(at.users(inApp.name), "Users", tab === "users"),
       item(at.runs(inApp.name), "Runs", tab === "runs"),
