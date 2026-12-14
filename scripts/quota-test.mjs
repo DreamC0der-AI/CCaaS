@@ -45,7 +45,7 @@ const refused = (r, status, code) => r.status === status && r.body?.code === cod
 const A = `quota-test-${run}`;
 const B = `${A}-b`;
 const BAD_MODEL = "claude-no-such-model-for-the-quota-test";
-const definition = { domain: ["*"], models: [model, BAD_MODEL], requests: { ask: { credit: 3 }, free: { credit: 0 } } };
+const definition = { domain: ["*"], requests: { ask: { credit: 3, model }, broken: { credit: 3, model: BAD_MODEL }, free: { credit: 0, model } } };
 const made = { apps: new Set(), tokens: new Set(), sessions: new Set() };
 const topUp = (application, userToken, credits, note) => call("POST", "/quotas", { body: { application, userToken, credits, note } });
 const quota = async (application, userToken) => (await call("GET", `/quotas?application=${application}&userToken=${userToken}`)).body.quotas?.[0];
@@ -126,7 +126,7 @@ try {
     check("the task names the user token", r.body.task?.userToken === "alice", r.body.task);
 
     section("Given back when it does not");
-    r = await task({ trackId: id("a2"), userToken: "alice", model: BAD_MODEL });
+    r = await task({ trackId: id("a2"), userToken: "alice", request: "broken" });
     if (r.body.sessionId) made.sessions.add(r.body.sessionId);
     check("a failing request: 502, nothing charged", r.status === 502 && r.body.charged === 0 && r.body.creditLeft === 4, r.body);
     check("the balance is as before", (await quota(A, "alice"))?.balance === 4 && (await quota(A, "alice")).reserved === 0, await quota(A, "alice"));
@@ -180,7 +180,9 @@ try {
   console.error(err);
 } finally {
   for (const id of made.sessions) await call("DELETE", `/sessions/${id}`).catch(() => {});
+  // The test leaves nothing behind: its applications, then their credit, ledger and runs.
   for (const name of made.apps) await call("DELETE", `/applications/${name}`).catch(() => {});
+  for (const name of made.apps) await call("DELETE", `/records/${name}`).catch(() => {});
   for (const id of made.tokens) await call("DELETE", `/tokens/${id}`).catch(() => {});
 }
 console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  - ${failures.join("\n  - ")}` : ""}`);

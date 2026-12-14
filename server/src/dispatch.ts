@@ -80,6 +80,8 @@ export const readRuns = (filter: RunFilter, limit: number): RunRecord[] => allRu
 export interface RunSummary {
   application: string;
   request: string;
+  /** A request runs on one model; runs from before that was fixed may be on others, each in a summary of its own. */
+  model: string;
   runs: number;
   completed: number;
   overLimit: number;
@@ -99,7 +101,7 @@ const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length 
 export function summarizeRuns(filter: RunFilter, last?: number): RunSummary[] {
   const groups = new Map<string, RunRecord[]>();
   for (const run of allRuns(filter)) {
-    const key = `${run.application}\n${run.request}`;
+    const key = `${run.application}\n${run.request}\n${run.model ?? ""}`;
     const list = groups.get(key) ?? [];
     if (last !== undefined && list.length >= last) continue;
     list.push(run);
@@ -113,7 +115,7 @@ export function summarizeRuns(filter: RunFilter, last?: number): RunSummary[] {
     const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
     const over = runs.filter((r) => r.outcome === "over_limit").length;
     out.push({
-      application: runs[0]!.application, request: runs[0]!.request,
+      application: runs[0]!.application, request: runs[0]!.request, model: runs[0]!.model ?? "",
       runs: runs.length, completed: done.length, overLimit: over, other: runs.length - done.length - over,
       creditsCharged: sum(runs.map((r) => r.charged)),
       cost: costs.length ? { total: sum(costs), average: sum(costs) / costs.length, median: quantile(costs, 0.5), p90: quantile(costs, 0.9), max: costs.at(-1)! } : null,
@@ -121,5 +123,5 @@ export function summarizeRuns(filter: RunFilter, last?: number): RunSummary[] {
       modelCalls: calls.length ? { average: sum(calls) / calls.length, max: Math.max(...calls) } : null,
     });
   }
-  return out.sort((a, b) => a.application.localeCompare(b.application) || a.request.localeCompare(b.request));
+  return out.sort((a, b) => a.application.localeCompare(b.application) || a.request.localeCompare(b.request) || a.model.localeCompare(b.model));
 }

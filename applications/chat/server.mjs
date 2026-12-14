@@ -163,8 +163,11 @@ async function ccaas(key, method, path, body) {
       method,
       headers: { Authorization: `Bearer ${key}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      // A task waits for the model; everything else answers at once.
+      signal: AbortSignal.timeout(path === "/tasks" ? 600_000 : 15_000),
     });
-  } catch {
+  } catch (err) {
+    console.error(`CCaaS did not answer ${method} ${path.split("?")[0]}: ${err.name}`);
     throw new Refusal(502, "The chat service cannot be reached right now.", "ccaas_unreachable");
   }
   const data = await res.json().catch(() => ({}));
@@ -361,6 +364,11 @@ function page(res, path) {
 
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
+  // One line per call of the API, so that "nothing happened" can be looked up.
+  if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health") {
+    const began = Date.now();
+    res.on("close", () => console.log(`${new Date().toISOString()} ${req.method} ${url.pathname} ${res.writableFinished ? res.statusCode : "gone"} ${Date.now() - began}ms`));
+  }
   const handle = async () => {
     if (url.pathname.startsWith("/api/")) return api(req, res, url);
     if (req.method !== "GET" && req.method !== "HEAD") throw new Refusal(405, "method not allowed", "method_not_allowed");

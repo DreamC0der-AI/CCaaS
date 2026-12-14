@@ -55,6 +55,10 @@ input:focus, textarea:focus { border-color: var(--accent); }
 .shop::backdrop { background: rgba(0, 0, 0, .45); }
 .packs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .pack { display: grid; gap: 2px; padding: 14px 8px; text-align: center; }
+.pack .pay-word { margin-top: 6px; font-size: 12.5px; font-weight: 500; color: var(--accent); }
+.shop-note { min-height: 22px; font-size: 13.5px; color: var(--muted); }
+.shop-note.ok { color: var(--accent); font-weight: 500; }
+.shop-note.error { color: var(--danger); font-weight: 500; }
 .orders { display: grid; gap: 4px; max-height: 180px; overflow-y: auto; }
 .order { display: flex; gap: 10px; align-items: center; font-size: 13.5px; }
 .order span:first-child { flex: 1; }

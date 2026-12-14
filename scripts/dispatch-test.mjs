@@ -46,15 +46,16 @@ const OTHER_MODEL = "gemini-not-served-yet";
 const FAKE_MODEL = `dispatch-test-model-${run}`;
 const MANY = "Use the Bash tool six times, one call after the other and never two in one step: run `echo 1`, then `echo 2`, and so on up to `echo 6`. Then reply with exactly: done";
 const definition = {
-  domain: ["*"], models: [model, OTHER_MODEL],
+  domain: ["*"],
   requests: {
-    "open": { credit: 1 },
-    "no-tools": { credit: 1, tools: [] },
-    "shell": { credit: 1, tools: ["Bash"] },
-    "team": { credit: 1, subAgents: true },
-    "two-calls": { credit: 5, tools: ["Bash"], limits: { modelCalls: 2 } },
-    "tiny-budget": { credit: 5, tools: ["Bash"], limits: { costUsd: 0.000001 } },
-    "three-seconds": { credit: 5, tools: ["Bash"], limits: { minutes: 0.05 } },
+    "open": { credit: 1, model },
+    "elsewhere": { credit: 1, model: OTHER_MODEL },
+    "no-tools": { credit: 1, model, tools: [] },
+    "shell": { credit: 1, model, tools: ["Bash"] },
+    "team": { credit: 1, model, subAgents: true },
+    "two-calls": { credit: 5, model, tools: ["Bash"], limits: { modelCalls: 2 } },
+    "tiny-budget": { credit: 5, model, tools: ["Bash"], limits: { costUsd: 0.000001 } },
+    "three-seconds": { credit: 5, model, tools: ["Bash"], limits: { minutes: 0.05 } },
   },
 };
 const made = { apps: new Set(), sessions: new Set(), prices: new Set() };
@@ -98,7 +99,7 @@ try {
 
   r = await call("GET", "/prices", { token: key });
   check("an application's key cannot see the price table: 403 owner_required", refused(r, 403, "owner_required"), r);
-  r = await task("open", "hi", { model: OTHER_MODEL });
+  r = await task("elsewhere", "hi");
   check("a model no backend serves yet: 501 no_backend, nothing charged", refused(r, 501, "no_backend") && (await left()) === 1000, [r.status, r.body, await left()]);
 
   section("A request gets its listed tools, and sub-agents only when allowed");
@@ -161,7 +162,9 @@ try {
   console.error(err);
 } finally {
   for (const id of made.sessions) await call("DELETE", `/sessions/${id}`).catch(() => {});
+  // The test leaves nothing behind: its applications, then their credit, ledger and runs.
   for (const name of made.apps) await call("DELETE", `/applications/${name}`).catch(() => {});
+  for (const name of made.apps) await call("DELETE", `/records/${name}`).catch(() => {});
   for (const m of made.prices) await call("DELETE", `/prices/${m}`).catch(() => {});
 }
 console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  - ${failures.join("\n  - ")}` : ""}`);

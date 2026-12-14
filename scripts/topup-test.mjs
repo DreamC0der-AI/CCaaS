@@ -132,9 +132,24 @@ try {
   await call("DELETE", `/applications/${B}`);
   r = await call("GET", "/whoami", { token: ofB });
   check("deleting an application ends its top-up key", r.status === 401, r);
+
+  // The records of a deleted application can be removed; a registered one's cannot.
+  r = await call("DELETE", `/records/${A}`);
+  check("DELETE /records of a registered application: 409", r.status === 409 && r.body.code === "application_registered", r);
+  r = await call("GET", "/records");
+  check("GET /records lists B, deleted, with its records", r.status === 200 && r.body.applications.some((a) => a.name === B && !a.registered), r);
+  r = await call("DELETE", `/records/${B}`);
+  check("DELETE /records of a deleted application removes its credit and ledger", r.status === 200 && r.body.removed.balances >= 1 && r.body.removed.ledger >= 1, r);
+  r = await call("GET", `/quotas/ledger?application=${B}`);
+  check("its ledger is empty afterwards", r.status === 200 && r.body.entries.length === 0, r);
+  r = await call("DELETE", `/records/${B}`);
+  check("again: 404", r.status === 404, r);
 } finally {
+  // The test leaves nothing behind: its applications, then their credit, ledger and runs.
   await call("DELETE", `/applications/${A}`);
   await call("DELETE", `/applications/${B}`);
+  await call("DELETE", `/records/${A}`).catch(() => {});
+  await call("DELETE", `/records/${B}`).catch(() => {});
 }
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

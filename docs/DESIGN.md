@@ -79,16 +79,16 @@ An application is one of your programs. You register it once, with the owner tok
   "name": "bazi",
   "title": "BaZi fortune telling",
   "domain": ["172.16.0.0/12"],            // local use: IP addresses. Deployed: ["bazi.example.com"]
-  "models": ["claude-haiku-5-5", "claude-fable-5-2"],   // allowed models; the first is the default
   "requests": {                           // allowed requests
     "reading": {
-      "credit": 12,                       // the price of one call
+      "credit": 12,                       // the price of one call, in the application's credit ($bazi)
+      "model": "claude-haiku-5-5",        // the model it always runs on; another model is another request
       "systemPrompt": "Each request is a birth time. Reply with the reading as JSON.",
       "tools": ["Read", "Write", "WebSearch"],   // what the agent may use; nothing else
       "subAgents": false,
       "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }
     },
-    "followup": { "credit": 2, "tools": [], "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 1 } }
+    "followup": { "credit": 2, "model": "claude-haiku-5-5", "tools": [], "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 1 } }
   }
 }
 ```

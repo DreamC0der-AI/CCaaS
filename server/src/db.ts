@@ -114,6 +114,8 @@ export function closeDb(): void { handle?.close(); handle = undefined; }
 // ---------- balances and the ledger ----------
 
 export interface LedgerEntry {
+  /** Its place in the ledger: larger is later. */
+  id?: number;
   ts: string;
   /** topup: the owner changed the balance. spent: a request finished well. returned: it did not, nothing was charged. refused: there was too little credit. */
   kind: "topup" | "spent" | "returned" | "refused";
@@ -159,6 +161,54 @@ export function listBalances(application?: string, userToken?: string): { applic
 }
 
 /**
+ * Removes every record of an application: its balances, its ledger lines and its runs.
+ * The ledger is otherwise never changed; this is for an application that was deleted
+ * and whose records are not wanted, such as one a test made. The caller checks that the
+ * application is not registered.
+ */
+export function forgetApplication(application: string): { balances: number; ledger: number; runs: number } {
+  return transaction((db) => ({
+    balances: Number(db.prepare("DELETE FROM balances WHERE application = ?").run(application).changes),
+    ledger: Number(db.prepare("DELETE FROM ledger WHERE application = ?").run(application).changes),
+    runs: Number(db.prepare("DELETE FROM runs WHERE application = ?").run(application).changes),
+  }));
+}
+
+/** The applications that have any record: a balance, a ledger line or a run. */
+export function applicationsWithRecords(): string[] {
+  const rows = open().prepare("SELECT application FROM balances UNION SELECT application FROM ledger UNION SELECT application FROM runs ORDER BY 1").all();
+  return rows.map((r) => String(r.application));
+}
+
+export type BalanceOrder = "recent" | "most" | "least" | "token";
+
+/**
+ * One page of balances, for a list that may be long: narrowed to an application and to
+ * user tokens that contain `search`, in the order asked for. `total` and `sum` count the
+ * whole list, not only the page.
+ */
+export function pageOfBalances(filter: { application?: string; applications?: string[]; search?: string }, order: BalanceOrder, limit: number, offset: number):
+  { rows: { application: string; userToken: string; balance: number; updatedAt: string }[]; total: number; sum: number; byApplication: { application: string; users: number; balance: number }[] } {
+  const where: string[] = [];
+  const values: SQLInputValue[] = [];
+  if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
+  if (filter.applications !== undefined) { where.push(`application IN (${filter.applications.map(() => "?").join(",") || "NULL"})`); values.push(...filter.applications); }
+  if (filter.search) { where.push("instr(lower(user_token), lower(?)) > 0"); values.push(filter.search); }
+  const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const by = { recent: "updated_at DESC", most: "balance DESC", least: "balance ASC", token: "user_token" }[order];
+  const db = open();
+  const count = db.prepare(`SELECT count(*) AS n, coalesce(sum(balance), 0) AS s FROM balances ${w}`).get(...values) as { n: number; s: number };
+  const rows = db.prepare(`SELECT application, user_token, balance, updated_at FROM balances ${w} ORDER BY ${by}, application, user_token LIMIT ? OFFSET ?`).all(...values, limit, offset);
+  return {
+    rows: rows.map((r) => ({ application: String(r.application), userToken: String(r.user_token), balance: Number(r.balance), updatedAt: String(r.updated_at) })),
+    total: Number(count.n), sum: Number(count.s),
+    // Each application counts in its own credits: sums are only meaningful per application.
+    byApplication: db.prepare(`SELECT application, count(*) AS n, coalesce(sum(balance), 0) AS s FROM balances ${w} GROUP BY application ORDER BY application`).all(...values)
+      .map((r) => ({ application: String(r.application), users: Number(r.n), balance: Number(r.s) })),
+  };
+}
+
+/**
  * Changes a balance by `credits` (0 for a line that only records) and writes the ledger
  * line for it, in one transaction. `allowed` sees the balance as it is inside the
  * transaction and throws to refuse the change. Returns the balance afterwards.
@@ -186,18 +236,21 @@ export function changeBalance(entry: Omit<LedgerEntry, "ts" | "balance">, allowe
 }
 
 /** The newest ledger lines first, of one application or user token or of all. */
-export function readLedger(filter: { application?: string; userToken?: string }, limit: number): LedgerEntry[] {
+export function readLedger(filter: { application?: string; applications?: string[]; userToken?: string; search?: string; before?: number }, limit: number): LedgerEntry[] {
   const where: string[] = [];
   const values: SQLInputValue[] = [];
+  if (filter.applications !== undefined) { where.push(`application IN (${filter.applications.map(() => "?").join(",") || "NULL"})`); values.push(...filter.applications); }
   if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
   if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
+  if (filter.search) { where.push("instr(lower(user_token), lower(?)) > 0"); values.push(filter.search); }
+  if (filter.before !== undefined) { where.push("id < ?"); values.push(filter.before); }
   const rows = open().prepare(`SELECT * FROM ledger ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...values, limit);
   return rows.map(ledgerEntry);
 }
 
 function ledgerEntry(r: Record<string, unknown>): LedgerEntry {
   {
-    const entry: LedgerEntry = { ts: String(r.ts), kind: r.kind as LedgerEntry["kind"], application: String(r.application), userToken: String(r.user_token), credits: Number(r.credits), balance: Number(r.balance) };
+    const entry: LedgerEntry = { id: Number(r.id), ts: String(r.ts), kind: r.kind as LedgerEntry["kind"], application: String(r.application), userToken: String(r.user_token), credits: Number(r.credits), balance: Number(r.balance) };
     if (r.source !== null) entry.source = String(r.source);
     if (r.note !== null) entry.note = String(r.note);
     if (r.request !== null) entry.request = String(r.request);
@@ -241,13 +294,14 @@ export function insertRun(run: StoredRun): void {
   open().prepare(INSERT_RUN).run(...runValues(run));
 }
 
-export interface RunFilter { application?: string; request?: string; userToken?: string }
+export interface RunFilter { application?: string; applications?: string[]; request?: string; userToken?: string }
 
 /** The newest runs first, up to `limit` of them (all when it is left out). */
 export function selectRuns(filter: RunFilter, limit?: number): StoredRun[] {
   const where: string[] = [];
   const values: SQLInputValue[] = [];
   if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
+  if (filter.applications !== undefined) { where.push(`application IN (${filter.applications.map(() => "?").join(",") || "NULL"})`); values.push(...filter.applications); }
   if (filter.request !== undefined) { where.push("request = ?"); values.push(filter.request); }
   if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
   const rows = open().prepare(`SELECT * FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC ${limit === undefined ? "" : "LIMIT ?"}`)

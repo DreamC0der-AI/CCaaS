@@ -173,9 +173,8 @@ the program in a file, for example `bazi.json`:
 {
   "name": "bazi",
   "domain": ["172.16.0.0/12"],
-  "models": ["claude-haiku-5-5"],
   "requests": {
-    "reading": { "credit": 5, "systemPrompt": "Each request is a birth time. Reply with the reading as JSON." }
+    "reading": { "credit": 5, "model": "claude-haiku-5-5", "systemPrompt": "Each request is a birth time. Reply with the reading as JSON." }
   }
 }
 ```

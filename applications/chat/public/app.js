@@ -8,7 +8,8 @@ async function api(method, path, body) {
     method,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+    signal: AbortSignal.timeout(path.endsWith("/messages") ? 300000 : 30000),
+  }).catch((err) => { throw new Error(err.name === "TimeoutError" ? "The server did not answer in time." : "The server cannot be reached."); });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !["/login", "/signup"].includes(path)) showDoor();
   if (!res.ok) throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { status: res.status, code: data.code });
@@ -116,7 +117,7 @@ $("composer").addEventListener("submit", async (e) => {
       waiting.remove();
       input.value = text;
       note(err.message);
-      if (err.code === "no_credit") void openShop();
+      if (err.code === "no_credit") void openShop().catch(() => {});
     }
   } catch (err) { note(err.message); }
   finally { sending = false; $("send").disabled = false; }
@@ -126,60 +127,60 @@ $("text").addEventListener("keydown", (e) => {
 });
 
 // ----- buying credits (simulated) -----
-let order;
+// One click pays: choosing a pack makes an order and pays it. An order that was made
+// but not paid (the page was closed, or the payment failed) can be paid from the list.
+let paying = false;
+function shopNote(text, kind) {
+  const n = $("shop-note");
+  n.textContent = text ?? "";
+  n.className = `shop-note${kind ? ` ${kind}` : ""}`;
+}
+async function pay(make) {
+  if (paying) return;
+  paying = true;
+  for (const b of $("shop").querySelectorAll(".pack, .order button")) b.disabled = true;
+  shopNote("Paying…");
+  try {
+    const order = await make();
+    const r = await api("POST", `/orders/${order.id}/pay`, {});
+    showCredits(r.credits);
+    shopNote(r.added ? `Paid. ${r.added} credits were added: you now have ${r.credits}.` : `This order was paid already. You have ${r.credits} credits.`, "ok");
+    note("");
+  } catch (err) {
+    shopNote(`The payment did not go through: ${err.message}`, "error");
+  } finally {
+    paying = false;
+    for (const b of $("shop").querySelectorAll(".pack")) b.disabled = false;
+    await showOrders().catch(() => {});
+  }
+}
 async function showOrders() {
   const { orders } = await api("GET", "/orders");
   $("orders").replaceChildren(...(orders.length ? orders.map((o) => {
     const row = el("div", "order");
     row.append(el("span", undefined, `${o.credits} credits, ${o.price}`), el("span", "muted small", new Date(o.createdAt).toLocaleString()), el("span", o.status === "paid" ? "ok" : "muted", o.status === "paid" ? "paid" : "not paid"));
     if (o.status !== "paid") {
-      const resume = el("button", undefined, "Pay");
-      resume.addEventListener("click", () => checkout(o));
-      row.append(resume);
+      const again = el("button", undefined, "Pay");
+      again.addEventListener("click", () => void pay(async () => o));
+      row.append(again);
     }
     return row;
   }) : [el("div", "muted small", "None yet.")]));
 }
-function checkout(o) {
-  order = o;
-  $("packs").hidden = true;
-  $("checkout").hidden = false;
-  $("checkout-text").textContent = `${o.credits} credits for ${o.price}.`;
-  $("shop-note").textContent = "";
-}
-function backToPacks() { order = undefined; $("packs").hidden = false; $("checkout").hidden = true; }
 async function openShop() {
   const me = await refreshMe();
-  backToPacks();
-  $("shop-note").textContent = "";
+  shopNote("");
   $("packs").replaceChildren(...me.packs.map((p) => {
     const b = el("button", "pack");
-    b.append(el("strong", undefined, `${p.credits} credits`), el("span", "muted", p.price));
-    b.addEventListener("click", async () => {
-      try { checkout((await api("POST", "/orders", { pack: p.id })).order); void showOrders(); }
-      catch (err) { $("shop-note").textContent = err.message; }
-    });
+    b.append(el("strong", undefined, `${p.credits} credits`), el("span", "muted", p.price), el("span", "pay-word", "Pay (simulated)"));
+    b.addEventListener("click", () => void pay(async () => (await api("POST", "/orders", { pack: p.id })).order));
     return b;
   }));
   await showOrders();
   if (!$("shop").open) $("shop").showModal();
 }
-$("buy").addEventListener("click", () => void openShop());
-$("cancel-pay").addEventListener("click", backToPacks);
+$("buy").addEventListener("click", () => void openShop().catch((err) => note(err.message)));
 $("shop-close").addEventListener("click", () => $("shop").close());
-$("pay").addEventListener("click", async () => {
-  if (!order) return;
-  $("pay").disabled = true;
-  try {
-    const r = await api("POST", `/orders/${order.id}/pay`, {});
-    showCredits(r.credits);
-    $("shop-note").textContent = r.added ? `Paid. ${r.added} credits were added: you now have ${r.credits}.` : `This order was paid already. You have ${r.credits} credits.`;
-    backToPacks();
-    note("");
-    await showOrders();
-  } catch (err) { $("shop-note").textContent = err.message; }
-  finally { $("pay").disabled = false; }
-});
 
 // ----- start -----
 async function start() {

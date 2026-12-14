@@ -27,8 +27,13 @@ export interface RequestDef {
   credit: number;
   /** How the request is treated and its reply shaped. The caller cannot send one of its own. */
   systemPrompt?: string;
-  /** The model when the caller names none. Unset: the application's first model. */
-  model?: string;
+  /**
+   * The model this request always runs on. A caller cannot choose another: a request that
+   * should run on another model is another request (for example chat-opus-5-5). Every
+   * request has one; definitions written before this was required get the application's
+   * first model.
+   */
+  model: string;
   /** The tools the agent may use. Unset: not restricted yet. */
   tools?: string[];
   subAgents?: boolean;
@@ -47,8 +52,14 @@ export interface Application {
   title?: string;
   /** Where calls may come from: IP addresses, address ranges (10.0.0.0/8), domain names, or "*" for anywhere. */
   domain: string[];
-  /** The models the application may use. The first is its default. */
+  /** The models of its requests, each once. Kept from the definition of each request. */
   models: string[];
+  /**
+   * What one of this application's credits is worth in US dollars, set by the owner. With
+   * it the console shows a request's cost in the application's credits ($name) next to
+   * its price. Kept apart from the definition, also for an application defined by a file.
+   */
+  creditUsd?: number;
   requests: Record<string, RequestDef>;
   enabled: boolean;
   /** The client token that is this application's key. */
@@ -87,6 +98,8 @@ function load(): Application[] {
       try { parsed = JSON.parse(text); } catch { /* reported below */ }
       if (!Array.isArray(parsed)) throw new RegistryError(500, `${file()} cannot be read: it is the application registry. Restore it or remove it.`, "registry_unavailable");
       apps = parsed as Application[];
+      // Definitions from before a request had to name its model: it gets the first one.
+      for (const app of apps) for (const def of Object.values(app.requests ?? {})) if (!def.model) def.model = app.models?.[0] ?? "";
     }
   }
   return apps;
@@ -150,9 +163,11 @@ function checkedDomain(v: unknown): string[] {
   }))];
 }
 
-function checkedModels(v: unknown): string[] {
+/** `models` is no longer needed: a definition that still has it gives its first to requests that name none. */
+function checkedModels(v: unknown): string[] | undefined {
+  if (v === undefined || v === null) return undefined;
   if (!Array.isArray(v) || !v.length || v.length > 50 || v.some((m) => typeof m !== "string" || !MODEL.test(m))) {
-    throw bad("models is required: a list of model ids, the default first");
+    throw bad("models, when given, is a list of model ids; each request names its own model");
   }
   return [...new Set(v as string[])];
 }
@@ -163,21 +178,20 @@ const positive = (v: unknown, what: string, whole: boolean): number | undefined 
   return v;
 };
 
-function checkedRequest(name: string, v: unknown, models: string[]): RequestDef {
+function checkedRequest(name: string, v: unknown, models: string[] | undefined): RequestDef {
   const at = `requests.${name}`;
   if (!isObject(v)) throw bad(`${at} must be an object`);
   const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "limits", "input", "text"];
   const extra = Object.keys(v).find((k) => !known.includes(k));
   if (extra) throw bad(`${at}.${extra} is not a setting of a request (${known.join(", ")})`);
   if (typeof v.credit !== "number" || !Number.isInteger(v.credit) || v.credit < 0 || v.credit > 1_000_000) throw bad(`${at}.credit is required: the price of one call, a whole number from 0`);
-  const def: RequestDef = { credit: v.credit };
+  const model = v.model ?? models?.[0];
+  if (typeof model !== "string" || !MODEL.test(model)) throw bad(`${at}.model is required: the model this request always runs on. A request for another model is another request`);
+  if (models && !models.includes(model)) throw bad(`${at}.model must be one of the models listed in models`);
+  const def: RequestDef = { credit: v.credit, model };
   if (v.systemPrompt !== undefined && v.systemPrompt !== null) {
     if (typeof v.systemPrompt !== "string" || v.systemPrompt.length > 20_000) throw bad(`${at}.systemPrompt must be text of up to 20000 characters`);
     if (v.systemPrompt.trim()) def.systemPrompt = v.systemPrompt.trim();
-  }
-  if (v.model !== undefined && v.model !== null) {
-    if (typeof v.model !== "string" || !models.includes(v.model)) throw bad(`${at}.model must be one of the application's models`);
-    def.model = v.model;
   }
   if (v.tools !== undefined && v.tools !== null) {
     if (!Array.isArray(v.tools) || v.tools.length > 100 || v.tools.some((t) => typeof t !== "string" || !/^[\w.()*:\- ]{1,200}$/.test(t))) throw bad(`${at}.tools must be a list of tool names`);
@@ -219,13 +233,14 @@ function checkedDefinition(body: Record<string, unknown>): Definition {
   if (extra) throw bad(`${extra} is not a setting of an application (${known.join(", ")})`);
   if (body.title !== undefined && body.title !== null && (typeof body.title !== "string" || body.title.length > 120)) throw bad("title must be text of up to 120 characters");
   if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw bad("enabled must be true or false");
-  const models = checkedModels(body.models);
+  const listed = checkedModels(body.models);
   if (!isObject(body.requests) || !Object.keys(body.requests).length || Object.keys(body.requests).length > 100) throw bad("requests is required: at least one request, by name");
   const requests: Record<string, RequestDef> = {};
   for (const [name, def] of Object.entries(body.requests)) {
     if (!NAME.test(name)) throw bad(`requests: ${JSON.stringify(name)} is not a name (small letters, digits, . _ -)`);
-    requests[name] = checkedRequest(name, def, models);
+    requests[name] = checkedRequest(name, def, listed);
   }
+  const models = [...new Set(Object.values(requests).map((r) => r.model))];
   return {
     title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined,
     domain: checkedDomain(body.domain), models, requests, enabled: body.enabled !== false,
@@ -257,6 +272,17 @@ export function replaceApplication(name: string, body: Record<string, unknown>):
   if (app.source === "file") throw fromFile(app);
   if (body.name !== undefined && body.name !== name) throw bad("an application's name cannot be changed");
   Object.assign(app, checkedDefinition(body), { updatedAt: new Date().toISOString() });
+  save();
+  return app;
+}
+
+/** Sets what one credit of the application is worth in US dollars, or clears it. */
+export function setCreditRate(name: string, usd: number | undefined): Application {
+  const app = getApplication(name);
+  if (!app) throw new RegistryError(404, "no such application", "application_not_found");
+  if (usd !== undefined && (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0 || usd > 1_000_000)) throw bad("creditUsd must be a number of dollars above 0, or null to clear it");
+  if (usd === undefined) delete app.creditUsd; else app.creditUsd = usd;
+  app.updatedAt = new Date().toISOString();
   save();
   return app;
 }
@@ -348,7 +374,7 @@ export function syncApplicationFiles(dir: string, setKey: (name: string, key: st
         throw err;
       }
       // The top-up key is made by the owner, not written in the file: it stays with the application.
-      const next = { ...def, tokenId, source: "file" as const, ...(have?.topupTokenId ? { topupTokenId: have.topupTokenId } : {}) };
+      const next = { ...def, tokenId, source: "file" as const, ...(have?.topupTokenId ? { topupTokenId: have.topupTokenId } : {}), ...(have?.creditUsd ? { creditUsd: have.creditUsd } : {}) };
       if (!have) {
         list.push({ name, ...next, createdAt: now, updatedAt: now });
         dirty = true;

@@ -43,13 +43,9 @@
 
   <dialog id="shop" class="card shop">
     <h2>Buy credits</h2>
-    <p class="muted">This payment is simulated. No money moves and no card is asked for.</p>
+    <p class="muted">Choose a pack to pay for it. This payment is simulated: no money moves and no card is asked for.</p>
     <div id="packs" class="packs"></div>
-    <div id="checkout" hidden>
-      <p id="checkout-text"></p>
-      <div class="row"><button id="pay" class="primary">Pay (simulated)</button><button id="cancel-pay">Back</button></div>
-    </div>
-    <p id="shop-note" class="muted small"></p>
+    <p id="shop-note" class="shop-note" role="status"></p>
     <h3>Your orders</h3>
     <div id="orders" class="orders"></div>
     <div class="row end"><button id="shop-close">Close</button></div>

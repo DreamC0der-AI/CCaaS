@@ -8,16 +8,17 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, setClientTokenSecret,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
+import { applicationsWithRecords, forgetApplication } from "./db.js";
 import { backendFor, listBackends, readRuns, recordRun, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
-import { listQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
+import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  givenKey, keyVariable, originIsRegistered, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  givenKey, keyVariable, originIsRegistered, setCreditRate, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
   type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
@@ -398,6 +399,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       // The key is shown this once; only its hash is kept.
       return json(res, 201, { application, key });
     }
+    if (parts[2] && parts[3] === "credit-rate" && parts.length === 4 && req.method === "PUT") {
+      // What one credit of the application is worth in dollars: an owner's setting, kept
+      // also for an application defined by a file.
+      if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can set a credit rate", "owner_required");
+      const body = await readJson(req);
+      const usd = body.creditUsd === null ? undefined : body.creditUsd;
+      return json(res, 200, { application: setCreditRate(decodeURIComponent(parts[2]), usd as number | undefined) });
+    }
     if (parts[2] && parts[3] === "topup-key" && parts.length === 4) {
       // The key the application's server uses to add credit after it took a payment.
       // Making one again replaces the one before, which stops working.
@@ -472,10 +481,21 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (who.kind !== "owner" && !ownApp) throw new HttpError(403, "only the owner's login can manage quotas", "owner_required");
     const application = ownApp ? ownApp.name : url.searchParams.get("application") ?? undefined;
     const userToken = url.searchParams.get("userToken") ?? undefined;
-    if (route === "GET /quotas") return json(res, 200, { quotas: listQuotas(application, userToken) });
+    const search = url.searchParams.get("search")?.trim().slice(0, 200) || undefined;
+    // ?registered=1 leaves out the credit of applications that were deleted: it stays on record.
+    const applications = url.searchParams.get("registered") === "1" && application === undefined ? listApplications().map((a) => a.name) : undefined;
+    const whole = (name: string) => { const v = url.searchParams.get(name); if (v === null) return undefined; const n = Number.parseInt(v, 10); return Number.isSafeInteger(n) && n >= 0 ? n : undefined; };
+    if (route === "GET /quotas") {
+      // With ?limit= the answer is one page of a list that may be long, with its total.
+      const limit = whole("limit");
+      if (limit === undefined || userToken !== undefined) return json(res, 200, { quotas: listQuotas(application, userToken) });
+      const sort = url.searchParams.get("sort") ?? "recent";
+      if (!["recent", "most", "least", "token"].includes(sort)) throw new HttpError(400, "sort is recent, most, least or token", "invalid_sort");
+      return json(res, 200, pageOfQuotas({ application, applications, search }, sort as "recent", Math.min(Math.max(limit, 1), 200), whole("offset") ?? 0));
+    }
     if (route === "GET /quotas/ledger") {
-      const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get("limit") ?? "", 10) || 100, 1), 1000);
-      return json(res, 200, { entries: readLedger({ application, userToken }, limit) });
+      const limit = Math.min(Math.max(whole("limit") || 100, 1), 1000);
+      return json(res, 200, { entries: readLedger({ application, applications, userToken, search, before: whole("before") }, limit) });
     }
     if (route === "POST /quotas") {
       if (who.kind !== "owner" && !topupOf) throw new HttpError(403, "only the owner's login or the application's top-up key can top up", "owner_required");
@@ -517,10 +537,27 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     }
     throw new HttpError(404, "not found");
   }
+  // The records of applications that were deleted: their credit, ledger lines and runs stay
+  // until the owner removes them here.
+  if (parts[1] === "records") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can remove records", "owner_required");
+    const registered = new Set(listApplications().map((a) => a.name));
+    if (route === "GET /records") return json(res, 200, { applications: applicationsWithRecords().map((name) => ({ name, registered: registered.has(name) })) });
+    if (parts.length === 3 && req.method === "DELETE") {
+      const name = decodeURIComponent(parts[2]!);
+      if (registered.has(name)) throw new HttpError(409, `${name} is registered: delete the application first`, "application_registered");
+      const removed = forgetApplication(name);
+      if (!removed.balances && !removed.ledger && !removed.runs) throw new HttpError(404, `no records of ${name}`, "not_found");
+      return json(res, 200, { application: name, removed });
+    }
+    throw new HttpError(404, "not found");
+  }
   if (parts[1] === "runs") {
     if (who.kind !== "owner" && !keyOf) throw new HttpError(403, "only the owner's login can see the record of runs", "owner_required");
     const filter = {
       application: keyOf ? keyOf.name : url.searchParams.get("application") ?? undefined,
+      // ?registered=1 leaves out the runs of applications that were deleted.
+      applications: !keyOf && url.searchParams.get("registered") === "1" && !url.searchParams.get("application") ? listApplications().map((a) => a.name) : undefined,
       request: url.searchParams.get("request") ?? undefined,
       userToken: url.searchParams.get("userToken") ?? undefined,
     };
@@ -651,8 +688,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (!requestName || !def) {
         throw new HttpError(403, `${requestName ? `${requestName.slice(0, 60)} is not a request of the application ${app.name}` : "request is required"}; its requests are: ${Object.keys(app.requests).join(", ")}`, "request_not_allowed");
       }
-      const model = ("model" in body ? checkedModel(body.model) : undefined) ?? def.model ?? app.models[0]!;
-      if (!app.models.includes(model)) throw new HttpError(403, `the application ${app.name} may not use the model ${model}; its models are: ${app.models.join(", ")}`, "model_not_allowed");
+      // A request always runs on its own model; a call may name it, but not another.
+      const model = def.model;
+      const asked = "model" in body ? checkedModel(body.model) : undefined;
+      if (asked && asked !== model) throw new HttpError(400, `the request ${requestName} always runs on ${model}. A request for another model is another request in the application's definition`, "model_fixed");
       // The dispatch manager: the model decides which backend runs the request.
       const backend = backendFor(model);
       if (!backend) throw new HttpError(501, `no backend serves the model ${model} yet; the backends are: ${listBackends().map((b) => b.name).join(", ")}`, "no_backend");
