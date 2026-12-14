@@ -108,7 +108,7 @@ export async function homePage(query: URLSearchParams): Promise<Node[]> {
 // Kept next to the home page: the form for a new application is the other way in.
 export async function newAppPage(): Promise<Node[]> {
   const prices = await get.prices();
-  const name = textInput("", "for example bazi");
+  const name = textInput("", "for example chat-demo");
   const title = textInput("", "optional");
   const domain = textInput("172.16.0.0/12");
   const request = textInput("", "for example reading");

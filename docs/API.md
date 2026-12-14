@@ -197,18 +197,18 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
 ```jsonc
 // Application
 {
-  "name": "bazi",                    // 1 to 40 small letters, digits or . _ - ; cannot be changed
-  "title": "BaZi fortune telling",   // optional
+  "name": "chat-demo",                    // 1 to 40 small letters, digits or . _ - ; cannot be changed
+  "title": "Chat demo",   // optional
   "domain": ["172.16.0.0/12"],       // where calls may come from; see below
   "requests": {                      // the requests it may make, by name
-    "reading": {
-      "credit": 5,                   // required: the price of one call in the application's credit ($bazi), a whole number from 0
+    "chat": {
+      "credit": 5,                   // required: the price of one call in the application's credit ($chat-demo), a whole number from 0
       "model": "claude-haiku-5-5",   // required: the model the request always runs on
       "systemPrompt": "…",           // optional: how the request is treated and its reply shaped
       "tools": ["Read", "Write"],    // optional: the tools the agent may use
       "subAgents": false,            // optional
       "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 },  // optional
-      "input": { "type": "object", "required": ["birth"], "properties": { "birth": { "type": "string" } } },
+      "input": { "type": "object", "required": ["message"], "properties": { "message": { "type": "string" } } },
                                      // optional: the format of the call's input; see "The format of a request"
       "text": false                  // optional, with "input": the call may not carry free text
     }
@@ -221,7 +221,7 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
 }
 ```
 
-Each application counts in a credit of its own, written `$` and its name (`$bazi`,
+Each application counts in a credit of its own, written `$` and its name (`$chat-demo`,
 `$chat-demo`): the quota manager keeps one application's credit apart from another's, and
 the console never adds them up. `credit` is what the [quota manager](#quotas) charges for
 one call, in that credit.
@@ -264,7 +264,7 @@ of the list is one of:
 
 - an IP address (`203.0.113.7`) or an address range (`10.0.0.0/8`): the call must
   arrive from it;
-- a domain name (`bazi.example.com`, without `http://` and without a port): the call
+- a domain name (`chat.example.com`, without `http://` and without a port): the call
   must come from a browser page of that domain (its `Origin`), or arrive from an
   address the name points to. Pages of a registered domain may also call the API from
   the browser, as if their origin were in [`CCAAS_CORS_ORIGINS`](#other-origins-cors);
@@ -289,7 +289,7 @@ reading ones included, as does `403 application_disabled` while it is switched o
 
 A request may say what its `input` must look like. A call to `POST /tasks` whose input
 does not fit is refused with `400 invalid_input` before a task exists and before any
-credit is set aside; the message names the field (`input.birth is required`,
+credit is set aside; the message names the field (`input.message is required`,
 `input.tags[1] must be string, and is number`). Without `input` in the definition,
 any JSON is taken as before.
 
@@ -376,14 +376,14 @@ How a request is charged:
 
 ```jsonc
 // Quota
-{ "application": "bazi", "userToken": "u-48213",
+{ "application": "chat-demo", "userToken": "u-48213",
   "balance": 12,     // credit the user has
   "reserved": 5,     // of it, set aside for requests that are running or waiting
   "available": 7 }   // what a new request can use
 
 // 402 quota_exceeded
-{ "error": "not enough credit: reading costs 5, and this user has 2 left", "code": "quota_exceeded",
-  "price": 5, "application": "bazi", "userToken": "u-48213", "balance": 2, "reserved": 0, "available": 2 }
+{ "error": "not enough credit: chat costs 5, and this user has 2 left", "code": "quota_exceeded",
+  "price": 5, "application": "chat-demo", "userToken": "u-48213", "balance": 2, "reserved": 0, "available": 2 }
 ```
 
 | Call | Body | Result |
@@ -421,10 +421,10 @@ The ledger has one line for everything that changes or tries a balance:
 ```jsonc
 // Entry
 { "ts": "…", "kind": "spent",        // topup | spent | returned | refused
-  "application": "bazi", "userToken": "u-48213",
+  "application": "chat-demo", "userToken": "u-48213",
   "credits": -5,                      // how the balance changed: above 0 for a top-up, below for spending, 0 otherwise
   "balance": 7,                       // the balance after this line
-  "request": "reading", "trackId": "bazi-2026-000123",   // on spent, returned and refused
+  "request": "chat", "trackId": "chat-2026-000123",   // on spent, returned and refused
   "price": 5, "outcome": "failed",    // on returned (how the request ended) and refused
   "source": "manual", "note": "…" }   // on topup
 ```
@@ -519,14 +519,14 @@ settled.
 
 ```jsonc
 // Run
-{ "ts": "…", "application": "bazi", "request": "reading", "userToken": "u-48213", "trackId": "bazi-2026-000123",
+{ "ts": "…", "application": "chat-demo", "request": "chat", "userToken": "u-48213", "trackId": "chat-2026-000123",
   "sessionId": "8c1f…", "model": "claude-haiku-5-5", "backend": "claude-code",
   "outcome": "completed",          // or failed, interrupted, timed_out, over_limit, deleted, not_started
   "overLimit": "…",                // which limit stopped it, on over_limit
   "durationMs": 5210, "credit": 5, "charged": 5, "cost": { … } }
 
 // Summary
-{ "application": "bazi", "request": "reading", "model": "claude-haiku-5-5",
+{ "application": "chat-demo", "request": "chat", "model": "claude-haiku-5-5",
   "runs": 30, "completed": 28, "overLimit": 1, "other": 1,
   "creditsCharged": 140,
   "cost": { "total": 1.12, "average": 0.04, "median": 0.035, "p90": 0.07, "max": 0.10 },   // simulated dollars over the completed runs; null when there are none
@@ -783,15 +783,15 @@ its application's key and names one of the application's requests.
 
 ```jsonc
 {
-  "request": "reading",             // required: one of the application's requests
+  "request": "chat",             // required: one of the application's requests
   "userToken": "u-48213",           // required: the application's id for the end user; their quota is charged
-  "trackId": "bazi-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
+  "trackId": "chat-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
   "text": "…",                      // a question or instruction in words
-  "input": { "birth": "1990-05-17T08:30", "sex": "f" },  // or a request in a fixed format: any JSON
+  "input":{"message":"Hello"},  // or a request in a fixed format: any JSON
   "model": "claude-haiku-5-5",      // optional: if given, it must be the request's own model
   "fresh": false,                   // optional: true starts this track-id over
   "wait": true,                     // optional: false answers at once (202)
-  "application": "bazi"             // only with the owner's token: which application the call is for
+  "application": "chat-demo"             // only with the owner's token: which application the call is for
 }
 ```
 
@@ -830,9 +830,9 @@ The answer, when the request has finished:
 ```jsonc
 {
   "ok": true,
-  "trackId": "bazi-2026-000123",
-  "application": "bazi",
-  "request": "reading",
+  "trackId": "chat-2026-000123",
+  "application": "chat-demo",
+  "request": "chat",
   "userToken": "u-48213",
   "credit": 5,                // the registered price of this request
   "charged": 5,               // what this run was charged: the price when it completed, else 0
@@ -886,7 +886,7 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over
 
 ```jsonc
 // Task
-{ "trackId": "bazi-2026-000123", "application": "bazi", "request": "reading", "userToken": "u-48213",   // the request it last made, and for whom
+{ "trackId": "chat-2026-000123", "application": "chat-demo", "request": "chat", "userToken": "u-48213",   // the request it last made, and for whom
   "sessionId": "8c1f…", "status": "idle",   // or "running"
   "turns": 2, "model": "claude-fable-5-2", "createdAt": "…", "updatedAt": "…", "totalCostUsd": 0.03,
   "last": { "outcome": "completed", "result": "…", "endedAt": "…" } }       // the last finished request, or null
@@ -894,8 +894,8 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over
 
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
-  -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
-  -d '{"request":"reading","userToken":"u-48213","trackId":"bazi-2026-000123","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
+  -H "Authorization: Bearer $CHAT_DEMO_KEY" -H "Content-Type: application/json" \
+  -d '{"request":"chat","userToken":"u-48213","trackId":"chat-2026-000123","input":{"message":"Hello"}}'
 ```
 
 `node scripts/quota-test.mjs` checks the charging (with `--turns`, with real requests).

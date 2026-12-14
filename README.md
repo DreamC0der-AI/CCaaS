@@ -170,20 +170,20 @@ same track-id:
 The program has to be registered first, in the **application registry**: where its
 calls may come from (its domain), which models it may use, and which requests it may
 make, each with a price in credits. A call that is not registered is refused. Describe
-the program in a file, for example `bazi.json`:
+the program in a file, for example `chat-demo.json` (the chat demo keeps its own in `applications/chat/application.json`):
 
 ```json
 {
-  "name": "bazi",
+  "name": "chat-demo",
   "domain": ["172.16.0.0/12"],
   "requests": {
-    "reading": { "credit": 5, "model": "claude-haiku-5-5", "systemPrompt": "Each request is a birth time. Reply with the reading as JSON." }
+    "chat": { "credit": 5, "model": "claude-haiku-5-5", "systemPrompt": "Answer the user's message briefly." }
   }
 }
 ```
 
 ```bash
-./ccaas add-app bazi.json
+./ccaas add-app chat-demo.json
 ```
 
 That prints the application's key once. Each request is charged to one of the
@@ -191,16 +191,16 @@ program's own end users, named by any id the program gives them (the **user toke
 A user starts with no credit, so give them some:
 
 ```bash
-./ccaas topup bazi u-48213 100
+./ccaas topup chat-demo u-48213 100
 ```
 
 The program sends its key and the user token with every call:
 
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
-  -H "Authorization: Bearer $BAZI_KEY" -H "Content-Type: application/json" \
-  -d '{"request":"reading","userToken":"u-48213","trackId":"reading-0001","input":{"birth":"1990-05-17T08:30","sex":"f"}}'
-# {"ok":true,"trackId":"reading-0001","request":"reading","credit":5,"charged":5,"creditLeft":95,"result":"…", ...}
+  -H "Authorization: Bearer $CHAT_DEMO_KEY" -H "Content-Type: application/json" \
+  -d '{"request":"chat","userToken":"u-48213","trackId":"chat-0001","input":{"message":"Hello"}}'
+# {"ok":true,"trackId":"chat-0001","request":"chat","credit":5,"charged":5,"creditLeft":95,"result":"…", ...}
 ```
 
 A request that completes costs its price; one that fails costs nothing. A user without
@@ -211,7 +211,7 @@ safe: which tools the agent gets (`"tools": ["Read", "Write"]`), whether it may 
 sub-agents (off unless `"subAgents": true`), and limits per run
 (`"limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }`). A run that reaches a
 limit is stopped and not charged. Every run is given a cost in dollars at the API's
-list prices, also while you run on a subscription login, and `./ccaas costs bazi`
+list prices, also while you run on a subscription login, and `./ccaas costs chat-demo`
 shows that cost against the credits taken for each request, which is what you need to
 set a price.
 

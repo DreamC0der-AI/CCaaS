@@ -102,8 +102,8 @@ case "${1:-help}" in
     # The registered applications: the programs that may send tasks.
     need_docker; api GET /applications ;;
   add-app|set-app)
-    # ./ccaas add-app bazi.json        registers the application the file describes; its key is printed once.
-    # ./ccaas set-app bazi bazi.json   replaces the definition of one that exists; name and key stay.
+    # ./ccaas add-app chat-demo.json        registers the application the file describes; its key is printed once.
+    # ./ccaas set-app chat-demo chat-demo.json   replaces the definition of one that exists; name and key stay.
     need_docker
     [ "$1" = set-app ] && { name="${2:-}"; shift; } || name=""
     if [ ! -f "${2:-}" ] || { [ "$1" = set-app ] && ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; }; then
@@ -148,7 +148,7 @@ case "${1:-help}" in
     if [ "$1" = costs ]; then api GET "/runs/summary${2:+?application=$2}"; else api GET "/runs?limit=20${2:+&application=$2}"; fi
     ;;
   topup)
-    # ./ccaas topup bazi u-48213 100   adds 100 credits for that user of that application (a number below 0 takes back)
+    # ./ccaas topup chat-demo u-48213 100   adds 100 credits for that user of that application (a number below 0 takes back)
     need_docker
     if ! printf '%s' "${2:-}" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$' || ! printf '%s' "${3:-}" | grep -Eq '^[A-Za-z0-9_.:@-]{1,200}$' || ! printf '%s' "${4:-}" | grep -Eq '^-?[0-9]{1,9}$'; then
       echo "Usage: ./ccaas topup <application> <user token> <credits>" >&2; exit 1
@@ -156,8 +156,8 @@ case "${1:-help}" in
     api POST /quotas "{\"application\":\"$2\",\"userToken\":\"$3\",\"credits\":$4}"
     ;;
   topup-key)
-    # ./ccaas topup-key bazi          makes the key bazi's own server adds credit with after a payment; printed once.
-    #                                 Making one again replaces the one before. ./ccaas topup-key bazi remove takes it away.
+    # ./ccaas topup-key chat-demo          makes the key the application's own server adds credit with after a payment; printed once.
+    #                                 Making one again replaces the one before. ./ccaas topup-key chat-demo remove takes it away.
     need_docker
     if ! printf '%s' "${2:-}" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; then
       echo "Usage: ./ccaas topup-key <application> [remove]" >&2; exit 1

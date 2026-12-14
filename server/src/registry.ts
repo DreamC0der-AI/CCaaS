@@ -313,7 +313,7 @@ export function deleteApplication(name: string): Application | undefined {
 
 // ---------- applications from files ----------
 
-/** The environment variable that may carry an application's key: CCAAS_APP_KEY_BAZI for "bazi", CCAAS_APP_KEY_MY_APP for "my-app". */
+/** The environment variable that may carry an application's key: CCAAS_APP_KEY_CHAT_DEMO for "chat-demo", CCAAS_APP_KEY_MY_APP for "my-app". */
 export const keyVariable = (name: string) => `CCAAS_APP_KEY_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
 
 export interface FileReport { file: string; application?: string; ok: boolean; message: string }
