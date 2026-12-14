@@ -221,6 +221,7 @@ try {
 
   section("Deleting an application");
   r = await call("DELETE", `/applications/${A}`);
+  const deletedApp = r;
   check("DELETE /applications/:name: 200", r.status === 200, r);
   r = await call("GET", "/whoami", { token: keyA });
   check("its key stops working: 401", r.status === 401, r);
@@ -228,7 +229,7 @@ try {
   check("it is gone: 404", r.status === 404, r);
   if (turns) {
     const left = (await call("GET", "/tasks")).body.tasks?.find((x) => x.trackId === t);
-    check("its tasks stay for the owner to look at", Boolean(left), left);
+    check("its tasks are deleted with it", !left && deletedApp.body?.deletedTasks >= 1, left ?? deletedApp.body);
     if (left) await call("DELETE", `/sessions/${left.sessionId}`);
   }
   made.apps.delete(A);

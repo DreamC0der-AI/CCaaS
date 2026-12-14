@@ -15,6 +15,8 @@ export interface SessionMeta {
    * or retried, because that continues from a copy of the conversation.
    */
   claudeSessionId?: string;
+  /** Claude Code conversations this session had before (edits and retries fork one), so that deleting it removes them too. */
+  formerClaudeSessionIds?: string[];
   title: string;
   cwd: string;
   model?: string;
@@ -47,6 +49,8 @@ export interface SessionMeta {
    */
   trackId?: string;
   status: "idle" | "running";
+  /** Requests accepted for this session that wait for a free place and have not started. */
+  pending?: number;
   /** True while the running turn is waiting for the user to allow or deny a tool call. */
   waiting?: boolean;
   createdAt: string;
@@ -97,8 +101,12 @@ function emit(id: string, m: LiveMessage): void {
   }
 }
 
-export function loadStore(): void {
+/** A session whose run, or waiting requests, the last stop of the server cut short. */
+export interface CutShort { meta: SessionMeta; running: boolean; waiting: number }
+
+export function loadStore(): CutShort[] {
   mkdirSync(sessionsDir(), { recursive: true });
+  const cut: CutShort[] = [];
   for (const id of readdirSync(sessionsDir())) {
     if (!isSessionId(id)) continue;
     try {
@@ -106,15 +114,25 @@ export function loadStore(): void {
       sessions.set(id, meta);
       // Sessions from before clientNote existed were all made by the web page.
       if (!meta.clientNote) { meta.clientNote = "web"; saveMeta(meta); }
-      if (meta.status === "running") {
+      const running = meta.status === "running";
+      const waiting = meta.pending ?? 0;
+      if (running) {
         // The server stopped in the middle of a turn. Close it in the log so clients see why.
-        appendEvent(id, "turn_end", { exitCode: null, outcome: "failed", error: "The server restarted while this turn was running." });
-        updateMeta(id, { status: "idle", waiting: false });
+        appendEvent(id, "turn_end", { exitCode: null, outcome: "server_restarted", trackId: meta.trackId, error: "The server restarted while this turn was running." });
+      }
+      for (let i = 0; i < waiting; i++) {
+        // Requests that waited for a free place were lost with the server: each is closed in the log.
+        appendEvent(id, "turn_end", { exitCode: null, outcome: "server_restarted", trackId: meta.trackId, error: "The server restarted before this request could start; it never ran." });
+      }
+      if (running || waiting) {
+        updateMeta(id, { status: "idle", waiting: false, pending: undefined });
+        cut.push({ meta, running, waiting });
       }
     } catch (err) {
       console.error(`skipping unreadable session ${id}:`, err);
     }
   }
+  return cut;
 }
 
 export function listSessions(): SessionMeta[] {
@@ -203,6 +221,20 @@ export function updateMeta(id: string, patch: Partial<SessionMeta>): SessionMeta
   emit(id, { kind: "meta", meta });
   return meta;
 }
+
+/** Records a new Claude Code conversation for a session, and keeps the one before it for deletion. */
+export function setClaudeSessionId(id: string, claudeId: string): void {
+  const meta = sessions.get(id);
+  if (!meta) return;
+  const before = meta.claudeSessionId ?? meta.id;
+  if (before === claudeId) return;
+  const former = [...new Set([...(meta.formerClaudeSessionIds ?? []), before])].filter((x) => x !== claudeId);
+  updateMeta(id, { claudeSessionId: claudeId, formerClaudeSessionIds: former });
+}
+
+/** Every Claude Code conversation a session has had: the one it has now and the ones before. */
+export const claudeIdsOf = (meta: SessionMeta): string[] =>
+  [...new Set([meta.id, meta.claudeSessionId ?? meta.id, ...(meta.formerClaudeSessionIds ?? [])])];
 
 export function deleteSession(id: string): void {
   const meta = sessions.get(id);

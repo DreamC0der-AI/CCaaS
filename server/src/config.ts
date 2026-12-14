@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
+import { homedir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,6 +8,29 @@ const int = (v: string | undefined, d: number) => {
   const n = Number.parseInt(v ?? "", 10);
   return Number.isFinite(n) && n > 0 ? n : d;
 };
+/** A whole number that may be 0; `d` when unset or not a number. */
+const count = (v: string | undefined, d: number) => {
+  const n = Number.parseInt(v ?? "", 10);
+  return Number.isFinite(n) && n >= 0 ? n : d;
+};
+
+/** The memory this server may use: the container's limit when there is one, else the machine's. */
+function memoryBytes(): number {
+  for (const f of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
+    try {
+      const n = Number(readFileSync(f, "utf8").trim());
+      if (Number.isFinite(n) && n > 0 && n < totalmem()) return n;
+    } catch { /* not there, or "max" */ }
+  }
+  return totalmem();
+}
+/**
+ * How many turns may run at once when CCAAS_MAX_CONCURRENT_TURNS is not set: one for
+ * every 1.5 GB of memory, at least 1 and at most 5. Each turn is a Claude Code process
+ * of a few hundred MB, more with the headless browser. 4 GB gives 2.
+ */
+export const AUTO_TURNS = Math.max(1, Math.min(5, Math.floor(memoryBytes() / (1.5 * 1024 ** 3))));
+
 const here = dirname(fileURLToPath(import.meta.url));
 
 export const PERMISSION_MODES = ["bypassPermissions", "acceptEdits", "dontAsk", "plan", "default"] as const;
@@ -73,7 +97,17 @@ export const config = {
   /** The container is the sandbox, so Claude Code runs without permission prompts by default. */
   permissionMode,
   model: env.CCAAS_MODEL || undefined,
-  maxConcurrentTurns: int(env.CCAAS_MAX_CONCURRENT_TURNS, 5),
+  maxConcurrentTurns: int(env.CCAAS_MAX_CONCURRENT_TURNS, AUTO_TURNS),
+  /** Whether maxConcurrentTurns was worked out from the memory rather than set. */
+  turnsFromMemory: !(Number.parseInt(env.CCAAS_MAX_CONCURRENT_TURNS ?? "", 10) > 0),
+  /**
+   * A session nobody has used for this many days is deleted with all of its files, by a
+   * cleanup when the server starts and once a day. 0 turns the cleanup off.
+   */
+  idleDays: count(env.CCAAS_IDLE_DAYS, 30),
+  /** The server's log file (<data>/logs/server.log): its size before it is rotated, and how many files are kept. */
+  logMaxMb: int(env.CCAAS_LOG_MAX_MB, 10),
+  logFiles: int(env.CCAAS_LOG_FILES, 5),
   /** How many tasks (POST /tasks) may wait for a free place before new ones are refused. */
   maxQueuedTasks: int(env.CCAAS_MAX_QUEUED_TASKS, 100),
   turnTimeoutSec: int(env.CCAAS_TURN_TIMEOUT_SEC, 1800),

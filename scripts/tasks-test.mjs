@@ -86,7 +86,7 @@ try {
   r = await task(a, { text: "Which code word did I ask you to remember? If you were never told one, reply with exactly: none", fresh: true }, {});
   check("fresh: true starts the track-id over, without the earlier conversation", r.status === 200 && r.body.created === true && r.body.sessionId !== first.sessionId && !/MANGO/.test(r.body.result ?? ""), r.body);
   const earlier = await call("GET", `/sessions/${first.sessionId}`);
-  check("the earlier conversation is kept as a session without the track-id", earlier.status === 200 && earlier.body.session.trackId === undefined, earlier.body);
+  check("the earlier conversation is deleted", earlier.status === 404, earlier.body);
   await call("DELETE", `/sessions/${first.sessionId}`);
 
   section("A request in a fixed format");

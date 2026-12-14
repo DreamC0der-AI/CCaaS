@@ -178,3 +178,22 @@ export async function savePrompt(space: Space, name: string, text: string): Prom
 }
 
 export async function removePrompt(space: Space, name: string): Promise<void> { await ask(space, "removePrompt", { name }); }
+
+/**
+ * Removes Claude Code's record of these conversations from the space. With `ownFolder`
+ * (the session's own working folder), also all Claude Code keeps about that folder.
+ */
+export async function removeConversations(space: Space, ids: string[], ownFolder?: string): Promise<number> {
+  return Number((await ask(space, "removeConversations", { ids, cwd: ownFolder })).removed) || 0;
+}
+
+/** Removes what Claude Code keeps for sessions' own folders whose session is gone; `known` are the session ids that exist. */
+export async function removeOrphanProjects(space: Space, known: string[]): Promise<number> {
+  return Number((await ask(space, "removeOrphanProjects", { known })).removed) || 0;
+}
+
+/** Empties a client space for good. Never the owner's. */
+export async function wipeSpace(space: Space): Promise<number> {
+  if (space.id === "owner" || !space.user) throw new FileError(400, "only a client space can be emptied");
+  return Number((await ask(space, "wipeSpace", {})).removed) || 0;
+}
