@@ -8,17 +8,17 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, setClientTokenSecret,
 } from "./auth.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
-import { applicationsWithRecords, forgetApplication } from "./db.js";
-import { backendFor, listBackends, readRuns, recordRun, summarizeRuns } from "./dispatch.js";
+import { applicationsWithRecords, forgetApplication, ledgerTotals, useByUser } from "./db.js";
+import { backendFor, countRuns, listBackends, readRuns, recordRun, runTotals, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
 import { gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
-import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment } from "./quota.js";
+import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkedName, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  givenKey, keyVariable, originIsRegistered, setCreditRate, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  givenKey, keyVariable, originIsRegistered, setCreditRate, setKeyToken, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
   type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
@@ -301,6 +301,18 @@ function waitForTurn(id: string, fromSeq: number, signal: AbortSignal): Promise<
 
 // ---------- API ----------
 
+/** ?since= as an ISO time, or ?days= as so many days back from now. */
+function sinceParam(url: URL): string | undefined {
+  const since = url.searchParams.get("since");
+  if (since) {
+    const t = Date.parse(since);
+    if (!Number.isFinite(t)) throw new HttpError(400, "since must be a time, for example 2026-12-01T00:00:00Z", "invalid_since");
+    return new Date(t).toISOString();
+  }
+  const days = Number(url.searchParams.get("days"));
+  return Number.isFinite(days) && days > 0 ? new Date(Date.now() - Math.min(days, 3660) * 86_400_000).toISOString() : undefined;
+}
+
 async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? "GET";
   const parts = url.pathname.split("/").filter(Boolean); // ["api", "v1", ...]
@@ -407,10 +419,22 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const usd = body.creditUsd === null ? undefined : body.creditUsd;
       return json(res, 200, { application: setCreditRate(decodeURIComponent(parts[2]), usd as number | undefined) });
     }
+    if (parts[2] && parts[3] === "key" && parts.length === 4 && method === "POST") {
+      // A new key for the application: the one it had stops working at once.
+      const app = getApplication(decodeURIComponent(parts[2]));
+      if (!app) throw new HttpError(404, "no such application", "application_not_found");
+      if (app.source === "file") throw new HttpError(409, `the application ${app.name} is defined by a file: its key is the one the deployment gives it`, "defined_by_file");
+      // The old token gives up its name first; if making the new one fails, the application is left without a working key, which is said.
+      revokeClientToken(app.tokenId);
+      stopWorker(app.tokenId);
+      const made = createClientToken(`app:${app.name}`);
+      setKeyToken(app.name, made.token.id);
+      return json(res, 201, { application: getApplication(app.name), key: made.secret });
+    }
     if (parts[2] && parts[3] === "topup-key" && parts.length === 4) {
       // The key the application's server uses to add credit after it took a payment.
       // Making one again replaces the one before, which stops working.
-      const app = getApplication(parts[2]);
+      const app = getApplication(decodeURIComponent(parts[2]));
       if (!app) throw new HttpError(404, "no such application", "application_not_found");
       const drop = (id: string | undefined) => { if (id) { revokeClientToken(id); stopWorker(id); } };
       if (method === "POST") {
@@ -491,11 +515,24 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (limit === undefined || userToken !== undefined) return json(res, 200, { quotas: listQuotas(application, userToken) });
       const sort = url.searchParams.get("sort") ?? "recent";
       if (!["recent", "most", "least", "token"].includes(sort)) throw new HttpError(400, "sort is recent, most, least or token", "invalid_sort");
-      return json(res, 200, pageOfQuotas({ application, applications, search }, sort as "recent", Math.min(Math.max(limit, 1), 200), whole("offset") ?? 0));
+      const page = pageOfQuotas({ application, applications, search }, sort as "recent", Math.min(Math.max(limit, 1), 200), whole("offset") ?? 0);
+      // ?use=1, for one application: what each user on the page did since ?since=.
+      if (url.searchParams.get("use") !== "1" || application === undefined) return json(res, 200, page);
+      const use = useByUser(application, page.quotas.map((q) => q.userToken), sinceParam(url));
+      return json(res, 200, { ...page, quotas: page.quotas.map((q) => ({ ...q, use: use.get(q.userToken) ?? null })) });
+    }
+    if (route === "GET /quotas/totals") {
+      // The ledger of one application or one of its users, summed by kind of line.
+      if (application === undefined) throw new HttpError(400, "application is required", "application_required");
+      return json(res, 200, { application, userToken: userToken ?? null, totals: ledgerTotals({ application, userToken, since: sinceParam(url) }) });
     }
     if (route === "GET /quotas/ledger") {
       const limit = Math.min(Math.max(whole("limit") || 100, 1), 1000);
-      return json(res, 200, { entries: readLedger({ application, applications, userToken, search, before: whole("before") }, limit) });
+      const kind = url.searchParams.get("kind") ?? undefined;
+      if (kind !== undefined && !["topup", "spent", "returned", "refused"].includes(kind)) throw new HttpError(400, "kind is topup, spent, returned or refused", "invalid_kind");
+      const entries = readLedger({ application, applications, userToken, search, before: whole("before"), kind, since: sinceParam(url) }, limit);
+      // ?runs=1, for one application: each spent or returned line comes with its run.
+      return json(res, 200, { entries: url.searchParams.get("runs") === "1" && application !== undefined ? withRuns(application, entries) : entries });
     }
     if (route === "POST /quotas") {
       if (who.kind !== "owner" && !topupOf) throw new HttpError(403, "only the owner's login or the application's top-up key can top up", "owner_required");
@@ -560,12 +597,21 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       applications: !keyOf && url.searchParams.get("registered") === "1" && !url.searchParams.get("application") ? listApplications().map((a) => a.name) : undefined,
       request: url.searchParams.get("request") ?? undefined,
       userToken: url.searchParams.get("userToken") ?? undefined,
+      outcome: url.searchParams.get("outcome") ?? undefined,
+      since: sinceParam(url),
+      search: url.searchParams.get("search")?.trim().slice(0, 200) || undefined,
     };
+    if (filter.outcome !== undefined && !/^[a-z_]{1,40}$/.test(filter.outcome)) throw new HttpError(400, "outcome is completed, over_limit, timed_out or other", "invalid_outcome");
     const number = (name: string, fallback: number | undefined, max: number) => {
       const n = Number.parseInt(url.searchParams.get(name) ?? "", 10);
       return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback;
     };
-    if (route === "GET /runs") return json(res, 200, { runs: readRuns(filter, number("limit", 100, 1000)!) });
+    if (route === "GET /runs") {
+      const offset = Math.max(0, Number.parseInt(url.searchParams.get("offset") ?? "", 10) || 0);
+      return json(res, 200, { runs: readRuns(filter, number("limit", 100, 1000)!, offset), total: countRuns(filter) });
+    }
+    // Sums for each application and model: how runs ended, credits charged, cost and tokens.
+    if (route === "GET /runs/totals") return json(res, 200, { totals: runTotals(filter) });
     if (route === "GET /runs/summary") return json(res, 200, { summary: summarizeRuns(filter, number("last", undefined, 100_000)) });
     throw new HttpError(404, "not found");
   }

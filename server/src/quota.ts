@@ -9,7 +9,7 @@
 //
 // What is set aside lives in memory only. When the server stops, running requests stop
 // with it, and what was set aside for them is simply not spent.
-import { balanceOf, type BalanceOrder, changeBalance, DuplicatePayment, listBalances, type LedgerEntry, pageOfBalances, readLedger as readLedgerRows } from "./db.js";
+import { balanceOf, type BalanceOrder, changeBalance, DuplicatePayment, listBalances, type LedgerEntry, pageOfBalances, readLedger as readLedgerRows, runsOfTracks, type StoredRun } from "./db.js";
 
 export type { LedgerEntry } from "./db.js";
 
@@ -139,3 +139,21 @@ export function setAside(application: string, userToken: string, price: number, 
 
 /** The newest ledger lines first, of one application or user token or of all. */
 export const readLedger = readLedgerRows;
+
+/**
+ * Ledger lines of one application, each with the run it is about: a spent or returned
+ * line and its run carry the same track id and request, and were written together.
+ */
+export function withRuns(application: string, entries: LedgerEntry[]): (LedgerEntry & { run?: StoredRun })[] {
+  const tracks = [...new Set(entries.filter((e) => e.trackId && (e.kind === "spent" || e.kind === "returned")).map((e) => e.trackId!))];
+  const runs = runsOfTracks(application, tracks);
+  return entries.map((e) => {
+    if (!e.trackId || (e.kind !== "spent" && e.kind !== "returned")) return e;
+    let best: StoredRun | undefined;
+    for (const r of runs) {
+      if (r.trackId !== e.trackId || r.request !== e.request || r.userToken !== e.userToken) continue;
+      if (!best || Math.abs(Date.parse(r.ts) - Date.parse(e.ts)) < Math.abs(Date.parse(best.ts) - Date.parse(e.ts))) best = r;
+    }
+    return best ? { ...e, run: best } : e;
+  });
+}

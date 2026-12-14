@@ -392,6 +392,7 @@ How a request is charged:
 | `GET /quotas?limit=` | | One page of a long list: `{ quotas: [Quota with updatedAt], total, totals: { balance, reserved, available } }`, where `total` and `totals` count the whole list. `?limit=` (1 to 200), `?offset=`, `?sort=recent` (last change first, the default), `most`, `least` or `token`, `?application=`, `?search=` (any part of a user token, case ignored), `?registered=1` to leave out applications that were deleted |
 | `POST /quotas` | `{ application, userToken, credits, note?, paymentId? }` | Owner only. Adds `credits` (a whole number) to the balance; a number below 0 takes credit back. `{ quota }`. `404 application_not_found`, `400 invalid_quota`, `400 invalid_user_token`; `409 not_enough_credit` when more would be taken back than is available |
 | `POST /quotas` with a top-up key | `{ userToken, credits, paymentId, note? }` | The application's own server, after it took a payment. Adds `credits` (a whole number above 0) for a user of the key's application. `paymentId` (1 to 200 characters, the payment's id at the payment provider) is required and counts once per application: `{ quota, duplicate: false }` the first time, `{ quota, duplicate: true }` with nothing added when the same payment is sent again for the same user and credits, `409 payment_id_used` when it is sent for anything else. `400 payment_id_required`, `400 invalid_quota`, `403 topup_only` for another application |
+| `POST /applications/:name/key` | | Owner only. Gives the application a new key: `201 { application, key }`, the key shown this once. The key it had stops working at once. `409 defined_by_file` for an application from a file, whose key the deployment gives |
 | `POST /applications/:name/topup-key` | | Owner only. Makes the application's top-up key: `201 { application, key }`, the key shown this once. Making one again replaces the one before, which stops working |
 | `DELETE /applications/:name/topup-key` | | Owner only. Removes it |
 
@@ -405,7 +406,8 @@ application's server, and that server calls `POST /quotas` with the top-up key a
 payment's id. Because a payment counts once, the server can safely send the call again
 when it did not get an answer. The ledger line is a `topup` with `source: "payment"`
 and the `paymentId`. Taking credit back (a refund) is the owner's, by hand.
-| `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first; each entry has an `id`. `?application=`, `?userToken=`, `?search=` (any part of a user token), `?before=<id>` for the next page, `?registered=1`, `?limit=` (default 100, at most 1000) |
+| `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first; each entry has an `id`. `?application=`, `?userToken=`, `?search=` (any part of a user token), `?kind=` (`topup`, `spent`, `returned` or `refused`), `?since=` or `?days=`, `?before=<id>` for the next page, `?registered=1`, `?limit=` (default 100, at most 1000). With `?runs=1` and one application, each `spent` or `returned` entry has `run`: the run it is about |
+| `GET /quotas/totals` | | `{ application, userToken, totals }` for `?application=` (required) and optionally `?userToken=`, `?since=` or `?days=`: for each kind of ledger line, `{ lines, credits }` |
 | `GET /records` | | Owner only. `{ applications: [{ name, registered }] }`: every application that has a balance, a ledger line or a run, also those that were deleted |
 | `DELETE /records/:application` | | Owner only. Removes the credit, ledger lines and runs of an application that was deleted: `{ application, removed: { balances, ledger, runs } }`. `409 application_registered` while it is registered, `404` when it has none. The ledger is otherwise never changed: use this for test applications or ones whose records are not wanted |
 
@@ -511,7 +513,8 @@ settled.
 
 | Call | Result |
 | --- | --- |
-| `GET /runs` | `{ runs: [Run] }`, newest first. `?application=`, `?request=`, `?userToken=`, `?limit=` (default 100, at most 1000) |
+| `GET /runs` | `{ runs: [Run], total }`, newest first; `total` counts every run the filters select. `?application=`, `?request=`, `?userToken=`, `?outcome=` (`completed`, `over_limit`, `timed_out`, or `other` for every other ending), `?search=` (any part of a user token or a track id), `?since=<time>` or `?days=N`, `?limit=` (default 100, at most 1000), `?offset=` for the next page |
+| `GET /runs/totals` | `{ totals: [Totals] }`: for each application and model, `runs`, `completed`, `overLimit`, `timedOut`, `charged` (credits), `costUsd` and `tokens` (by kind). The same filters, and `?registered=1` |
 | `GET /runs/summary` | `{ summary: [Summary] }`: cost against credit for each request of each application, one summary per model it ran on. The same filters, `?registered=1` to leave out applications that were deleted, and `?last=N` to count only the newest N runs of each request |
 
 ```jsonc
@@ -1208,6 +1211,13 @@ Things a client author should know about the current version:
 
 **0.3.0** (API `v1`)
 
+- **For the console's pages.** `GET /runs` answers `total` and takes `?offset=`,
+  `?outcome=`, `?search=`, `?since=` and `?days=`; `GET /runs/summary` takes the two
+  times as well. New: `GET /runs/totals`, `GET /quotas/totals`,
+  `POST /applications/:name/key`. `GET /quotas` with `?use=1` and one application gives
+  each user `use` (`runs`, `charged`, `costUsd`, `lastRun` since `?since=` or `?days=`);
+  `GET /quotas/ledger` takes `?kind=`, the two times, and `?runs=1`. New error codes
+  `invalid_since`, `invalid_outcome`, `invalid_kind`, `application_required`.
 - **Applications from files.** The folder `CCAAS_APPS_DIR` is read at start; keys come
   from `CCAAS_APP_KEY_<NAME>` or `<name>.key`. Applications have `source` and
   `fileMissing`; `GET /applications` has `files`. New error code `defined_by_file`

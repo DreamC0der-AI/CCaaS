@@ -93,10 +93,13 @@ On a server with direct internet access none of this is needed.
 
 ## What you get
 
-- **Console** at `/`, a page of its own behind the owner's login: the application registry (register, edit, switch on and off,
-  delete, the key shown once), users and their credit with top up by hand and the
-  latest movements, what runs cost per request next to the request's price in credits,
-  and the price table with the backends.
+- **Console** at `/`, a page of its own behind the owner's login. At the CCaaS level it
+  shows only what belongs to the whole service: the tokens each model used and what they
+  cost at its price, the applications as the way in, and the system (Claude Code's login,
+  backends). Everything else is inside one application: its requests as forms with price
+  against cost, its users and their credit with each credit line next to the run that
+  caused it, its runs, and its settings (callers, keys, what one credit is worth). Every
+  page has its own address, so Back, a reload and a link work.
 
   ![The console](page-console.png)
 - **Chat demo** in [applications/chat](applications/chat/README.md): an example of an
@@ -405,6 +408,10 @@ copy your login.
   login for your own Claude Code, also on a server you run. They do not allow routing
   other people's requests through it. Before you give client tokens to other people's
   agents, switch to an API key: set `ANTHROPIC_API_KEY` in `.env`. Nothing else changes.
+- `node scripts/console-test.mjs` checks the console in a real browser (Chrome). It starts
+  a server of its own on a free port with an empty data folder in the temporary folder,
+  fills it with sample data, walks every page, and removes the folder: it never touches
+  a running CCaaS.
 - `node scripts/gateway-test.mjs` checks what the gateway sends out, against a stand-in
   for the API; `node scripts/isolation-test.mjs ... --turns` checks with real turns that
   neither your own nor a client's turn can read the credential or another's files.
@@ -422,7 +429,8 @@ npm run dev
 `npm run dev` runs the server directly on this machine (port 8787) with the local
 `claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
 uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
-client is in two parts: the console in `console/`, and the applications that come with
+client is in two parts: the console in `console/` (`src/console.ts` is the frame,
+`src/pages/` has one file per page, `src/api.ts` the shapes of what the API answers), and the applications that come with
 CCaaS in `applications/`: the workbench in `applications/workbench/`, served under
 `/apps/workbench/`, and the chat demo in `applications/chat/`, which runs as a server of
 its own.
