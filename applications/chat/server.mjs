@@ -347,7 +347,7 @@ async function api(req, res, url) {
 
 // ---------- the page ----------
 
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2" };
 const PUBLIC = join(here, "public");
 function page(res, path) {
   const file = join(PUBLIC, normalize(path === "/" ? "/index.html" : path));
