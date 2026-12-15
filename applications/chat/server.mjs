@@ -137,6 +137,36 @@ class Refusal extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
 
+// What a user is told when CCaaS gave no reply, in plain words, by the error type CCaaS
+// returned (docs/API.md, Outcomes and Tasks by track-id). Some endings are charged: a run
+// stopped at its limit or at the time limit did the work, so CCaaS charges its price.
+const NO_REPLY = {
+  over_limit: "That needed more work than one message allows, so it was stopped.",
+  turn_timed_out: "That took too long, so it was stopped.",
+  turn_failed: "Claude ran into an error and gave no reply.",
+  turn_interrupted: "The reply was stopped before it was finished.",
+  session_deleted: "This conversation was deleted while it was being answered.",
+  api_key_required: "The chat is not open to users yet: the service has no API key for Claude. The owner of this demo has to set one up.",
+  sandbox_unavailable: "The chat service cannot run requests safely on this server right now (its sandbox is not available). The owner of this demo has to fix the server.",
+  server_stopping: "The chat service is restarting. Try again in a minute.",
+  server_restarted: "The chat service restarted while answering. Try again.",
+  not_started: "The chat service could not start on your message. Try again.",
+  queue_full: "The chat service is busy. Try again in a minute.",
+  server_busy: "The chat service is busy. Try again in a minute.",
+  no_free_space: "The chat service has no room for more users right now. Try again later.",
+  application_disabled: "The chat is switched off by the owner of this demo.",
+  no_backend: "The chat service cannot run the model this chat uses yet.",
+};
+const SETUP_ERRORS = new Set(["unauthorized", "domain_not_allowed", "application_not_registered", "request_not_allowed", "model_fixed", "set_by_registry", "invalid_input", "invalid_track_id", "invalid_user_token", "tasks_only"]);
+function noReply(data) {
+  const code = data.code ?? "";
+  const why = NO_REPLY[code]
+    ?? (SETUP_ERRORS.has(code) ? `This demo is not set up right for the chat service (${code}). The owner of this demo has to fix it.`
+      : `No reply came back${code ? ` (${code})` : ""}.`);
+  const charged = typeof data.charged === "number" ? data.charged : 0;
+  return `${why} ${charged > 0 ? `It used ${charged} ${charged === 1 ? "credit" : "credits"}.` : "You were not charged."}`;
+}
+
 // ---------- users and logins ----------
 
 function hashPassword(password, salt = randomBytes(16).toString("hex")) {
@@ -331,8 +361,7 @@ async function api(req, res, url) {
         if (status === 402) throw new Refusal(402, SHOP ? "You have no credit left. Buy credits to go on." : "You have no credit left. Ask the owner of this demo for more.", "no_credit");
         if (status !== 200 || !data.ok) {
           console.error(`CCaaS did not answer a message: ${status} ${data.code ?? ""} ${data.error ?? ""}`);
-          // Nothing is charged for a request that did not complete.
-          throw new Refusal(502, data.code === "over_limit" ? "That needed more work than one message allows. You were not charged." : "No reply came back. You were not charged.", data.code ?? "no_reply");
+          throw new Refusal(502, noReply(data), data.code ?? "no_reply");
         }
         const at = now();
         // The sites the sandbox refused for this reply (network_blocked), to show under it.

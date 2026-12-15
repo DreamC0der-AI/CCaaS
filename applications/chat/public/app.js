@@ -177,11 +177,13 @@ $("composer").addEventListener("submit", async (e) => {
       void refreshList();
       void refreshMe();
     } catch (err) {
-      // Not sent: the message goes back into the box, and nothing was charged.
+      // No reply: the message goes back into the box. A run stopped at a limit is still
+      // charged (the note says so), so the credit shown is read again.
       mine.remove();
       waiting.remove();
       input.value = text;
       note(err.message);
+      void refreshMe().catch(() => {});
       if (err.code === "no_credit") void openShop().catch(() => {});
     }
   } catch (err) { note(err.message); }
