@@ -60,6 +60,8 @@ export interface Run {
   ts: string; application: string; request: string; userToken: string; trackId: string; sessionId: string; model: string; backend: string;
   outcome: string; overLimit?: string; durationMs?: number; credit: number; charged: number;
   cost?: { modelCalls?: number; simulatedUsd?: number; tokens?: Tokens; unpriced?: string[] };
+  /** What the sandbox refused the run (network_blocked). */
+  blocked?: { host: string; port: number; reason: string; count: number }[];
 }
 export interface RunTotals { application: string; model: string; runs: number; completed: number; overLimit: number; timedOut: number; charged: number; costUsd: number; tokens: Tokens }
 export interface RunSummary {
@@ -105,7 +107,7 @@ export const get = {
   runTotals: (q: { application?: string; request?: string; userToken?: string; days: string }) =>
     api<{ totals: RunTotals[] }>("GET", `/runs/totals${query({ ...q, days: days(q.days), registered: q.application ? undefined : 1 })}`).then((r) => r.totals),
   runSummary: (application: string, d: string) => api<{ summary: RunSummary[] }>("GET", `/runs/summary${query({ application, days: days(d) })}`).then((r) => r.summary),
-  runs: (q: { application: string; request?: string; userToken?: string; outcome?: string; search?: string; days?: string; limit: number; offset?: number }) =>
+  runs: (q: { application: string; request?: string; userToken?: string; outcome?: string; blocked?: "1"; search?: string; days?: string; limit: number; offset?: number }) =>
     api<{ runs: Run[]; total: number }>("GET", `/runs${query({ ...q, days: q.days === undefined ? undefined : days(q.days) })}`),
   users: (q: { application: string; search?: string; sort: string; limit: number; offset: number; days: string }) =>
     api<QuotaPage>("GET", `/quotas${query({ ...q, days: days(q.days), use: 1 })}`),

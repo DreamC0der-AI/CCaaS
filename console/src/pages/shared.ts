@@ -12,7 +12,21 @@ export function outcomeChip(outcome: string, title?: string): HTMLElement {
   c.title = [title, known ? `${outcome}: ${known.text}` : outcome].filter(Boolean).join("\n");
   return c;
 }
-export const OUTCOME_CHOICES: [string, string][] = [["", "Every result"], ["completed", "Completed"], ["over_limit", "Over limit"], ["timed_out", "Timed out"], ["other", "Failed or stopped"]];
+export const OUTCOME_CHOICES: [string, string][] = [["", "Every result"], ["completed", "Completed"], ["over_limit", "Over limit"], ["timed_out", "Timed out"], ["other", "Failed or stopped"], ["blocked", "Network blocked"]];
+
+/** The addresses the sandbox refused a run, as "example.org:443". */
+export const blockedText = (run: Run): string => (run.blocked ?? []).map((b) => `${b.host}:${b.port}${b.count > 1 ? ` (${b.count} times)` : ""}`).join(", ");
+
+/** A run's result, with a second chip when the sandbox refused it something. */
+export function resultCell(run: Run): HTMLElement {
+  const box = h("span", "chips", outcomeChip(run.outcome, run.overLimit));
+  if (run.blocked?.length) {
+    const c = chip(`network blocked`, "bad");
+    c.title = `network_blocked: ${blockedText(run)}`;
+    box.append(" ", c);
+  }
+  return box;
+}
 
 /** A cost in dollars, in the application's credit when it has a rate. */
 export const costIn = (app: Application, dollars: unknown) =>
@@ -47,6 +61,7 @@ export function runDialog(app: Application, run: Run, entry?: LedgerEntry): void
     h("h2", null, `${run.request} for ${run.userToken}`),
     h("div", "kvs",
       row("When", when(run.ts)), row("Result", outcomeChip(run.outcome)), row("Limit it hit", run.overLimit),
+      row("Network blocked", run.blocked?.length ? h("span", "wrap", `${blockedText(run)}. The sandbox refused these addresses because the request does not list them (network_blocked).`) : undefined),
       row("Took", seconds(run.durationMs)), row("Model", run.model), row("Backend", run.backend),
       row("Model calls", run.cost?.modelCalls !== undefined && String(run.cost.modelCalls)),
       row("Tokens", t && `${tokens(t.input)} input, ${tokens(t.output)} output, ${tokens(t.cacheRead)} read from cache, ${tokens(t.cacheWrite5m + t.cacheWrite1h)} written to cache`),

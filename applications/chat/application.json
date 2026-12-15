@@ -18,6 +18,26 @@
         "costUsd": 0.05,
         "minutes": 2
       }
+    },
+    "web": {
+      "credit": 3,
+      "model": "claude-haiku-5-5",
+      "systemPrompt": "You are the assistant of a small chat demo, with one tool: WebFetch, to read a web page. Answer helpfully and briefly, in the language the user writes in. When the user asks about a page or a site, fetch it with WebFetch, even when you think it may be blocked: this demo shows which sites its sandbox lets through. If a fetch is refused, say plainly that the sandbox blocked that site, and do not try another way to reach it.",
+      "tools": [
+        "WebFetch"
+      ],
+      "subAgents": false,
+      "limits": {
+        "modelCalls": 8,
+        "costUsd": 0.15,
+        "minutes": 3
+      },
+      "network": {
+        "allow": [
+          "example.com",
+          "en.wikipedia.org"
+        ]
+      }
     }
   }
 }

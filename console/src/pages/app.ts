@@ -3,13 +3,13 @@
 import { type Application, get, type Run, type RunSummary } from "../api.js";
 import { at, go } from "../router.js";
 import { button, credits, h, head, hint, link, notice, percent, section, seconds, select, stat, stats, table, tokens, unit, usd, when, windowWords, WINDOWS } from "../ui.js";
-import { costIn, creditDialog, margin, marginCell, modelCell, outcomeChip, runDialog, sumTokens } from "./shared.js";
+import { costIn, creditDialog, margin, marginCell, modelCell, outcomeChip, resultCell, runDialog, sumTokens } from "./shared.js";
 
 export const runColumns = (app: Application, withRequest = true) => [
   { head: "When", cell: (r: Run) => when(r.ts) },
   ...(withRequest ? [{ head: "Request", cell: (r: Run) => (app.requests[r.request] ? link(at.request(app.name, r.request), r.request) : r.request) }] : []),
   { head: "User token", cell: (r: Run) => link(at.user(app.name, r.userToken), r.userToken, "mono") },
-  { head: "Result", cell: (r: Run) => outcomeChip(r.outcome, r.overLimit) },
+  { head: "Result", cell: (r: Run) => resultCell(r) },
   { head: "Took", num: true, cell: (r: Run) => seconds(r.durationMs) },
   { head: "Tokens", num: true, cell: (r: Run) => (r.cost?.tokens ? tokens(sumTokens(r.cost.tokens)) : "") },
   { head: "Cost", num: true, cell: (r: Run) => costIn(app, r.cost?.simulatedUsd) },

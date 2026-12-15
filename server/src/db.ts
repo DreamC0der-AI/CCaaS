@@ -69,7 +69,9 @@ CREATE TABLE IF NOT EXISTS runs (
   model_calls   INTEGER,
   simulated_usd REAL,
   -- The whole cost object (tokens by kind, by model) as JSON.
-  cost          TEXT
+  cost          TEXT,
+  -- What the sandbox refused the run (network_blocked), as JSON: [{ host, port, reason, count }].
+  blocked       TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS runs_by_request ON runs (application, request, id);
 CREATE INDEX IF NOT EXISTS runs_by_user ON runs (application, user_token, id);
@@ -87,6 +89,7 @@ function open(): DatabaseSync {
   // Databases made before a column existed get it here.
   const columns = (table: string) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => String(c.name));
   if (!columns("ledger").includes("payment_id")) db.exec("ALTER TABLE ledger ADD COLUMN payment_id TEXT");
+  if (!columns("runs").includes("blocked")) db.exec("ALTER TABLE runs ADD COLUMN blocked TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS ledger_by_payment ON ledger (application, payment_id) WHERE payment_id IS NOT NULL");
   try { chmodSync(file, 0o600); } catch { /* not ours to change */ }
   handle = db;
@@ -287,14 +290,17 @@ export interface StoredRun {
   credit: number;
   charged: number;
   cost?: { modelCalls?: number; simulatedUsd?: number };
+  /** What the sandbox refused the run: each address once, with how often. */
+  blocked?: { host: string; port: number; reason: string; count: number }[];
 }
 
-const INSERT_RUN = `INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, over_limit, duration_ms, credit, charged, model_calls, simulated_usd, cost)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const INSERT_RUN = `INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, over_limit, duration_ms, credit, charged, model_calls, simulated_usd, cost, blocked)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 const whole = (n: unknown): number | null => (typeof n === "number" && Number.isFinite(n) ? Math.round(n) : null);
 const runValues = (r: StoredRun): SQLInputValue[] => [
   r.ts, r.application, r.request, r.userToken, r.trackId, r.sessionId, r.model, r.backend, r.outcome, r.overLimit ?? null, whole(r.durationMs),
   whole(r.credit) ?? 0, whole(r.charged) ?? 0, whole(r.cost?.modelCalls), typeof r.cost?.simulatedUsd === "number" ? r.cost.simulatedUsd : null, r.cost ? JSON.stringify(r.cost) : null,
+  r.blocked?.length ? JSON.stringify(r.blocked) : null,
 ];
 
 export function insertRun(run: StoredRun): void {
@@ -305,6 +311,8 @@ export interface RunFilter {
   application?: string; applications?: string[]; request?: string; userToken?: string;
   /** completed, over_limit, timed_out, or other for every other ending. */
   outcome?: string;
+  /** Only runs that the sandbox refused something (network_blocked). */
+  blocked?: boolean;
   /** Only runs from this time on (an ISO time). */
   since?: string;
   /** A part of a user token or of a track id. */
@@ -322,6 +330,7 @@ function runWhere(filter: RunFilter): { w: string; values: SQLInputValue[] } {
   if (filter.userToken !== undefined) { where.push("user_token = ?"); values.push(filter.userToken); }
   if (filter.outcome === "other") where.push(`outcome NOT IN (${NAMED_OUTCOMES.map((o) => `'${o}'`).join(",")})`);
   else if (filter.outcome !== undefined) { where.push("outcome = ?"); values.push(filter.outcome); }
+  if (filter.blocked) where.push("blocked IS NOT NULL");
   if (filter.since !== undefined) { where.push("ts >= ?"); values.push(filter.since); }
   if (filter.search) { where.push("(instr(lower(user_token), lower(?)) > 0 OR instr(lower(track_id), lower(?)) > 0)"); values.push(filter.search, filter.search); }
   return { w: where.length ? `WHERE ${where.join(" AND ")}` : "", values };
@@ -402,6 +411,7 @@ function storedRun(r: Record<string, unknown>): StoredRun {
     if (r.over_limit !== null) run.overLimit = String(r.over_limit);
     if (r.duration_ms !== null) run.durationMs = Number(r.duration_ms);
     if (r.cost !== null) { try { run.cost = JSON.parse(String(r.cost)); } catch { /* kept without its cost */ } }
+    if (r.blocked !== null && r.blocked !== undefined) { try { run.blocked = JSON.parse(String(r.blocked)); } catch { /* kept without it */ } }
     return run;
   }
 }

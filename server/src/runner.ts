@@ -376,7 +376,10 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   // Claude Code deletes its own conversations after cleanupPeriodDays (30 by default).
   // CCaaS removes unused sessions itself (CCAAS_IDLE_DAYS), so Claude Code is told to
   // keep them longer than that and never empties a session that CCaaS still has.
-  args.push("--settings", JSON.stringify({ cleanupPeriodDays: keepDays }));
+  // A task of a registered application: WebFetch does not first ask api.anthropic.com whether a
+  // site may be read. The sandbox refuses that call (only the model is reached, through the
+  // gateway), so every fetch would fail; what a run may reach is its request's network list.
+  args.push("--settings", JSON.stringify({ cleanupPeriodDays: keepDays, ...(def ? { skipWebFetchPreflight: true } : {}) }));
   // A task of a registered application: only the settings CCaaS wrote, and no MCP servers.
   if (def && space.user) args.push("--setting-sources", "user", "--strict-mcp-config");
   // A task of a registered application runs by its request: only the listed tools, no

@@ -508,6 +508,9 @@ In the Docker image every run of an application runs in a sandbox of its own
   ```
 
   - Nothing listed: no network but the model.
+  - WebFetch reads a listed site without first asking `api.anthropic.com` whether the
+    site may be read (Claude Code's `skipWebFetchPreflight`): that call would be
+    refused, and the request's list is what decides.
   - `allow`: host names or addresses, each with an optional `:port`; without one, ports
     80 and 443. `*.example.com` is any name under `example.com`, not `example.com`
     itself. IPv6 in brackets: `[2001:db8::1]:443`. Up to 100.
@@ -524,8 +527,9 @@ In the Docker image every run of an application runs in a sandbox of its own
   A refused connection gets `403` from the proxy, with `X-Proxy-Error: network_blocked`
   and the reason. Each refusal is recorded with the named error `network_blocked`: a
   `blocked` event in the task's events (`{ code, host, port, reason, text }`, once per
-  host, port and reason), `blocked` in `turn_end` and in the reply of `POST /tasks`
-  (`[{ host, port, reason, count }]`), and a line in the server's log. The reasons:
+  host, port and reason), `blocked` in `turn_end`, in the reply of `POST /tasks` and in
+  the run's line of `GET /runs` (`[{ host, port, reason, count }]`, and `?blocked=1`
+  lists only such runs), and a line in the server's log. The reasons:
 
   | `reason` | Meaning |
   | --- | --- |
@@ -589,7 +593,7 @@ settled.
 
 | Call | Result |
 | --- | --- |
-| `GET /runs` | `{ runs: [Run], total }`, newest first; `total` counts every run the filters select. `?application=`, `?request=`, `?userToken=`, `?outcome=` (`completed`, `over_limit`, `timed_out`, or `other` for every other ending), `?search=` (any part of a user token or a track id), `?since=<time>` or `?days=N`, `?limit=` (default 100, at most 1000), `?offset=` for the next page |
+| `GET /runs` | `{ runs: [Run], total }`, newest first; `total` counts every run the filters select. `?application=`, `?request=`, `?userToken=`, `?outcome=` (`completed`, `over_limit`, `timed_out`, or `other` for every other ending), `?search=` (any part of a user token or a track id), `?blocked=1` (only runs the sandbox refused something, `network_blocked`), `?since=<time>` or `?days=N`, `?limit=` (default 100, at most 1000), `?offset=` for the next page |
 | `GET /runs/totals` | `{ totals: [Totals] }`: for each application and model, `runs`, `completed`, `overLimit`, `timedOut`, `charged` (credits), `costUsd` and `tokens` (by kind). The same filters, and `?registered=1` |
 | `GET /runs/summary` | `{ summary: [Summary] }`: cost against credit for each request of each application, one summary per model it ran on. The same filters, `?registered=1` to leave out applications that were deleted, and `?last=N` to count only the newest N runs of each request |
 
@@ -599,7 +603,8 @@ settled.
   "sessionId": "8c1f…", "model": "claude-haiku-5-5", "backend": "claude-code",
   "outcome": "completed",          // or failed, interrupted, timed_out, over_limit, deleted, not_started, server_restarted (see Outcomes)
   "overLimit": "…",                // which limit stopped it, on over_limit
-  "durationMs": 5210, "credit": 5, "charged": 5, "cost": { … } }
+  "durationMs": 5210, "credit": 5, "charged": 5, "cost": { … },
+  "blocked": [{ "host": "example.org", "port": 443, "reason": "not_listed", "count": 1 }] }   // only when the sandbox refused something
 
 // Summary
 { "application": "chat-demo", "request": "chat", "model": "claude-haiku-5-5",

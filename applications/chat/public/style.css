@@ -98,6 +98,18 @@ input:focus-visible, textarea:focus-visible, input:focus, textarea:focus { borde
 .composer button { min-height: 40px; }
 .note { padding: 8px max(20px, calc(50% - 380px)) 16px; min-height: 36px; }
 
+/* The kind of conversation: a choice of two for a new one, a title once it has begun. Web access lists its sites. */
+.mode-bar { display: grid; gap: 6px; padding: 16px max(20px, calc(50% - 380px)) 12px; border-bottom: var(--rule-hair) solid var(--color-rule); }
+.modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.mode { min-height: 34px; padding: 0 14px; }
+.mode.on { background: color-mix(in oklab, var(--color-accent) 18%, transparent); border-color: var(--color-accent); color: var(--color-ink); }
+.mode-title { font: 500 16px/1.2 var(--font-display); letter-spacing: var(--tracking-display); }
+.sites { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sites code { font: 500 12.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--color-ink); background: color-mix(in oklab, var(--color-light) 7%, transparent); border-radius: 6px; padding: 2px 6px; }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 6px; margin-right: 7px; border-radius: var(--radius-pill); color: var(--color-accent-ink); background: var(--color-accent); vertical-align: 1px; }
+.msg .blocked { margin-top: 8px; padding: 8px 12px; border-radius: var(--radius-inner); color: var(--color-ink); background: color-mix(in oklab, var(--color-accent-2) 14%, transparent); border: var(--rule-hair) solid color-mix(in oklab, var(--color-accent-2) 45%, transparent); }
+.msg .blocked strong { color: var(--color-accent-2); font-weight: 600; }
+
 .shop { width: min(500px, calc(100vw - 24px)); background: var(--color-paper-2); }
 .shop::backdrop { background: oklch(8% 0.02 268 / 0.6); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
 .packs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
