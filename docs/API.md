@@ -673,7 +673,7 @@ is logged in and what a session may be set to.
 
 ```jsonc
 {
-  "version": "0.3.2",
+  "version": "0.4.0",
   "apiVersion": "v1",
   "claude": {
     "installed": true,
@@ -1341,7 +1341,7 @@ Things a client author should know about the current version:
 
 ## Changes
 
-**Next version** (API `v1`)
+**0.4.0** (API `v1`)
 
 - **The sandbox** (see [The sandbox](#the-sandbox)). Each end user of an application has
   a space of their own; runs see only it, start with CCaaS's settings only, and reach
