@@ -10,7 +10,9 @@ const PAGE = 25;
 export async function runsPage(name: string, query: URLSearchParams): Promise<Node[]> {
   const q = { request: query.get("request") ?? "", outcome: query.get("outcome") ?? "", search: query.get("search") ?? "", days: query.get("days") ?? "7" };
   const offset = Math.max(0, Number(query.get("offset")) || 0);
-  const filter = { application: name, request: q.request || undefined, outcome: q.outcome || undefined, search: q.search || undefined, days: q.days };
+  // "Network blocked" is not an outcome: it picks the runs the sandbox refused something, however they ended.
+  const blocked = q.outcome === "blocked";
+  const filter = { application: name, request: q.request || undefined, outcome: (!blocked && q.outcome) || undefined, blocked: blocked ? "1" as const : undefined, search: q.search || undefined, days: q.days };
   const [app, page, totals, ledger] = await Promise.all([
     get.application(name), get.runs({ ...filter, limit: PAGE, offset }),
     get.runTotals({ application: name, request: filter.request, days: q.days }), get.ledgerTotals({ application: name, days: q.days }),
@@ -43,6 +45,6 @@ export async function runsPage(name: string, query: URLSearchParams): Promise<No
     ),
     table(runColumns(app), page.runs, { onRow: (r) => runDialog(app, r), empty: "No run matches." }),
     pager(offset, page.runs.length, page.total, PAGE, (o) => to({ offset: o || undefined })),
-    hint(`The boxes count the ${windowWords(q.days)}${q.request ? `, for ${q.request}` : ""}. A row opens the run: its tokens, the limit it hit, its track id. A call that was refused for no credit never became a run; it is a line in the ledger. Costs are in ${app.creditUsd ? unit(name) : "dollars"}.`),
+    hint(`The boxes count the ${windowWords(q.days)}${q.request ? `, for ${q.request}` : ""}. A row opens the run: its tokens, the limit it hit, the addresses the sandbox refused, its track id. A call that was refused for no credit never became a run; it is a line in the ledger. Costs are in ${app.creditUsd ? unit(name) : "dollars"}.`),
   ];
 }

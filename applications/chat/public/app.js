@@ -18,6 +18,8 @@ async function api(method, path, body) {
 
 let current; // the open conversation's id
 let sending = false;
+let modes = []; // the kinds of conversation: plain chat, and chat with web access
+let mode = "chat"; // the kind of the open conversation, or of the next one to start
 
 // ----- the door -----
 function showDoor() { $("app").hidden = true; $("door").hidden = false; $("door-name").focus(); }
@@ -41,6 +43,8 @@ async function refreshMe() {
   $("name").textContent = me.name;
   showCredits(me.credits);
   $("price").textContent = me.pricePerMessage ? `${me.pricePerMessage} credit${me.pricePerMessage === 1 ? "" : "s"} per message` : "";
+  modes = me.modes ?? [];
+  showMode();
   return me;
 }
 
@@ -50,39 +54,87 @@ async function refreshList() {
   $("list").replaceChildren(...conversations.map((c) => {
     const row = el("div", `item${c.id === current ? " active" : ""}`);
     const open = el("button", "quiet title", c.title);
+    if (c.mode === "web") { const tag = el("span", "tag", "web"); tag.title = "Chat with web access"; open.prepend(tag); }
     open.addEventListener("click", () => void openConversation(c.id));
     const remove = el("button", "quiet remove", "×");
     remove.title = "Delete this conversation";
     remove.addEventListener("click", async () => {
       if (!confirm("Delete this conversation?")) return;
       try { await api("DELETE", `/conversations/${c.id}`); } catch (err) { return note(err.message); }
-      if (current === c.id) { current = undefined; showMessages([]); }
+      if (current === c.id) { current = undefined; showMode(); showMessages([]); }
       void refreshList();
     });
     row.append(open, remove);
     return row;
   }));
 }
-function bubble(role, text, extra) {
+const creditWord = (n) => (n ? `${n} credit${n === 1 ? "" : "s"}` : undefined);
+function bubble(role, text, extra, blocked) {
   const b = el("div", `msg ${role}`);
   b.append(el("div", "text", text));
+  // What the sandbox of CCaaS refused while this reply was made (network_blocked).
+  if (blocked?.length) {
+    const sites = [...new Set(blocked.map((x) => (x.port === 443 || x.port === 80 ? x.host : `${x.host}:${x.port}`)))];
+    const n = el("div", "blocked small");
+    n.append(el("strong", undefined, "Blocked by the sandbox: "), document.createTextNode(`${sites.join(", ")}. This conversation may reach only the sites listed above.`));
+    b.append(n);
+  }
   if (extra) b.append(el("div", "muted small", extra));
   return b;
+}
+
+// ----- the kind of conversation -----
+// A new conversation can be a plain chat or a chat with web access. Once it has
+// messages its kind stays; the bar above the messages says which it is.
+function showMode() {
+  const bar = $("mode-bar");
+  const chosen = modes.find((m) => m.id === mode) ?? modes[0];
+  if (!chosen || modes.length < 2) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const fresh = !current;
+  const parts = [];
+  if (fresh) {
+    const pick = el("div", "modes");
+    pick.setAttribute("role", "radiogroup");
+    pick.setAttribute("aria-label", "Kind of conversation");
+    for (const m of modes) {
+      const b = el("button", `mode${m.id === chosen.id ? " on" : ""}`, m.title);
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(m.id === chosen.id));
+      if (m.price) b.append(el("span", "muted small", ` · ${creditWord(m.price)}`));
+      b.addEventListener("click", () => { mode = m.id; showMode(); $("text").focus(); });
+      pick.append(b);
+    }
+    parts.push(pick);
+  } else {
+    parts.push(el("div", "mode-title", chosen.title));
+  }
+  const about = el("div", "muted small", chosen.about);
+  parts.push(about);
+  if (chosen.sites?.length) {
+    const list = el("div", "sites small");
+    list.append(el("span", "muted", "Allowed sites:"), ...chosen.sites.map((site) => el("code", undefined, site)));
+    parts.push(list);
+  }
+  bar.replaceChildren(...parts);
 }
 function showMessages(messages) {
   const box = $("messages");
   if (!messages.length) return box.replaceChildren(el("div", "empty muted", "Ask something. Each reply costs credits, counted by CCaaS for your account in this application."));
-  box.replaceChildren(...messages.map((m) => bubble(m.role, m.text, m.role === "assistant" && m.charged ? `${m.charged} credit${m.charged === 1 ? "" : "s"}` : undefined)));
+  box.replaceChildren(...messages.map((m) => bubble(m.role, m.text, m.role === "assistant" ? creditWord(m.charged) : undefined, m.blocked)));
   box.scrollTop = box.scrollHeight;
 }
 async function openConversation(id) {
   current = id;
   const c = await api("GET", `/conversations/${id}`);
+  mode = c.mode ?? "chat";
+  showMode();
   showMessages(c.messages);
   void refreshList();
   $("text").focus();
 }
-$("new").addEventListener("click", () => { current = undefined; showMessages([]); void refreshList(); $("text").focus(); });
+$("new").addEventListener("click", () => { current = undefined; showMode(); showMessages([]); void refreshList(); $("text").focus(); });
 
 const note = (text) => { $("note").textContent = text ?? ""; };
 
@@ -95,7 +147,7 @@ $("composer").addEventListener("submit", async (e) => {
   $("send").disabled = true;
   note("");
   try {
-    if (!current) current = (await api("POST", "/conversations", {})).id;
+    if (!current) { current = (await api("POST", "/conversations", { mode })).id; showMode(); }
     const box = $("messages");
     if (box.querySelector(".empty")) box.replaceChildren();
     const mine = bubble("user", text);
@@ -106,7 +158,7 @@ $("composer").addEventListener("submit", async (e) => {
     input.value = "";
     try {
       const r = await api("POST", `/conversations/${current}/messages`, { text });
-      waiting.replaceWith(bubble("assistant", r.reply, r.charged ? `${r.charged} credit${r.charged === 1 ? "" : "s"}` : undefined));
+      waiting.replaceWith(bubble("assistant", r.reply, creditWord(r.charged), r.blocked));
       showCredits(r.credits);
       box.scrollTop = box.scrollHeight;
       void refreshList();

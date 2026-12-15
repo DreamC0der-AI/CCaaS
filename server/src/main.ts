@@ -28,6 +28,7 @@ import {
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
 import type { RunCost } from "./runner.js";
+import type { Blocked } from "./sandbox.js";
 import {
   answerPermission, claudeStatus, drain, interruptTurn, isRunning, isStopping, runningCount, knownConnectors, lastPrompt, openPermissions, queuedTasks, startTurn,
   startTurnWhenFree, stopAll, TurnError,
@@ -610,6 +611,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       outcome: url.searchParams.get("outcome") ?? undefined,
       since: sinceParam(url),
       search: url.searchParams.get("search")?.trim().slice(0, 200) || undefined,
+      // ?blocked=1: only runs that the sandbox refused something (network_blocked).
+      blocked: url.searchParams.get("blocked") === "1" || undefined,
     };
     if (filter.outcome !== undefined && !/^[a-z_]{1,40}$/.test(filter.outcome)) throw new HttpError(400, "outcome is completed, over_limit, timed_out or other", "invalid_outcome");
     const number = (name: string, fallback: number | undefined, max: number) => {
@@ -876,6 +879,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
             application: app.name, request: requestName, userToken, trackId, sessionId: id, model, backend: backend.name, outcome,
             overLimit: end?.overLimit as string | undefined, durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
             credit: def.credit, charged: hold.settled()?.charged ?? 0, cost: end?.cost as RunCost | undefined,
+            blocked: end?.blocked as Blocked[] | undefined,
           });
         };
         const settle = (end: StoredEvent) => {

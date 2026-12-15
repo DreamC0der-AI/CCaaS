@@ -260,7 +260,7 @@ try {
   check("the same request can be edited as JSON", (await page.locator("#body textarea").inputValue()).includes('"credit": 3'));
 
   await open("/apps/chat/new-request");
-  await page.locator("label.field", { hasText: "Name" }).locator("input").fill("summarize");
+  await page.getByRole("textbox", { name: /^Name/ }).fill("summarize");
   await after(() => page.getByRole("button", { name: "Add request" }).click());
   check("a request can be added", Boolean((await api("GET", "/applications/chat")).body.application.requests.summarize));
 
@@ -274,7 +274,8 @@ try {
   await page.locator("dialog[open] button[type=submit]").click();
   await page.waitForSelector("dialog[open] .secret code");
   const key = await text("dialog[open] .secret code");
-  check("a new application key is shown once", key.length > 20 && (await api("GET", "/applications/chat")).body.application.tokenId !== oldKey);
+  // A new key keeps the application's token id, so its end users keep their spaces.
+  check("a new application key is shown once", key.length > 20 && (await api("GET", "/applications/chat")).body.application.tokenId === oldKey);
   const who = await fetch(`${BASE}/api/v1/whoami`, { headers: { Authorization: `Bearer ${key}` } }).then((r) => r.json());
   check("and it is the application's key", who.application === "chat", who);
   await page.locator("dialog[open] button", { hasText: "I have copied it" }).click();

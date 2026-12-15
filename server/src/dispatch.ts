@@ -8,6 +8,7 @@
 // model calls and the hard stop in gateway.ts, the price table in prices.ts.
 import { countRuns, insertRun, type RunFilter, runTotals, selectRuns } from "./db.js";
 import type { Actor, RunCost } from "./runner.js";
+import type { Blocked } from "./sandbox.js";
 import { startTurnWhenFree } from "./runner.js";
 
 /** What every backend does for the dispatch manager. */
@@ -62,6 +63,8 @@ export interface RunRecord {
   credit: number;
   charged: number;
   cost?: RunCost;
+  /** What the sandbox refused the run (network_blocked): each address once, with how often. */
+  blocked?: Blocked[];
 }
 
 export function recordRun(run: Omit<RunRecord, "ts">): void {

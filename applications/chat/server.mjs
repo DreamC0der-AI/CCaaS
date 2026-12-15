@@ -18,7 +18,9 @@
 //   CCAAS_URL            http://localhost:8787
 //   CCAAS_APP_KEY        the application's key (from registering applications/chat/application.json)
 //   CCAAS_TOPUP_KEY      the application's top-up key
-//   CHAT_REQUEST         chat: the registered request a message is sent as
+//   CHAT_REQUEST         chat: the registered request a plain chat's messages are sent as
+//   CHAT_WEB_REQUEST     web: the registered request of a chat with web access (tools and a few
+//                        allowed sites, see application.json); empty to offer plain chat only
 //   CHAT_FREE_CREDITS    0: credits a new user starts with, as a gift from the application
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -46,7 +48,25 @@ const CCAAS_URL = setting("CCAAS_URL", "http://localhost:8787").replace(/\/+$/, 
 const APP_KEY = setting("CCAAS_APP_KEY");
 const TOPUP_KEY = setting("CCAAS_TOPUP_KEY");
 const REQUEST = setting("CHAT_REQUEST", "chat");
+const WEB_REQUEST = setting("CHAT_WEB_REQUEST", "web");
 const FREE_CREDITS = Math.max(0, Math.floor(Number(setting("CHAT_FREE_CREDITS", "0")) || 0));
+
+/**
+ * The kinds of conversation a user can start. Each is one registered request of the
+ * application (application.json): a plain chat with no tools, and a chat that may read
+ * web pages, but only of the sites its request lists. The sandbox of CCaaS refuses the
+ * rest, and the reply says which sites it refused.
+ */
+const definition = (() => { try { return JSON.parse(readFileSync(join(here, "application.json"), "utf8")); } catch { return { requests: {} }; } })();
+const MODES = [
+  { id: "chat", request: REQUEST, title: "Chat", about: "No tools: Claude only answers." },
+  ...(WEB_REQUEST ? [{
+    id: "web", request: WEB_REQUEST, title: "Chat with web access",
+    about: "Claude may read web pages, but the sandbox lets through only the sites listed here.",
+    sites: definition.requests?.[WEB_REQUEST]?.network?.allow ?? [],
+  }] : []),
+];
+const modeOf = (id) => MODES.find((m) => m.id === id) ?? MODES[0];
 
 /** What a user can buy. Prices are for show: the payment is simulated. */
 const PACKS = [
@@ -100,6 +120,12 @@ CREATE TABLE IF NOT EXISTS orders (
   paid_at    TEXT
 );
 `);
+// Databases made before a column existed get it here.
+const columns = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+// The kind of conversation (MODES): chat or web.
+if (!columns("conversations").includes("mode")) db.exec("ALTER TABLE conversations ADD COLUMN mode TEXT NOT NULL DEFAULT 'chat'");
+// The sites the sandbox refused while this reply was made, as JSON: [{ host, port, reason, count }].
+if (!columns("messages").includes("blocked")) db.exec("ALTER TABLE messages ADD COLUMN blocked TEXT");
 
 const now = () => new Date().toISOString();
 const newId = (prefix, bytes = 9) => `${prefix}_${randomBytes(bytes).toString("base64url")}`;
@@ -191,9 +217,8 @@ async function topUp(user, credits, paymentId, note) {
   return data.quota.available;
 }
 
-let requestPrice;
-/** The price of one message in credits, for showing. Read from the last answer CCaaS gave. */
-const priceNote = () => requestPrice ?? null;
+/** The price of one message of each kind in credits, for showing. Read from the last answer CCaaS gave. */
+const prices = new Map();
 
 // ---------- the routes ----------
 
@@ -262,12 +287,15 @@ async function api(req, res, url) {
   if (!user) throw new Refusal(401, "Log in first.", "login_required");
 
   if (route === "GET /api/me") {
-    return json(res, 200, { name: user.name, credits: await creditsOf(user), pricePerMessage: priceNote(), packs: PACKS });
+    return json(res, 200, {
+      name: user.name, credits: await creditsOf(user), pricePerMessage: prices.get(REQUEST) ?? null, packs: PACKS,
+      modes: MODES.map(({ id, title, about, sites, request }) => ({ id, title, about, sites, price: prices.get(request) ?? definition.requests?.[request]?.credit ?? null })),
+    });
   }
 
   // ----- conversations -----
   if (route === "GET /api/conversations") {
-    return json(res, 200, { conversations: db.prepare("SELECT id, title, updated_at AS updatedAt FROM conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200").all(user.id) });
+    return json(res, 200, { conversations: db.prepare("SELECT id, title, mode, updated_at AS updatedAt FROM conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200").all(user.id) });
   }
   if (parts[1] === "conversations" && parts[2]) {
     // A user reaches their own conversations only.
@@ -276,8 +304,9 @@ async function api(req, res, url) {
     // The track-id of a conversation: one task in CCaaS per conversation, continued by every message.
     const trackId = `chat.${conversation.id}`;
     if (parts.length === 3 && req.method === "GET") {
-      const messages = db.prepare("SELECT role, text, charged, created_at AS at FROM messages WHERE conversation_id = ? ORDER BY id").all(conversation.id);
-      return json(res, 200, { id: conversation.id, title: conversation.title, messages, busy: busy.has(conversation.id) });
+      const messages = db.prepare("SELECT role, text, charged, blocked, created_at AS at FROM messages WHERE conversation_id = ? ORDER BY id").all(conversation.id)
+        .map((m) => ({ ...m, blocked: m.blocked ? JSON.parse(m.blocked) : undefined }));
+      return json(res, 200, { id: conversation.id, title: conversation.title, mode: modeOf(conversation.mode).id, messages, busy: busy.has(conversation.id) });
     }
     if (parts.length === 3 && req.method === "DELETE") {
       if (busy.has(conversation.id)) throw new Refusal(409, "Wait for the reply first.", "busy");
@@ -292,8 +321,10 @@ async function api(req, res, url) {
       if (busy.has(conversation.id)) throw new Refusal(409, "Wait for the reply to your last message.", "busy");
       busy.add(conversation.id);
       try {
-        const { status, data } = await ccaas(APP_KEY, "POST", "/tasks", { request: REQUEST, userToken: user.user_token, trackId, text });
-        if (typeof data.credit === "number") requestPrice = data.credit;
+        // A conversation keeps its kind: every message of it is sent as the same request.
+        const request = modeOf(conversation.mode).request;
+        const { status, data } = await ccaas(APP_KEY, "POST", "/tasks", { request, userToken: user.user_token, trackId, text });
+        if (typeof data.credit === "number") prices.set(request, data.credit);
         if (status === 402) throw new Refusal(402, "You have no credit left. Buy credits to go on.", "no_credit");
         if (status !== 200 || !data.ok) {
           console.error(`CCaaS did not answer a message: ${status} ${data.code ?? ""} ${data.error ?? ""}`);
@@ -301,19 +332,24 @@ async function api(req, res, url) {
           throw new Refusal(502, data.code === "over_limit" ? "That needed more work than one message allows. You were not charged." : "No reply came back. You were not charged.", data.code ?? "no_reply");
         }
         const at = now();
-        const insert = db.prepare("INSERT INTO messages (conversation_id, role, text, charged, created_at) VALUES (?, ?, ?, ?, ?)");
-        insert.run(conversation.id, "user", text, null, at);
-        insert.run(conversation.id, "assistant", String(data.result ?? ""), data.charged ?? 0, at);
+        // The sites the sandbox refused for this reply (network_blocked), to show under it.
+        const blocked = Array.isArray(data.blocked) && data.blocked.length ? data.blocked : undefined;
+        const insert = db.prepare("INSERT INTO messages (conversation_id, role, text, charged, blocked, created_at) VALUES (?, ?, ?, ?, ?, ?)");
+        insert.run(conversation.id, "user", text, null, null, at);
+        insert.run(conversation.id, "assistant", String(data.result ?? ""), data.charged ?? 0, blocked ? JSON.stringify(blocked) : null, at);
         const first = !db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? LIMIT 1 OFFSET 2").get(conversation.id);
         db.prepare("UPDATE conversations SET updated_at = ?, title = ? WHERE id = ?").run(at, first ? text.slice(0, 60) : conversation.title, conversation.id);
-        return json(res, 200, { reply: String(data.result ?? ""), charged: data.charged ?? 0, credits: data.creditLeft ?? null });
+        return json(res, 200, { reply: String(data.result ?? ""), charged: data.charged ?? 0, credits: data.creditLeft ?? null, blocked });
       } finally { busy.delete(conversation.id); }
     }
   }
   if (route === "POST /api/conversations") {
+    const wanted = (await readJson(req)).mode ?? "chat";
+    const mode = MODES.find((m) => m.id === wanted);
+    if (!mode) throw new Refusal(400, "No such kind of conversation.", "bad_mode");
     const id = newId("c");
-    db.prepare("INSERT INTO conversations (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(id, user.id, "New conversation", now(), now());
-    return json(res, 201, { id, title: "New conversation" });
+    db.prepare("INSERT INTO conversations (id, user_id, title, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, user.id, "New conversation", mode.id, now(), now());
+    return json(res, 201, { id, title: "New conversation", mode: mode.id });
   }
 
   // ----- buying credits (simulated) -----
