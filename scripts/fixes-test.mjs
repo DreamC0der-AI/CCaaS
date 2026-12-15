@@ -172,7 +172,7 @@ try {
 
   section("A stop lets a running run finish");
   await topUp("dave", 20);
-  r = await task({ userToken: "dave", trackId: "t-drain", text: "sleep 2", wait: false });
+  r = await task({ userToken: "dave", trackId: "t-drain", text: "sleep 6", wait: false });
   check("a run is accepted", r.status === 202, r.body);
   await sleep(800);
   const started = Date.now();
