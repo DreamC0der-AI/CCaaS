@@ -44,7 +44,9 @@ Contents: [Basics](#basics) · [Authentication](#authentication) · [Client toke
 | `409` | Not possible in the current state, e.g. the session is already running a turn |
 | `413` | Body over 1 MB, or upload over the upload limit |
 | `415` | A JSON body was expected and `Content-Type: application/json` is missing |
-| `429` | Too many turns running, or too many wrong login tokens |
+| `429` | Too many turns running, too many tasks waiting, or too many wrong login tokens |
+| `402` | An end user of an application has too little credit for the request |
+| `503` | The server cannot take the request now: no API key outside test mode, no sandbox, or the server is restarting |
 | `502` | `git clone` failed, or a turn that was waited for failed |
 | `504` | A turn that was waited for ran into the turn timeout |
 | `500` | `{ "error": "internal error", "code": "internal" }`; details are in the server log |
@@ -54,16 +56,18 @@ for its status:
 
 | Status | General `code` | More specific codes |
 | --- | --- | --- |
-| `400` | `invalid_request` | `invalid_cursor`, `attachment_not_found` |
+| `400` | `invalid_request` | `invalid_cursor`, `attachment_not_found`, `invalid_input`, `invalid_track_id`, `invalid_user_token`, `model_fixed`, `set_by_registry`, `application_required` |
 | `401` | `unauthorized` | `wrong_token` (`POST /login`), `wrong_code` (`POST /login/code`) |
-| `403` | `forbidden` | `owner_required`, `origin_not_allowed` |
+| `402` | | `quota_exceeded` (the end user has too little credit) |
+| `403` | `forbidden` | `owner_required`, `origin_not_allowed`, `application_not_registered`, `application_disabled`, `domain_not_allowed`, `request_not_allowed`, `tasks_only`, `topup_only` |
 | `404` | `not_found` | `session_not_found`, `file_not_found`, `permission_not_found`, `token_not_found` |
-| `409` | `conflict` | `session_busy` (a turn is running), `nothing_to_retry`, `folder_fixed` (`cwd` after the first prompt), `folder_exists` (clone target), `name_taken`, `too_many_tokens`, `turn_interrupted` |
-| `410` | `gone` | `session_deleted` |
+| `409` | `conflict` | `session_busy` (a turn is running), `track_id_taken` (the track-id belongs to another end user), `over_limit`, `nothing_to_retry`, `folder_fixed` (`cwd` after the first prompt), `folder_exists` (clone target), `name_taken`, `too_many_tokens`, `turn_interrupted` |
+| `410` | `gone` | `session_deleted` (also a task deleted while its request ran) |
 | `413` | `too_large` | `file_too_large` |
 | `415` | `unsupported_media_type` | |
 | `429` | `rate_limited` | `server_busy` (too many turns on the server), `queue_full` (too many tasks waiting), `too_many_attempts` (wrong login tokens) |
-| `503` | `unavailable` | `sandbox_unavailable` (runs of applications need the sandbox, and it cannot start), `no_free_space` (every end-user space is taken) |
+| `503` | `unavailable` | `api_key_required` (CCaaS runs on a Claude subscription login and test mode is off, see [Tasks](#tasks-by-track-id)), `sandbox_unavailable` (runs of applications need the sandbox, and it cannot start), `server_stopping` (the server is restarting; try again in a minute), `server_restarted`, `not_started`, `no_free_space` (every end-user space is taken) |
+| `501` | | `no_backend` (no backend serves the request's model) |
 | `502` | `upstream_failed` | `turn_failed`, `git_clone_failed` |
 | `504` | `timeout` | `turn_timed_out` |
 | `500` | `internal` | |
@@ -223,7 +227,7 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
 ```
 
 Each application counts in a credit of its own, written `$` and its name (`$chat-demo`,
-`$chat-demo`): the quota manager keeps one application's credit apart from another's, and
+`$myapp`): the quota manager keeps one application's credit apart from another's, and
 the console never adds them up. `credit` is what the [quota manager](#quotas) charges for
 one call, in that credit.
 
@@ -369,11 +373,16 @@ How a request is charged:
    than the price available gets `402 quota_exceeded` and no task is made. Checking and
    setting aside are one step, so requests arriving together cannot spend more than is
    there.
-2. When the request completes, the price is spent.
-3. When it fails, is stopped, times out, reaches a limit of its request or never starts, the price is given back and
-   nothing is charged. The same holds when the server stops while the request runs.
-4. When the task is deleted while its request runs, the price is spent: the caller
-   could have read the answer as it came.
+2. When the work was done, the price is spent: the request completed (`completed`), or
+   it ran until a limit stopped it, its request's own (`over_limit`) or the server's time
+   limit (`timed_out`). The model calls were made, so the user pays.
+3. When it fails (`failed`), is stopped with `/interrupt` (`interrupted`), never starts
+   (`not_started`) or is cut short because the server stopped (`server_restarted`), the
+   price is given back and nothing is charged.
+4. When the task is deleted while its request runs (`deleted`), the price is spent: the
+   caller could have read the answer as it came.
+
+The table in [Outcomes](#outcomes) says the same for each ending.
 
 ```jsonc
 // Quota
@@ -396,6 +405,10 @@ How a request is charged:
 | `POST /applications/:name/key` | | Owner only. Gives the application a new key: `201 { application, key }`, the key shown this once. The key it had stops working at once; the application's tasks, conversations and files stay as they are. `409 defined_by_file` for an application from a file, whose key the deployment gives |
 | `POST /applications/:name/topup-key` | | Owner only. Makes the application's top-up key: `201 { application, key }`, the key shown this once. Making one again replaces the one before, which stops working |
 | `DELETE /applications/:name/topup-key` | | Owner only. Removes it |
+| `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first; each entry has an `id`. `?application=`, `?userToken=`, `?search=` (any part of a user token), `?kind=` (`topup`, `spent`, `returned` or `refused`), `?since=` or `?days=`, `?before=<id>` for the next page, `?registered=1`, `?limit=` (default 100, at most 1000). With `?runs=1` and one application, each `spent` or `returned` entry has `run`: the run it is about |
+| `GET /quotas/totals` | | `{ application, userToken, totals }` for `?application=` (required) and optionally `?userToken=`, `?since=` or `?days=`: for each kind of ledger line, `{ lines, credits }` |
+| `GET /records` | | Owner only. `{ applications: [{ name, registered }] }`: every application that has a balance, a ledger line or a run, also those that were deleted |
+| `DELETE /records/:application` | | Owner only. Removes the credit, ledger lines and runs of an application that was deleted: `{ application, removed: { balances, ledger, runs } }`. `409 application_registered` while it is registered, `404` when it has none. The ledger is otherwise never changed: use this for test applications or ones whose records are not wanted |
 
 **The top-up key.** An application has two keys with two jobs. Its application key sends
 tasks and can never add credit, so a task key that leaks cannot make credit. Its top-up
@@ -407,10 +420,6 @@ application's server, and that server calls `POST /quotas` with the top-up key a
 payment's id. Because a payment counts once, the server can safely send the call again
 when it did not get an answer. The ledger line is a `topup` with `source: "payment"`
 and the `paymentId`. Taking credit back (a refund) is the owner's, by hand.
-| `GET /quotas/ledger` | | `{ entries: [Entry] }`, newest first; each entry has an `id`. `?application=`, `?userToken=`, `?search=` (any part of a user token), `?kind=` (`topup`, `spent`, `returned` or `refused`), `?since=` or `?days=`, `?before=<id>` for the next page, `?registered=1`, `?limit=` (default 100, at most 1000). With `?runs=1` and one application, each `spent` or `returned` entry has `run`: the run it is about |
-| `GET /quotas/totals` | | `{ application, userToken, totals }` for `?application=` (required) and optionally `?userToken=`, `?since=` or `?days=`: for each kind of ledger line, `{ lines, credits }` |
-| `GET /records` | | Owner only. `{ applications: [{ name, registered }] }`: every application that has a balance, a ledger line or a run, also those that were deleted |
-| `DELETE /records/:application` | | Owner only. Removes the credit, ledger lines and runs of an application that was deleted: `{ application, removed: { balances, ledger, runs } }`. `409 application_registered` while it is registered, `404` when it has none. The ledger is otherwise never changed: use this for test applications or ones whose records are not wanted |
 
 The owner sees and tops up everything. An application's key may read `GET /quotas` and
 `GET /quotas/ledger` and gets its own application's only, so a program can show a user
@@ -434,8 +443,8 @@ Things to know:
 
 - CCaaS trusts the application to say which user a request is for. It does not know
   the users, and a user token is not a secret.
-- A top-up's `source` is `"manual"` for now. A payment will write the same line with
-  another source.
+- A top-up's `source` is `"manual"` when the owner adds it, and `"payment"` when the
+  application's server adds it with its top-up key.
 - A request that the caller stops waiting for still runs to its end once it has
   started, and is charged if it completes.
 - Balances are kept by application name. They stay when an application is deleted and
@@ -469,8 +478,9 @@ Set on the request in the [registry](#applications), enforced on every run:
 | `network` | What a run may reach besides the model: `{ "allow": [...], "publicInternet": false }`. Left out: nothing. See [The sandbox](#the-sandbox) |
 
 A run that reaches a limit is stopped: its outcome is `over_limit`, `POST /tasks`
-answers `409 over_limit` with the limit in `error`, and nothing is charged to the
-user. The cost of the stopped run is the owner's.
+answers `409 over_limit` with the limit in `error`, and the user is charged the
+request's price, because the model calls were made. Set limits with room to spare, so
+that a normal run never reaches them.
 
 The limits on model calls and cost are enforced where every model call of the run
 passes, in the gateway that also holds the Claude credential. It does not depend on
@@ -905,16 +915,24 @@ task exists:
 
 | Refusal | When |
 | --- | --- |
+| `503 server_stopping` | the server is restarting and takes no new requests; try again in a minute |
 | `400 application_required` | the owner's token without `application` |
 | `403 application_not_registered` | the token is not an application's key, or the owner named an application that does not exist |
 | `403 application_disabled` | the application is switched off |
 | `403 domain_not_allowed` | the call does not come from a place in the application's domain |
 | `403 request_not_allowed` | `request` is missing or is not one of the application's requests |
 | `400 model_fixed` | `model` is given and is not the request's model: a request always runs on its own model |
-| `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
-| `400 invalid_input` | the request has a [format](#the-format-of-a-request) and `input` is missing or does not fit it, or it carries `text` where the request takes none |
-| `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
 | `501 no_backend` | no backend serves the model yet |
+| `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
+| `400 invalid_track_id` | `trackId` (or the `X-Track-Id` header) is missing: 1 to 200 letters, digits or `. _ : @ -` |
+| `413 too_large` | `input` is over 500,000 characters as JSON |
+| `400 invalid_input` | the request has a [format](#the-format-of-a-request) and `input` is missing or does not fit it, or it carries `text` where the request takes none |
+| `400 invalid_request` | neither `text` nor `input`, or `fresh` is not `true` or `false` |
+| `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
+| `409 track_id_taken` | the track-id exists and belongs to another end user of the application (see "Whose track-id" below) |
+| `503 api_key_required` | CCaaS runs on a Claude subscription login and test mode is off (see "The Claude credential" below) |
+| `503 sandbox_unavailable` | the sandbox for runs of applications cannot start on this machine; `GET /status` says why |
+| `409 session_busy` | `fresh: true` while this track-id is running a request |
 | `402 quota_exceeded` | the user has less credit available than the request costs; see [Quotas](#quotas) |
 
 How the request runs is the registry's word: the system prompt of the registered
@@ -937,7 +955,7 @@ The answer, when the request has finished:
   "request": "chat",
   "userToken": "u-48213",
   "credit": 5,                // the registered price of this request
-  "charged": 5,               // what this run was charged: the price when it completed, else 0
+  "charged": 5,               // what this run was charged: the price, or 0 when the outcome is not charged (see Outcomes)
   "creditLeft": 7,            // what the user has available now
   "backend": "claude-code",
   "cost": { "modelCalls": 3, "simulatedUsd": 0.0087, "realUsd": 0, "tokens": { … }, "countedBy": "gateway" },   // see Dispatch
@@ -951,7 +969,8 @@ The answer, when the request has finished:
   "queuedMs": 0,              // how long it waited for a free place
   "durationMs": 5210,
   "costUsd": 0.0123,
-  "files": [{ "path": "chart.png", "size": 48211 }]   // files the request wrote, if any
+  "files": [{ "path": "chart.png", "size": 48211 }],  // files the request wrote, if any
+  "blocked": [{ "host": "example.org", "port": 443, "reason": "not_listed", "count": 1 }]   // only when the sandbox refused a connection (network_blocked)
 }
 ```
 
@@ -976,10 +995,23 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over
 - **Waiting or not.** By default the call answers when the request has finished, so
   keep the connection open; if the caller goes away while its request is still waiting
   for a place, the request is dropped, and once it runs it runs to the end. With
-  `wait: false` the call answers `202 { ok, trackId, sessionId, created, status: "accepted" }`
-  at once and the result is read with `GET /tasks/:trackId`.
+  `wait: false` the call answers `202 { ok, trackId, application, request, userToken, credit, sessionId, created, status: "accepted" }`
+  at once and the result is read with `GET /tasks/:trackId` (its `status` is
+  `"running"` until the request has ended; then `last` holds the outcome and result).
+  To show progress while it runs, the application's key may also read the task's
+  session: `GET /sessions/{sessionId}/events`, as a stream with
+  `Accept: text/event-stream` (see [Event stream](#event-stream-sse)).
 - **Whose track-id.** A track-id is the application's own, so the same track-id under
-  two applications names two tasks.
+  two applications names two tasks. Within an application it belongs to the end user
+  who first used it: a request for that track-id with another `userToken` is refused
+  with `409 track_id_taken`, so one user can never continue, read into or take over
+  another's conversation. Make track-ids per user (for example
+  `<userToken>.<conversation>`), not shared between users.
+- **The Claude credential.** A Claude subscription login is for the owner's own use, so
+  requests of applications (which serve end users) need an Anthropic API key
+  (`ANTHROPIC_API_KEY`). Without one they are refused with `503 api_key_required`,
+  unless the owner has switched test mode on (`CCAAS_TEST_MODE=1`, shown as
+  `testMode` in `GET /status`) to try the application out on a subscription.
 
 | Call | Result |
 | --- | --- |
@@ -1361,6 +1393,16 @@ Things a client author should know about the current version:
   `server_restarted`; it also closes requests that were waiting when the server stopped.
   A waiting `POST …/messages` answers `outcome` too.
 - **`conversation`** in a task's reply and in `turn_end`: `new`, `continued` or `lost`.
+- **A track-id belongs to its first end user.** A request for it with another `userToken`
+  is refused with `409 track_id_taken`.
+- **Stopped runs are charged when the work was done.** `timed_out`, `over_limit` and
+  `deleted` spend the price; `failed`, `interrupted`, `not_started` and
+  `server_restarted` give it back (the `Charged` column of [Outcomes](#outcomes)).
+- **Test mode.** On a Claude subscription login, requests of applications are refused
+  with `503 api_key_required` unless `CCAAS_TEST_MODE=1`; `GET /status` has `testMode`
+  and `credentialKind`. Restarts drain: new requests get `503 server_stopping` while the
+  running ones finish (up to `CCAAS_STOP_GRACE_SEC`, 100 s).
+- **Backups**: `GET/POST /backups`, made each night.
 - Stopping a run stops what it started. `CCAAS_MAX_CONCURRENT_TURNS` follows the memory
   when it is not set. The server keeps its log in `/data/logs/server.log`.
 

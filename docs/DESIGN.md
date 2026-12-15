@@ -1,4 +1,4 @@
-# CCaaS: the new definition (proposal)
+# CCaaS: the design
 
 Status: **agreed by the owner on 2026-12-13. Steps 1 to 4 of the build order are
 built**: the application registry, the quota manager, the dispatch manager with
@@ -159,8 +159,10 @@ How a request is charged:
 
 1. When the request is accepted, its credit is set aside, so several requests of one
    user arriving together cannot spend more than is there.
-2. When it finishes well, the credit is spent.
-3. When it fails, is stopped, times out or hits a limit, the credit is given back.
+2. When the work was done, the credit is spent: the run finished, or it ran until its
+   limit or the time limit stopped it (decided by the owner on 2026-12-14).
+3. When it fails, is interrupted, never starts or is cut short by a server restart, the
+   credit is given back.
 4. When the caller deletes the task while the request runs, the credit is spent, so
    that reading the answer as it comes and then deleting the task is not free.
 
@@ -229,8 +231,8 @@ the last one being the one that cannot be talked around:
    run, and when a limit is reached it refuses the next call and the run is ended. This
    does not depend on the agent behaving well, and it works the same for every backend.
 
-A run that hits a limit ends as "over its limit": the user's credit is given back, and
-you carry what it cost. So limits are set with room to spare, and a request that often
+A run that hits a limit ends as "over its limit" and is charged its price, as the
+model calls were made (decided by the owner on 2026-12-14). So limits are set with room to spare, and a request that often
 hits them is a sign to change the prompt or the price.
 
 ### Simulated API cost
@@ -311,10 +313,8 @@ meter: it knows credits and payment ids, not money. See API.md, Quotas.
 
 - Gemini and ChatGPT as agents: each provider's own agent tool, or one loop of our own.
   Decided at step 5.
-- Whether a run that is stopped (over its limit, timed out, interrupted) should cost the
-  user something. Today only a completed run is charged, and the caller gets no result
-  from a stopped one, but the model calls it made were still paid for by the operator.
-  With a cost limit, the gateway refuses a model that has no price and lets at most two
+- Decided 2026-12-14: a run stopped over its limit or at the time limit is charged its
+  price; an interrupted or failed one is not. With a cost limit, the gateway refuses a model that has no price and lets at most two
   model calls of a run be on their way at once, so a run can pass its cost limit by the
   cost of those calls at most.
 - Whether a user token should later be something CCaaS issues and checks itself,

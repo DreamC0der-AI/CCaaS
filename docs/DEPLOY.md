@@ -4,6 +4,23 @@ This guide is written for the agent (or person) that works in an application's
 repository and has to give that application a CCaaS. Follow it from top to bottom. Every
 step ends with a check; do not go on while a check fails.
 
+There are two ways, and the steps are the same apart from who starts CCaaS:
+
+- **CCaaS comes with the application** (steps 1 to 6): the application's compose file
+  holds both containers. Use this for a machine of the application's own.
+- **CCaaS already runs on the machine** for other applications: the application brings
+  only its own container and its application file, and the machine's owner adds it to
+  the CCaaS that runs there. Read steps 2 and 5, then
+  [Joining a CCaaS that already runs](#joining-a-ccaas-that-already-runs).
+
+Read with it: [API.md, Tasks by track-id](API.md#tasks-by-track-id) (the call and its
+answers), [Applications](API.md#applications) (every setting of the file),
+[The sandbox](API.md#the-sandbox) (what a run may reach) and
+[Outcomes](API.md#outcomes) (how a run can end and what it costs). The chat demo in
+[applications/chat](../applications/chat/README.md) is a working application to copy
+from: its `server.mjs` makes user tokens, sends tasks, shows refusals and adds credit
+after a payment.
+
 ## What you are building
 
 Two containers in one compose project, "side by side":
@@ -164,18 +181,31 @@ What the application must handle:
 
 | Answer | Meaning | What to do |
 | --- | --- | --- |
-| `200` with `ok: true` | done | use `result` |
+| `200` with `ok: true` | done | use `result`; `blocked`, when present, lists sites the sandbox refused |
 | `400 invalid_input` | the input does not fit the request's format; the message names the field | fix the call; nothing was charged |
-| `402 quota_exceeded` | this end user has too little credit | tell the user; the owner tops up |
-| `403 request_not_allowed`, `model_not_allowed` | the call is not in the application's file | fix the call or the file |
-| `403 domain_not_allowed` | the call did not come from the application's container | fix `domain` in the file |
-| `401` | wrong key | the two containers do not have the same `CCAAS_APP_KEY` |
-| `409 over_limit`, `502`, `504` | the run was stopped, failed or took too long; nothing was charged | try again or report |
+| `400 model_fixed`, `invalid_track_id`, `invalid_user_token` | the call is malformed | fix the call; nothing was charged |
+| `402 quota_exceeded` | this end user has too little credit | tell the user; see [Credit for the end users](#credit-for-the-end-users) |
+| `403 request_not_allowed` | the request is not in the application's file | fix the call or the file |
+| `403 domain_not_allowed` | the call did not come from a place in `domain`; the message names the address | fix `domain` in the file |
+| `403 application_disabled` | the application is switched off (or its file or key is missing) | see the CCaaS start log |
+| `401` | wrong key | the two containers do not have the same key |
+| `409 track_id_taken` | this track-id was started by another end user | use track-ids per user, such as `<userToken>.<conversation>` |
+| `409 over_limit` | the run reached a limit of its request and was stopped; **charged** | raise the limit, or shape the request so it needs less |
+| `504 turn_timed_out` | the run took longer than the server's time limit; **charged** | the same |
+| `502 turn_failed` | the run failed; nothing was charged | try again or report |
 | `429 queue_full` | too many requests are waiting | try again later |
+| `503 server_stopping` | CCaaS is restarting; nothing was charged | try again in a minute |
+| `503 api_key_required` | CCaaS runs on a subscription login and test mode is off | the owner sets `ANTHROPIC_API_KEY` (or test mode, for a trial) |
+| `503 sandbox_unavailable` | the sandbox cannot start on this machine | the owner fixes the machine (step 6) |
+
+The `Charged` column of [API.md, Outcomes](API.md#outcomes) is the full list.
 
 The same `trackId` sent again continues that conversation; a new `trackId` starts a new
-one. `"wait": false` answers at once with `202`, and `GET {CCAAS_URL}/tasks/{trackId}`
-reads the result later. Everything else is in [API.md, Tasks by track-id](API.md#tasks-by-track-id).
+one, and `"fresh": true` starts an existing one over. A track-id belongs to the end user
+who first used it (`409 track_id_taken` for anyone else), so make them per user.
+`"wait": false` answers at once with `202`, and `GET {CCAAS_URL}/tasks/{trackId}`
+reads the result later; `GET {CCAAS_URL}/sessions/{sessionId}/events` with
+`Accept: text/event-stream` shows the run as it goes. Everything else is in [API.md, Tasks by track-id](API.md#tasks-by-track-id).
 
 ## Step 6. Start and check
 
@@ -236,8 +266,10 @@ api_key_required`. To try the deployment on a subscription login first, set
 `CCAAS_TEST_MODE=1` in `.env`; the console then shows "Test mode" until it is set back.
 
 **Credit.** Every end user starts with zero credit, so the first real call answers
-`402 quota_exceeded` until the owner has topped that user up, in the console
-(<http://localhost:8787>, login with `CCAAS_TOKEN`) or with the owner's token:
+`402 quota_exceeded` until that user has credit (see
+[Credit for the end users](#credit-for-the-end-users)). For the check, the owner tops a
+test user up in the console (<http://localhost:8787>, login with `CCAAS_TOKEN`) or with
+the owner's token:
 
 ```bash
 docker compose exec ccaas sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS_TOKEN" -H "Content-Type: application/json" -d "{\"application\":\"myapp\",\"userToken\":\"test-user\",\"credits\":10}" http://127.0.0.1:8787/api/v1/quotas'
@@ -252,6 +284,28 @@ docker compose exec app sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS
 ```
 
 must answer `"ok":true` with a `result`.
+
+## Credit for the end users
+
+CCaaS counts credit for each end user (`userToken`) of the application and never adds
+any by itself. There are three ways to give it, and an application may use several:
+
+- **The owner tops up by hand**, in the console (the application, then Users) or with
+  `POST /quotas` and the owner's token. Enough for a trial with a few known users.
+- **The application sells credit.** The owner makes the application's top-up key once
+  (`POST /applications/<name>/topup-key` with the owner's token, or in the console under
+  the application's settings); it is shown once and goes into the application's `.env`
+  (for example `CCAAS_TOPUP_KEY`), never into the browser. After the payment provider
+  confirms a payment to the application's server, that server calls
+  `POST {CCAAS_URL}/quotas` with the top-up key and
+  `{ "userToken", "credits", "paymentId" }`. A payment id counts once, so the call can be
+  sent again safely. The top-up key can do nothing else.
+- **A welcome gift**: the same call at sign-up, with a payment id of the application's
+  own making such as `welcome:<userToken>`, so it counts once per user. The chat demo
+  does this with `CHAT_FREE_CREDITS`.
+
+The application's key may read a user's balance to show it:
+`GET {CCAAS_URL}/quotas?userToken=<userToken>` answers `available`.
 
 ## Changing things later
 
@@ -309,6 +363,61 @@ seconds, then stops.
 
 The published image contains the CCaaS server and Claude Code and nothing else: no
 login, no key, no data.
+
+## Joining a CCaaS that already runs
+
+On a machine where the owner already runs CCaaS (with its own compose project, for
+example in `/opt/ccaas`, and an HTTPS proxy in front), an application does not start a
+second CCaaS. It runs in a compose project of its own and joins the CCaaS network.
+
+What the application's repository holds:
+
+1. `compose.yaml` with the application's service only, joined to the CCaaS network:
+
+   ```yaml
+   services:
+     app:
+       build: .                        # or image: <the application's published image>
+       restart: unless-stopped
+       environment:
+         CCAAS_URL: http://ccaas:8787/api/v1
+         CCAAS_KEY: ${CCAAS_APP_KEY:?put CCAAS_APP_KEY in .env}
+       networks: [ccaas]
+       # no ports: the proxy on the CCaaS network reaches the application by its name
+
+   networks:
+     ccaas:
+       name: ${CCAAS_NETWORK:-ccaas_default}   # the network of the CCaaS compose project
+       external: true
+   ```
+
+2. `ccaas/apps/<name>.json`, written as in step 2. In `domain` put the application's
+   service name (`app` above): CCaaS then takes the key only from that container.
+3. `env.example` with `CCAAS_APP_KEY=` (and `CCAAS_TOPUP_KEY=` if it sells credit).
+4. A short note for the owner: the application's name, the port it listens on, and the
+   public address it should have.
+
+Check `ccaas/apps/<name>.json` with the `check-apps` command of step 2.
+
+What the owner does on the machine (the application's agent hands this over and does
+not do it itself):
+
+1. Copies `ccaas/apps/<name>.json` into the folder the running CCaaS mounts as `/apps`.
+2. Makes the key (`openssl rand -hex 32`) and gives it to CCaaS: a line
+   `CCAAS_APP_KEY_<NAME>: ${CCAAS_APP_KEY_<NAME>}` in the `environment` of the `ccaas`
+   service and the value in its `.env`, then `docker compose up -d ccaas`. (Running
+   requests of other applications get up to 100 s to finish first.) The start log must
+   show `Application file <name>.json (<name>): registered`.
+3. Puts the same key into the application's `.env` as `CCAAS_APP_KEY`, and starts it:
+   `docker compose up -d` in the application's folder.
+4. Adds the public address to the proxy, pointing at the application's container on the
+   CCaaS network (for Caddy: a block `<address> { reverse_proxy <container>:<port> }`),
+   and reloads the proxy.
+5. Runs the checks of step 6 (`whoami` from the application's container, one real call
+   for a topped-up test user), and makes the top-up key if the application sells credit.
+
+Later changes to the application file are the owner's too: copy the new file, then
+`docker compose restart ccaas`.
 
 ## A server on the internet
 

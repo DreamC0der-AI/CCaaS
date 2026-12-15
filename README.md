@@ -173,14 +173,16 @@ curl -sS -X POST http://localhost:8787/api/v1/tasks \
 # {"ok":true,"trackId":"chat-0001","request":"chat","credit":5,"charged":5,"creditLeft":95,"result":"…", ...}
 ```
 
-A request that completes costs its price; one that fails costs nothing. A user without
+A request that completes costs its price, and so does one stopped at a limit or at the
+time limit, since the work was done; one that fails, or that the server could not run,
+costs nothing ([Outcomes](docs/API.md#outcomes) has the full list). A user without
 enough credit is refused (`402 quota_exceeded`) before anything runs.
 
 A registered request can also say what a run of it may do, so that a fixed price is
 safe: which tools the agent gets (`"tools": ["Read", "Write"]`), whether it may start
 sub-agents (off unless `"subAgents": true`), and limits per run
 (`"limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 }`). A run that reaches a
-limit is stopped and not charged. Every run is given a cost in dollars at the API's
+limit is stopped (and charged). Every run is given a cost in dollars at the API's
 list prices, also while you run on a subscription login, and `./ccaas costs chat-demo`
 shows that cost against the credits taken for each request, which is what you need to
 set a price.
@@ -193,12 +195,13 @@ to this machine (the default), that means "from this Mac". A refused call says w
 address it came from. For a deployed program, register its domain name instead. `"*"`
 allows any place.
 
-Different track-ids run in parallel, five at a time by default; more than that wait
+Different track-ids run in parallel, one per 1.5 GB of the container's memory (2 on a
+4 GB server, at most 5) by default; more than that wait
 their turn instead of failing. A later request with the same track-id continues that
-conversation. A request can be words (`text`) or a fixed format (`input`, any JSON);
+conversation; a track-id belongs to the end user who first used it. A request can be words (`text`) or a fixed format (`input`, any JSON);
 how it is treated is the registered request's `systemPrompt`. Each application's
-track-ids and files are its own. Every task is also a session, so you can open it in
-the web page. See [Applications](docs/API.md#applications), [Quotas](docs/API.md#quotas) and
+track-ids and files are its own. Every task is also a session, so you can read it in
+the console's Sessions tab. See [Applications](docs/API.md#applications), [Quotas](docs/API.md#quotas) and
 [Tasks by track-id](docs/API.md#tasks-by-track-id), and
 [Dispatch](docs/API.md#dispatch-backends-limits-cost-and-the-record-of-runs). The whole
 plan, with the API backends that come next, is in [docs/DESIGN.md](docs/DESIGN.md).
