@@ -97,19 +97,22 @@ try {
   check("it read the page (its heading is Example Domain)", /example domain/i.test(r.data.reply ?? ""), r.data.reply);
   check("nothing of it was blocked", !r.data.blocked, r.data.blocked);
 
+  r = await call("POST", `/conversations/${conv.id}/messages`, { text: "Fetch https://en.wikipedia.org/wiki/Sandbox_(computer_security) and give me its first sentence." });
+  check("the other listed site works too (Wikipedia)", r.status === 200 && /sandbox/i.test(r.data.reply ?? "") && !r.data.blocked, r.data);
+
   console.log("\nA site that is not listed is refused, and the user is told");
   r = await call("POST", `/conversations/${conv.id}/messages`, { text: "Now fetch https://example.org and tell me its main heading." });
   check("the reply comes back", r.status === 200 && r.data.reply, r);
   check("the reply names example.org as blocked", (r.data.blocked ?? []).some((b) => b.host === "example.org" && b.reason === "not_listed"), r.data);
   console.log(`        Claude said: ${String(r.data.reply ?? "").replace(/\s+/g, " ").slice(0, 300)}`);
   r = await call("GET", `/conversations/${conv.id}`);
-  check("the conversation keeps the note under the second reply", r.data.messages?.[3]?.blocked?.[0]?.host === "example.org" && !r.data.messages?.[1]?.blocked, r.data.messages);
+  check("the conversation keeps the note under the reply that was refused", r.data.messages?.[5]?.blocked?.[0]?.host === "example.org" && !r.data.messages?.[1]?.blocked && !r.data.messages?.[3]?.blocked, r.data.messages);
 
   console.log("\nThe console's record of runs shows it");
   const runs = await fetch(`${ccaas}/api/v1/runs?application=chat-demo&blocked=1`, { headers: { Authorization: `Bearer ${owner}` } }).then((x) => x.json());
   check("?blocked=1 lists exactly the run with the refusal", runs.total === 1 && runs.runs[0].blocked?.[0]?.host === "example.org", runs);
   const all = await fetch(`${ccaas}/api/v1/runs?application=chat-demo`, { headers: { Authorization: `Bearer ${owner}` } }).then((x) => x.json());
-  check("both runs were of the request web", all.total === 2 && all.runs.every((x) => x.request === "web"), all.runs?.map((x) => [x.request, x.outcome]));
+  check("all three runs were of the request web", all.total === 3 && all.runs.every((x) => x.request === "web"), all.runs?.map((x) => [x.request, x.outcome]));
   console.log(`        (${all.runs?.reduce((s, x) => s + (x.cost?.modelCalls ?? 0), 0)} model calls, $${all.runs?.reduce((s, x) => s + (x.cost?.simulatedUsd ?? 0), 0).toFixed(4)} at API prices)`);
 } catch (err) {
   check(`the test ran to the end (${err.message})`, false);
