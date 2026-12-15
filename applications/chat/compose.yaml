@@ -22,6 +22,7 @@ services:
       CHAT_HOST: 0.0.0.0
       CHAT_PORT: "8790"
       CHAT_DATA_DIR: /data
+      CHAT_SHOP: ${CHAT_SHOP:-on}         # off: no buying credits; the owner tops users up
       CCAAS_URL: ${CHAT_CCAAS_URL:-http://ccaas:8787}
     ports:
       - "${CHAT_BIND:-127.0.0.1}:${CHAT_PUBLIC_PORT:-8790}:8790"

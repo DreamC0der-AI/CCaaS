@@ -22,6 +22,8 @@
 //   CHAT_WEB_REQUEST     web: the registered request of a chat with web access (tools and a few
 //                        allowed sites, see application.json); empty to offer plain chat only
 //   CHAT_FREE_CREDITS    0: credits a new user starts with, as a gift from the application
+//   CHAT_SHOP            on: users buy credits themselves (simulated payment). off: no shop;
+//                        the owner tops users up by hand, in the CCaaS console
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
@@ -50,6 +52,7 @@ const TOPUP_KEY = setting("CCAAS_TOPUP_KEY");
 const REQUEST = setting("CHAT_REQUEST", "chat");
 const WEB_REQUEST = setting("CHAT_WEB_REQUEST", "web");
 const FREE_CREDITS = Math.max(0, Math.floor(Number(setting("CHAT_FREE_CREDITS", "0")) || 0));
+const SHOP = setting("CHAT_SHOP", "on") !== "off";
 
 /**
  * The kinds of conversation a user can start. Each is one registered request of the
@@ -288,7 +291,7 @@ async function api(req, res, url) {
 
   if (route === "GET /api/me") {
     return json(res, 200, {
-      name: user.name, credits: await creditsOf(user), pricePerMessage: prices.get(REQUEST) ?? null, packs: PACKS,
+      name: user.name, credits: await creditsOf(user), pricePerMessage: prices.get(REQUEST) ?? null, shop: SHOP, packs: SHOP ? PACKS : [],
       modes: MODES.map(({ id, title, about, sites, request }) => ({ id, title, about, sites, price: prices.get(request) ?? definition.requests?.[request]?.credit ?? null })),
     });
   }
@@ -325,7 +328,7 @@ async function api(req, res, url) {
         const request = modeOf(conversation.mode).request;
         const { status, data } = await ccaas(APP_KEY, "POST", "/tasks", { request, userToken: user.user_token, trackId, text });
         if (typeof data.credit === "number") prices.set(request, data.credit);
-        if (status === 402) throw new Refusal(402, "You have no credit left. Buy credits to go on.", "no_credit");
+        if (status === 402) throw new Refusal(402, SHOP ? "You have no credit left. Buy credits to go on." : "You have no credit left. Ask the owner of this demo for more.", "no_credit");
         if (status !== 200 || !data.ok) {
           console.error(`CCaaS did not answer a message: ${status} ${data.code ?? ""} ${data.error ?? ""}`);
           // Nothing is charged for a request that did not complete.
@@ -353,6 +356,7 @@ async function api(req, res, url) {
   }
 
   // ----- buying credits (simulated) -----
+  if (!SHOP && parts[1] === "orders") throw new Refusal(403, "Buying credits is switched off here. Ask the owner of this demo for credits.", "shop_off");
   if (route === "GET /api/orders") {
     return json(res, 200, { orders: db.prepare("SELECT id, pack, credits, price, status, created_at AS createdAt, paid_at AS paidAt FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50").all(user.id) });
   }
