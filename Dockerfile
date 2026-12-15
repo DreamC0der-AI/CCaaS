@@ -18,6 +18,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq less openssh-client procps ripgrep unzip zip \
       python3 python3-pip python3-venv \
+      bubblewrap socat \
  && rm -rf /var/lib/apt/lists/*
 
 # A headless browser, so a session can render a page or chart to an image or PDF and
@@ -50,7 +51,7 @@ RUN useradd --system --uid 990 --user-group --home-dir /data --shell /usr/sbin/n
  && chown ccaas:ccaas /data /backups /spaces && chmod 700 /data /backups && chmod 771 /spaces \
  && chown claude-login:claude-login /spaces/login && chmod 700 /spaces/login \
  && chown node:node /workspace && chmod 700 /workspace /home/node
-COPY docker/claude-login.sh docker/owner-shell.sh docker/restore.sh /opt/ccaas/
+COPY docker/claude-login.sh docker/owner-shell.sh docker/restore.sh docker/apparmor-ccaas docker/seccomp-ccaas.json /opt/ccaas/
 ENV HOME=/home/node \
     NODE_ENV=production \
     HOST=0.0.0.0 \

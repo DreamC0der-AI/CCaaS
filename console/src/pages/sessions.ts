@@ -87,6 +87,9 @@ export function conversation(events: SessionEvent[]): HTMLElement {
           cost?.simulatedUsd !== undefined && `${usd(cost.simulatedUsd)} at API prices`,
           typeof e.durationMs === "number" && seconds(e.durationMs),
         ].filter(Boolean).join(" · "))));
+    } else if (e.type === "blocked") {
+      // The sandbox refused a connection of the run (network_blocked): once per address and reason.
+      box.append(h("div", "notice warn", `Network blocked: ${String(e.host)}:${String(e.port)}. ${String(e.text ?? e.reason ?? "")}`));
     } else if (e.type === "error" || e.type === "stderr") {
       box.append(h("div", "notice bad", clip(String(e.text ?? e.message ?? e.error ?? e.type), 2000)));
     }

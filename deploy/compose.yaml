@@ -62,6 +62,12 @@ services:
       - /tmp:size=1g,mode=1777
     security_opt:
       - no-new-privileges:true
+      # The sandbox around each run (one closed room per run, built with user namespaces)
+      # needs these three. The AppArmor profile is loaded into the server once, see
+      # docs/DEPLOY.md "The sandbox"; the two files are in ccaas/.
+      - apparmor=ccaas-sandbox
+      - seccomp=./ccaas/seccomp-ccaas.json
+      - systempaths=unconfined
     mem_limit: ${CCAAS_MEMORY:-4g}
     cpus: ${CCAAS_CPUS:-2}
     pids_limit: 1024

@@ -33,11 +33,16 @@ export interface SessionMeta {
   /** Who created the session: "owner" or a client token's id, with its name at that time. */
   createdBy?: { id: string; name: string };
   /**
-   * The id of the client token whose space the session lives in: its turns run as that
-   * client's user, in that client's home and workspace, and the client sees only such
-   * sessions. Unset: the owner's space.
+   * The space the session lives in: its turns run as that space's user, in its home and
+   * workspace. The id of a client token, or an end user's space of an application
+   * (endUserSpaceId in spaces.ts). Unset: the owner's space.
    */
   space?: string;
+  /**
+   * The client token the session belongs to: the client sees only such sessions. Unset:
+   * the same as `space` (sessions from before end users had spaces of their own).
+   */
+  client?: string;
   /** The registered application this task belongs to, the request it last made, and the end user that was for. */
   application?: string;
   request?: string;
@@ -75,7 +80,7 @@ export type ClientNote = (typeof CLIENT_NOTES)[number];
 export interface StoredEvent {
   seq: number;
   ts: string;
-  type: "prompt" | "claude" | "stderr" | "turn_end" | "permission_request" | "permission_response" | "rewind";
+  type: "prompt" | "claude" | "stderr" | "turn_end" | "permission_request" | "permission_response" | "rewind" | "blocked";
   [key: string]: unknown;
 }
 
@@ -170,11 +175,16 @@ export function pageSessions(limit: number, cursor?: string, visible: (s: Sessio
 
 export const getSession = (id: string) => sessions.get(id);
 
+/** The client token a session belongs to; undefined for the owner's. */
+export const clientOf = (s: { space?: string; client?: string }): string | undefined => s.client ?? s.space;
+
 export interface SessionOptions {
   title?: string; model?: string; permissionMode?: string; systemPrompt?: string; disabledConnectors?: string[];
   clientNote?: ClientNote; createdBy?: { id: string; name: string };
-  /** The client token whose space the session lives in; unset for the owner's. */
+  /** The space the session lives in; unset for the owner's. */
   space?: string;
+  /** The client token it belongs to, when that is not `space`. */
+  client?: string;
   /** The workspace of that space. */
   workspaceRoot: string;
   trackId?: string;
@@ -205,6 +215,7 @@ export function createSession(opts: SessionOptions): SessionMeta {
     clientNote: opts.clientNote ?? "none",
     createdBy: opts.createdBy,
     space: opts.space,
+    client: opts.client && opts.client !== opts.space ? opts.client : undefined,
     trackId: opts.trackId,
     application: opts.application,
     request: opts.request,

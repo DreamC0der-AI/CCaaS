@@ -36,6 +36,8 @@ export interface RequestDef {
   tools?: string[];
   subAgents?: boolean;
   limits?: { modelCalls?: number; costUsd?: number; minutes?: number };
+  /** What a run may reach on the network; left out, only the model. */
+  network?: { allow?: string[]; publicInternet?: boolean };
   input?: Record<string, unknown>;
   text?: boolean;
 }

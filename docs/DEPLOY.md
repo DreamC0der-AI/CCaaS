@@ -47,6 +47,7 @@ copy into the root of the application's repository:
 | `deploy/compose.yaml` | `compose.yaml` (or merge the `ccaas` service and the volumes into the one that exists) | both containers |
 | `deploy/ccaas/apps/myapp.json` | `ccaas/apps/<name>.json` | what the application may ask for |
 | `deploy/env.example` | `env.example` | the list of secrets, without values |
+| `deploy/ccaas/seccomp-ccaas.json`, `deploy/ccaas/apparmor-ccaas` | `ccaas/` | the sandbox around each run (see "The sandbox on the server") |
 
 Check: `.gitignore` contains a line `.env`.
 
@@ -68,6 +69,7 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
       "tools": [],                      // the tools the agent may use; [] means none
       "subAgents": false,
       "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 },  // a run past a limit is stopped
+      "network": { "allow": [] },       // what a run may reach besides the model; nothing here
       "input": {                        // the format of the call's input, checked by CCaaS before anything runs
         "type": "object",
         "required": ["question"],
@@ -92,6 +94,11 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
   a bug in the application cannot spend its users' credit on malformed requests. The
   words that may be used are in [API.md, The format of a request](API.md#the-format-of-a-request).
   `systemPrompt` is for the agent; `input` is what CCaaS checks.
+- `network`: a run reaches nothing but the model unless its request lists it. List only
+  what the work needs (`"allow": ["api.github.com"]`). A container of the application's
+  own (a database, an API) is a private address: list it by its exact service name and
+  port (`"db:5432"`). `"publicInternet": true` opens every public site on ports 80 and
+  443; use it only when the work is browsing. See [API.md, The sandbox](API.md#the-sandbox).
 - The full list of settings is in [API.md, Applications](API.md#applications).
 
 Check, before anything is started:
@@ -172,6 +179,21 @@ reads the result later. Everything else is in [API.md, Tasks by track-id](API.md
 
 ## Step 6. Start and check
 
+### The sandbox on the server
+
+Each run of the application runs in a sandbox of its own. On a Linux server with
+AppArmor (Ubuntu, Debian) the server needs the AppArmor profile `ccaas-sandbox` once,
+before the first start; it stays across reboots:
+
+```bash
+sudo cp ccaas/apparmor-ccaas /etc/apparmor.d/ccaas-sandbox
+sudo apparmor_parser -r -W /etc/apparmor.d/ccaas-sandbox
+```
+
+Check: `sudo aa-status | grep ccaas-sandbox` shows it. Where Docker has no AppArmor
+(`docker info` lists no `apparmor` under Security Options), skip this and remove the
+line `apparmor=ccaas-sandbox` from `compose.yaml`.
+
 ```bash
 docker compose up -d --wait
 ```
@@ -184,6 +206,13 @@ docker compose logs ccaas | grep "Application file"
 
 must show `Application file <name>.json (<name>): registered`. A line with `NOT USED`
 says what is wrong with the file or the key.
+
+```bash
+docker compose logs ccaas | grep "Sandbox:"
+```
+
+must show `Sandbox: on`. `Sandbox: OFF` says what is missing; until it is fixed, the
+application's requests are refused with `503 sandbox_unavailable`.
 
 ```bash
 docker compose exec app sh -c 'curl -sS -H "Authorization: Bearer $CCAAS_KEY" "$CCAAS_URL/whoami"'

@@ -133,6 +133,19 @@ export const config = {
    * refused with 503 api_key_required until an API key is set (ANTHROPIC_API_KEY).
    */
   testMode: env.CCAAS_TEST_MODE === "1",
+  /**
+   * The sandbox around each run of an application's request (sandbox.ts): its own view
+   * of the files and no network but what the request lists. "on" (the default): used
+   * whenever runs have users of their own (the Docker image); if it cannot start there,
+   * requests of applications are refused with 503 sandbox_unavailable. "off": not used;
+   * allowed only in test mode, for a machine without the AppArmor profile it needs.
+   */
+  sandbox: env.CCAAS_SANDBOX === "off" ? "off" as const : "on" as const,
+  /**
+   * The proxy this machine reaches the internet through (HTTPS_PROXY, HTTP_PROXY), if any.
+   * The sandbox's own proxy hands the connections it allows on to it.
+   */
+  parentProxy: env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || undefined,
   /** Set when the site is served over HTTPS, so the login cookie is marked Secure. */
   secureCookie: env.CCAAS_SECURE_COOKIE === "1",
   token: env.CCAAS_TOKEN || undefined,

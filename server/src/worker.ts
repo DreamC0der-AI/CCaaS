@@ -112,6 +112,20 @@ const ops: Record<string, (a: Args, req: IncomingMessage, res: ServerResponse) =
     return { path };
   },
   removePrompt: async (a) => { await rm(promptFile(a.name), { force: true }); return {}; },
+  // The settings an end user's run starts with are CCaaS's alone: Claude Code's settings
+  // file of the space is written anew before each run, so nothing a run wrote there (a
+  // hook, a permission, an MCP server) is still in force at the next one.
+  writeSettings: async (a) => {
+    if (typeof a.settings !== "object" || a.settings === null || Array.isArray(a.settings)) throw new FileError(400, "settings must be an object");
+    const dir = config.claudeConfigDir;
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, "settings.json");
+    // A link planted in its place must not be followed: it is replaced, not written through.
+    await rm(file, { force: true, recursive: true });
+    await writeFile(file, JSON.stringify(a.settings, null, 2), { mode: 0o600, flag: "wx" });
+    for (const other of ["settings.local.json"]) await rm(join(dir, other), { force: true, recursive: true });
+    return { path: file };
+  },
   removeConversations: (a) => removeConversations(a),
   // The folders Claude Code keeps for sessions' own working folders (<workspace>/<session id>)
   // whose session the server no longer has: left from before deleting removed them.
