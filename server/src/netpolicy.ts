@@ -181,7 +181,7 @@ export interface Decision {
 }
 
 const WEB_PORTS = new Set([80, 443]);
-/** Names that only a local network knows. Through a parent proxy they cannot be checked, so publicInternet never reaches them. */
+/** Names that only a local network knows: never handed to a parent proxy by name. */
 const LOCAL_NAME = /(^|\.)(local|localhost|internal|intranet|lan|home|corp|private|home\.arpa)$/;
 
 function matches(entries: Entry[], host: string, port: number): { exact: boolean } | "port" | undefined {
@@ -200,12 +200,16 @@ export interface Resolver { (host: string): Promise<string[]> }
 /**
  * Decides whether a run may connect to host:port. The name is looked up once here, and
  * the address that passed is the one connected to, so a name cannot be pointed elsewhere
- * between the check and the connection. With a parent proxy (a machine that reaches the
- * internet only through one) a name that cannot be looked up here is handed to that
- * proxy by name, when it is listed or publicInternet allows it.
+ * between the check and the connection, also through a parent proxy (which is sent the
+ * checked address, not the name). A name that cannot be looked up here (a machine that
+ * reaches the internet only through a parent proxy) is handed to that proxy by name only
+ * when the request lists it exactly: then the parent proxy looks it up, and its address
+ * is not checked here. publicInternet and wildcards never reach a name this way.
  */
 export async function decide(rules: NetworkRules | undefined, rawHost: string, port: number, resolve: Resolver, own: Set<string>, parentProxy: boolean): Promise<Decision> {
   const host = rawHost.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
+  // Only a plain host name or address is matched, looked up or handed on.
+  if (!isIP(host) && !NAME.test(host)) return { ok: false, reason: "not_listed" };
   const entries = (rules?.allow ?? []).map(parseEntry).filter((e): e is Entry => typeof e !== "string");
   const listed = matches(entries, host, port);
   if (listed === "port") return { ok: false, reason: "port_not_allowed" };
@@ -218,7 +222,7 @@ export async function decide(rules: NetworkRules | undefined, rawHost: string, p
   else {
     try { addresses = await resolve(host); } catch { addresses = []; }
     if (!addresses.length) {
-      if (parentProxy && (exact || (!LOCAL_NAME.test(host) && host.includes(".")))) return { ok: true, connect: host, viaParent: true };
+      if (parentProxy && exact && !LOCAL_NAME.test(host)) return { ok: true, connect: host, viaParent: true };
       return { ok: false, reason: "unresolved" };
     }
   }
@@ -230,8 +234,9 @@ export async function decide(rules: NetworkRules | undefined, rawHost: string, p
       if (!exact) { sawPrivate = true; continue; }
       return { ok: true, connect: a };
     }
-    // A public address: through the parent proxy if there is one (by name, so that the proxy's own TLS name checks work).
-    return parentProxy ? { ok: true, connect: host, viaParent: true } : { ok: true, connect: a };
+    // A public address: through the parent proxy if there is one, as the checked address
+    // (the run's own TLS still names the host), so the parent cannot be led elsewhere by its own lookup.
+    return { ok: true, connect: a, ...(parentProxy ? { viaParent: true } : {}) };
   }
   return { ok: false, reason: sawPrivate ? "private_address" : "local_address" };
 }

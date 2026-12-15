@@ -536,9 +536,11 @@ In the Docker image every run of an application runs in a sandbox of its own
   | `unresolved` | the name could not be looked up, so it could not be checked |
 
   A tool that ignores `HTTPS_PROXY` reaches nothing: there is no other way out.
-  Where the container itself reaches the internet only through a proxy (`HTTPS_PROXY`
-  on the container, see the README), the run's proxy hands public names on to it by
-  name; that proxy then looks them up itself.
+  Where the container itself reaches the internet through a proxy (`HTTPS_PROXY` on the
+  container, see the README), the run's proxy sends it the checked address. A name the
+  container cannot look up itself is handed on by name only when the request lists it
+  exactly (then that proxy does the lookup, unchecked); `publicInternet` and wildcards
+  do not reach such names.
 
 The sandbox needs three settings on the container, which `compose.yaml` has: the
 AppArmor profile `ccaas-sandbox` (loaded into the machine once, `./ccaas sandbox-setup`),

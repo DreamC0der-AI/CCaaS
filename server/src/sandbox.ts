@@ -31,8 +31,16 @@ import { config } from "./config.js";
 import { BLOCK_REASONS, type BlockReason, decide, type NetworkRules } from "./netpolicy.js";
 import { asUser, separated, type Space } from "./spaces.js";
 
-/** Where the sockets of the runs are: a folder only the server can list, each run's in a folder of a random name. */
+/**
+ * Where the sockets of the runs are: a folder no other user can list, each run's in a
+ * folder of a random name. Other runs cannot see it (their /tmp is their own). A session
+ * of a client token, outside the sandbox, could learn a name from /proc, but would gain
+ * nothing by it: it has the container's network as it is, which reaches more than any
+ * run's proxy lets through.
+ */
 const ROOT = "/tmp/ccaas-sandbox";
+/** The gateway's socket for runs: open to every user, as the gateway wants a run's key anyway. */
+const GATEWAY_DIR = "/tmp/ccaas-gateway";
 /** Inside the sandbox: where the run's sockets appear, and the port of the proxy relay. */
 const INSIDE = "/run/ccaas";
 const PROXY_PORT = 3128;
@@ -44,6 +52,8 @@ const PROXY_PORT = 3128;
 const MAX_PROCESSES = 400;
 /** Connections one run may hold open through its proxy at once (the server is small). */
 const MAX_CONNECTIONS = 64;
+/** Different refusals recorded one by one per run (host, port, reason); the rest are counted together as host "*". */
+const MAX_REFUSALS = 100;
 /** Folders that a run must not see. Those that exist become empty folders inside. */
 const HIDDEN = ["/home", "/workspace", "/data", "/backups", "/apps", "/root", "/run", "/tmp", "/var/tmp"];
 
@@ -92,6 +102,8 @@ export async function checkSandbox(): Promise<void> {
   }
   mkdirSync(ROOT, { recursive: true, mode: 0o711 });
   await chmod(ROOT, 0o711);
+  mkdirSync(GATEWAY_DIR, { recursive: true, mode: 0o711 });
+  await chmod(GATEWAY_DIR, 0o711);
   state = { ok: true };
 }
 
@@ -185,11 +197,18 @@ export async function startRunNet(rules: NetworkRules | undefined, onBlocked: (b
   writeFileSync(join(dir, "gateway.sock"), "", { mode: 0o644 });
   const refused = new Map<string, Blocked>();
   const refuse = (host: string, port: number, reason: BlockReason) => {
-    const key = `${host}|${port}|${reason}`;
-    const known = refused.get(key);
+    const id = `${host}|${port}|${reason}`;
+    const known = refused.get(id);
     if (known) { known.count++; return; }
+    // At most this many different refusals are recorded one by one; past it they are counted on one line.
+    if (refused.size >= MAX_REFUSALS) {
+      const over = refused.get("*") ?? { host: "*", port: 0, reason, count: 0 };
+      over.count++;
+      if (!refused.has("*")) { refused.set("*", over); onBlocked(over); }
+      return;
+    }
     const b: Blocked = { host: host.slice(0, 255), port, reason, count: 1 };
-    refused.set(key, b);
+    refused.set(id, b);
     onBlocked(b);
   };
   const judge = (host: string, port: number) => decide(rules, host, port, resolveAll, ownAddresses, Boolean(parent));
@@ -213,7 +232,8 @@ export async function startRunNet(rules: NetworkRules | undefined, onBlocked: (b
       const viaParent = d.viaParent && parent;
       const out = http.request({
         host: viaParent ? parent!.host : d.connect, port: viaParent ? parent!.port : port, method: req.method,
-        path: viaParent ? url.href : `${url.pathname}${url.search}`, headers: viaParent && parent!.auth ? { ...headers, "proxy-authorization": parent!.auth } : headers,
+        // Through the parent, the request names the checked address; the Host header keeps the name.
+        path: viaParent ? `http://${hostPort(d.connect!, port)}${url.pathname}${url.search}` : `${url.pathname}${url.search}`, headers: viaParent && parent!.auth ? { ...headers, "proxy-authorization": parent!.auth } : headers,
         setHost: false,
       }, (answer) => { res.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.headers); answer.pipe(res); });
       out.on("error", () => { if (!res.headersSent) res.writeHead(502).end(); else res.destroy(); });
@@ -257,7 +277,7 @@ export async function startRunNet(rules: NetworkRules | undefined, onBlocked: (b
   server.headersTimeout = 30_000;
   const socket = join(dir, "proxy.sock");
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, () => resolve()); });
-  // The run's user connects to it; the folder's random name is what keeps others out.
+  // The run's user connects to it (see ROOT for who else could).
   await chmod(socket, 0o666);
   return {
     dir,
@@ -273,15 +293,31 @@ export async function startRunNet(rules: NetworkRules | undefined, onBlocked: (b
 // ---------- the gateway's socket ----------
 
 /** Where the gateway also listens, for runs in the sandbox (see gateway.ts). */
-export const gatewaySocket = () => join(ROOT, "gateway.sock");
+export const gatewaySocket = () => join(GATEWAY_DIR, "gateway.sock");
 
 /** Removes what a server before this one left (the folder is on the container's /tmp). */
 export function cleanSandboxFolder(): void {
-  if (!existsSync(ROOT)) return;
-  try { rmSync(ROOT, { recursive: true, force: true }); } catch { /* not ours */ }
+  for (const dir of [ROOT, GATEWAY_DIR]) {
+    if (!existsSync(dir)) continue;
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* not ours */ }
+  }
 }
 
 // ---------- starting a run in it ----------
+
+/**
+ * How to start a client token's session (not in the sandbox: it keeps the container's
+ * network and its own space as before) so that it cannot make namespaces of its own:
+ * the container allows them for the sandbox, not for such sessions.
+ */
+export function lockedLaunch(space: Space, cwd: string, command: string, args: string[]): { file: string; args: string[] } {
+  if (!space.user) throw new SandboxError("only a client's space runs locked", 500, "internal_error");
+  const [file, all] = asUser(space.user, "bwrap", [
+    "--unshare-user", "--disable-userns", "--dev-bind", "/", "/", "--chdir", cwd,
+    "--", "/bin/sh", "-c", "umask 077; exec \"$@\"", "sh", command, ...args,
+  ]);
+  return { file, args: all };
+}
 
 /** The environment a run gets inside, on top of the space's. */
 export function sandboxEnv(): Record<string, string> {

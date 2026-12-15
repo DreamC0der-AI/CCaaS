@@ -15,7 +15,7 @@ import { gatewayEnv, hasCredential, issueKey, loginEnv, loginMode, loginPlace, t
 import { costOf, noTokens, type Tokens } from "./prices.js";
 import { requestOfTask } from "./registry.js";
 import { BLOCK_REASONS } from "./netpolicy.js";
-import { type RunNet, sandboxEnv, sandboxLaunch, sandboxOn, sandboxProblem, startRunNet } from "./sandbox.js";
+import { lockedLaunch, type RunNet, sandboxEnv, sandboxLaunch, sandboxOn, sandboxProblem, startRunNet } from "./sandbox.js";
 import { launch, spaceEnv, spaceOfSession } from "./spaces.js";
 import { conversationExists, listFiles, savePrompt, writeSettings } from "./workspace.js";
 
@@ -413,7 +413,10 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   };
   const meter = usesGateway(space) ? newMeter({ modelCalls: limits.modelCalls, costUsd: limits.costUsd }, overLimit) : undefined;
   const gatewayKey = meter ? issueKey({ space: space.id, session: id, meter }) : undefined;
-  const how: { file: string; args: string[]; cwd?: string } = net ? sandboxLaunch(space, session.cwd, config.claudeBin, args, net) : launch(space.user, session.cwd, config.claudeBin, args);
+  const how: { file: string; args: string[]; cwd?: string } = net ? sandboxLaunch(space, session.cwd, config.claudeBin, args, net)
+    // A client token's session is not in the sandbox, but may not make namespaces either (lockedLaunch).
+    : space.user && space.id !== "owner" && sandboxOn() ? lockedLaunch(space, session.cwd, config.claudeBin, args)
+    : launch(space.user, session.cwd, config.claudeBin, args);
   const child = spawn(how.file, how.args, {
     cwd: how.cwd,
     env: { ...spaceEnv(space), ...(gatewayKey ? gatewayEnv(gatewayKey) : {}), ...(net ? sandboxEnv() : {}) },

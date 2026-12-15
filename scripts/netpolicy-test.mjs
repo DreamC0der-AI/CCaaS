@@ -70,6 +70,8 @@ const cases = [
   ["name case and the dot at the end do not matter", { allow: ["example.com"] }, "EXAMPLE.com.", 443, { ok: true }],
   ["a wildcard: names under it", { allow: ["*.cdn.example.com"] }, "x.cdn.example.com", 443, { ok: true }],
   ["a wildcard: not the name itself", { allow: ["*.example.com"] }, "example.com", 443, { ok: false, reason: "not_listed" }],
+  ["a host that is not a plain name is refused", { allow: ["*.example.com"] }, "a b.example.com", 443, { ok: false, reason: "not_listed" }],
+  ["…also with publicInternet", { publicInternet: true }, "x.example.com/../", 443, { ok: false, reason: "not_listed" }],
   ["a name that only ends the same is not under it", { allow: ["*.example.com"] }, "badexample.com", 443, { ok: false, reason: "not_listed" }],
   ["a private host listed exactly: reached", { allow: ["db:5432"] }, "db", 5432, { ok: true, connect: "172.20.0.9" }],
   ["a private host under a wildcard: not", { allow: ["*.example.com"] }, "db.example.com", 443, { ok: false, reason: "private_address" }],
@@ -86,9 +88,11 @@ const cases = [
   ["a listed private address: reached", { allow: ["10.0.0.5"] }, "10.0.0.5", 443, { ok: true }],
   ["a name that cannot be looked up: refused", { allow: ["nowhere.example.com"] }, "nowhere.example.com", 443, { ok: false, reason: "unresolved" }],
   ["…with a parent proxy, a listed one goes to it by name", { allow: ["nowhere.example.com"] }, "nowhere.example.com", 443, { ok: true, connect: "nowhere.example.com", viaParent: true }, true],
-  ["…with a parent proxy, publicInternet does not reach local names", { publicInternet: true }, "printer.local", 443, { ok: false, reason: "unresolved" }, true],
+  ["…with a parent proxy, publicInternet does not hand a name on", { publicInternet: true }, "nowhere.example.com", 443, { ok: false, reason: "unresolved" }, true],
+  ["…nor does a wildcard", { allow: ["*.example.com"] }, "nowhere.example.com", 443, { ok: false, reason: "unresolved" }, true],
+  ["…nor a local name, even listed", { allow: ["printer.local"] }, "printer.local", 443, { ok: false, reason: "unresolved" }, true],
   ["…with a parent proxy, publicInternet does not reach single names", { publicInternet: true }, "intranet", 80, { ok: false, reason: "unresolved" }, true],
-  ["with a parent proxy, a public address goes to it by name", { allow: ["example.com"] }, "example.com", 443, { ok: true, connect: "example.com", viaParent: true }, true],
+  ["with a parent proxy, a public address goes to it as the checked address", { allow: ["example.com"] }, "example.com", 443, { ok: true, connect: "93.184.215.14", viaParent: true }, true],
   ["with a parent proxy, a private one is still connected to directly", { allow: ["db:5432"] }, "db", 5432, { ok: true, connect: "172.20.0.9" }, true],
 ];
 for (const [name, rules, host, port, want, parent] of cases) {

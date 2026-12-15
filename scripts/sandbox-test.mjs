@@ -148,7 +148,9 @@ try {
 
   section("The network: public internet on purpose, never private or local addresses");
   r = await run("bob", "open", "curl -sS -m 30 -o /dev/null -w '%{http_code}' https://example.org 2>&1");
-  check("with publicInternet a public name is reached", out(r).trim() === "200", out(r));
+  if (!flags.includes("--proxy")) check("with publicInternet a public name is reached", out(r) === "200", out(r));
+  // Behind a parent proxy, without a lookup of its own here, a name publicInternet allows cannot be checked: refused.
+  else check("behind a parent proxy, a public name that cannot be looked up here is refused (unresolved)", (r.body.blocked ?? []).some((b) => b.host === "example.org" && b.reason === "unresolved"), [out(r), r.body.blocked]);
   const own = inside("hostname -i").trim().split(/\s+/)[0];
   r = await run("bob", "open", `curl -sS -m 10 http://neighbour 2>&1; echo; curl -sS -m 10 http://169.254.169.254/ 2>&1; echo; curl -sS -m 10 http://${own}/ 2>&1; echo; curl -sS -m 10 http://${own}:8787/api/v1/health 2>&1; echo; curl -sS -m 10 -o /dev/null -w '%{http_code}' http://localhost:8787/ 2>&1`);
   const why = Object.fromEntries((r.body.blocked ?? []).filter((b) => b.port === 80).map((b) => [b.host, b.reason]));
@@ -158,6 +160,16 @@ try {
   check("localhost is the run's own, with nothing on it", /000|Failed to connect|Couldn't connect/.test(out(r).split("\n").pop()), out(r));
   const log = inside("tail -n 200 /data/logs/server.log");
   check("the server's log has a line for each refusal, with network_blocked", /network_blocked: neighbour:80 \(private_address\)/.test(log), log.split("\n").filter((l) => l.includes("network_blocked")).slice(-5));
+
+  section("A client token's session is not in the sandbox, but cannot make namespaces either");
+  const made2 = await call("POST", "/tokens", { body: { name: `sbx-client-${Date.now().toString(36)}` } });
+  const client = made2.body.secret;
+  const session = (await call("POST", "/sessions", { token: client, body: {} })).body.session;
+  r = await call("POST", `/sessions/${session?.id}/messages?wait=1`, { token: client, body: { text: "run:id -un; unshare -Ur true 2>&1; echo rc=$?; ls /tmp/ccaas-sandbox 2>&1" } });
+  check("its run is the client's own user", /^c\d+/.test(out(r)), out(r));
+  check("and unshare is refused", !out(r).includes("rc=0"), out(r));
+  check("nor list the runs' folders", /Permission denied/.test(out(r)), out(r));
+  await call("DELETE", `/tokens/${made2.body.token?.id}`);
 
   section("Deleting an end user's tasks empties their space and gives its user back");
   const before = JSON.parse(inside("cat /data/spaces.json"));
