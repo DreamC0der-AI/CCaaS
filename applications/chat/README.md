@@ -49,7 +49,8 @@ updates the registered application and keeps its application key.
 
 ## See the sandbox work
 
-1. Start a new conversation and pick **Chat with web access**. The bar above the
+1. Click **New conversation**, then the card **Chat with web access** (a new conversation
+   is a plain chat unless you pick it; the choice is kept for the next one). The bar above the
    messages lists the sites it may reach.
 2. Ask for an allowed site: *Fetch https://example.com and tell me its heading.* Claude
    reads it and answers "Example Domain".

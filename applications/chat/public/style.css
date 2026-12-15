@@ -103,6 +103,12 @@ input:focus-visible, textarea:focus-visible, input:focus, textarea:focus { borde
 .modes { display: flex; flex-wrap: wrap; gap: 6px; }
 .mode { min-height: 34px; padding: 0 14px; }
 .mode.on { background: color-mix(in oklab, var(--color-accent) 18%, transparent); border-color: var(--color-accent); color: var(--color-ink); }
+.chooser { margin: auto; width: min(640px, 100%); display: grid; gap: 16px; text-align: center; }
+.mode-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; text-align: left; }
+.mode-card { display: grid; gap: 6px; align-content: start; justify-items: start; text-align: left; padding: 18px; min-height: 0; border-radius: 14px; line-height: 1.45; font-weight: 400; }
+.mode-card strong { font: 500 17px/1.2 var(--font-display); letter-spacing: var(--tracking-display); }
+.mode-card.on { background: color-mix(in oklab, var(--color-accent) 16%, transparent); border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
+.mode-card.on strong::after { content: "  ✓"; color: var(--color-accent); }
 .mode-title { font: 500 16px/1.2 var(--font-display); letter-spacing: var(--tracking-display); }
 .sites { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .sites code { font: 500 12.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--color-ink); background: color-mix(in oklab, var(--color-light) 7%, transparent); border-radius: 6px; padding: 2px 6px; }

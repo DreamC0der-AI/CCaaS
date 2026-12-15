@@ -62,7 +62,7 @@ const MODES = [
   { id: "chat", request: REQUEST, title: "Chat", about: "No tools: Claude only answers." },
   ...(WEB_REQUEST ? [{
     id: "web", request: WEB_REQUEST, title: "Chat with web access",
-    about: "Claude may read web pages, but the sandbox lets through only the sites listed here.",
+    about: "Claude may read web pages, but the sandbox lets through only the sites listed.",
     sites: definition.requests?.[WEB_REQUEST]?.network?.allow ?? [],
   }] : []),
 ];

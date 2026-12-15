@@ -84,44 +84,56 @@ function bubble(role, text, extra, blocked) {
 }
 
 // ----- the kind of conversation -----
-// A new conversation can be a plain chat or a chat with web access. Once it has
-// messages its kind stays; the bar above the messages says which it is.
+// A new conversation starts with a choice of two cards: a plain chat, or a chat with web
+// access. The choice is remembered for the next new conversation. Once a conversation has
+// begun its kind stays, and the bar above the messages says which it is.
+let nextMode = "chat"; // what a new conversation will be
+const modeById = (id) => modes.find((m) => m.id === id) ?? modes[0];
+function sitesLine(m) {
+  const list = el("div", "sites small");
+  list.append(el("span", "muted", "Allowed sites:"), ...m.sites.map((site) => el("code", undefined, site)));
+  return list;
+}
 function showMode() {
   const bar = $("mode-bar");
-  const chosen = modes.find((m) => m.id === mode) ?? modes[0];
-  if (!chosen || modes.length < 2) { bar.hidden = true; return; }
-  bar.hidden = false;
   const fresh = !current;
-  const parts = [];
-  if (fresh) {
-    const pick = el("div", "modes");
-    pick.setAttribute("role", "radiogroup");
-    pick.setAttribute("aria-label", "Kind of conversation");
-    for (const m of modes) {
-      const b = el("button", `mode${m.id === chosen.id ? " on" : ""}`, m.title);
-      b.type = "button";
-      b.setAttribute("role", "radio");
-      b.setAttribute("aria-checked", String(m.id === chosen.id));
-      if (m.price) b.append(el("span", "muted small", ` · ${creditWord(m.price)}`));
-      b.addEventListener("click", () => { mode = m.id; showMode(); $("text").focus(); });
-      pick.append(b);
-    }
-    parts.push(pick);
-  } else {
-    parts.push(el("div", "mode-title", chosen.title));
-  }
-  const about = el("div", "muted small", chosen.about);
-  parts.push(about);
-  if (chosen.sites?.length) {
-    const list = el("div", "sites small");
-    list.append(el("span", "muted", "Allowed sites:"), ...chosen.sites.map((site) => el("code", undefined, site)));
-    parts.push(list);
-  }
+  if (fresh) mode = nextMode;
+  const chosen = modeById(mode);
+  $("text").placeholder = chosen && modes.length > 1 ? `Write a message · ${chosen.title}` : "Write a message";
+  if (!chosen || modes.length < 2 || fresh) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const parts = [el("div", "mode-title", chosen.title), el("div", "muted small", chosen.about)];
+  if (chosen.sites?.length) parts.push(sitesLine(chosen));
   bar.replaceChildren(...parts);
+}
+/** The two cards a new conversation starts with. */
+function chooser() {
+  const box = el("div", "chooser");
+  box.append(el("h2", undefined, "What kind of conversation?"));
+  const cards = el("div", "mode-cards");
+  cards.setAttribute("role", "radiogroup");
+  cards.setAttribute("aria-label", "Kind of conversation");
+  for (const m of modes) {
+    const on = m.id === mode;
+    const b = el("button", `mode-card${on ? " on" : ""}`);
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(on));
+    b.append(el("strong", undefined, m.title), el("span", "muted small", m.about));
+    if (m.sites?.length) b.append(sitesLine(m));
+    if (m.price) b.append(el("span", "muted small", `${creditWord(m.price)} per message`));
+    b.addEventListener("click", () => { nextMode = m.id; showMode(); showMessages([]); $("text").focus(); });
+    cards.append(b);
+  }
+  box.append(cards, el("p", "muted small", "Each reply costs credits, counted by CCaaS for your account in this application."));
+  return box;
 }
 function showMessages(messages) {
   const box = $("messages");
-  if (!messages.length) return box.replaceChildren(el("div", "empty muted", "Ask something. Each reply costs credits, counted by CCaaS for your account in this application."));
+  if (!messages.length) {
+    if (!current && modes.length > 1) return box.replaceChildren(chooser());
+    return box.replaceChildren(el("div", "empty muted", "Ask something. Each reply costs credits, counted by CCaaS for your account in this application."));
+  }
   box.replaceChildren(...messages.map((m) => bubble(m.role, m.text, m.role === "assistant" ? creditWord(m.charged) : undefined, m.blocked)));
   box.scrollTop = box.scrollHeight;
 }
@@ -149,7 +161,7 @@ $("composer").addEventListener("submit", async (e) => {
   try {
     if (!current) { current = (await api("POST", "/conversations", { mode })).id; showMode(); }
     const box = $("messages");
-    if (box.querySelector(".empty")) box.replaceChildren();
+    if (box.querySelector(".empty, .chooser")) box.replaceChildren();
     const mine = bubble("user", text);
     const waiting = bubble("assistant", "…");
     waiting.classList.add("waiting");
