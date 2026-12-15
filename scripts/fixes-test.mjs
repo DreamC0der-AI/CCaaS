@@ -70,7 +70,11 @@ const topUp = (userToken, credits) => call("POST", "/quotas", { body: { applicat
 try {
   const made = await call("POST", "/applications", { body: {
     name: APP, domain: ["*"],
-    requests: { ask: { credit: 2, model: MODEL, tools: [], limits: { minutes: 0.05 } } },
+    requests: {
+      ask: { credit: 2, model: MODEL, tools: [], limits: { minutes: 0.05 } },
+      // For the stop: a run long enough to still be going when the stop reaches the server.
+      long: { credit: 2, model: MODEL, tools: [], limits: { minutes: 0.5 } },
+    },
   } });
   if (made.status !== 201) throw new Error(`could not register the test application: ${JSON.stringify(made.body)}`);
   key = made.body.key;
@@ -172,7 +176,7 @@ try {
 
   section("A stop lets a running run finish");
   await topUp("dave", 20);
-  r = await task({ userToken: "dave", trackId: "t-drain", text: "sleep 6", wait: false });
+  r = await task({ userToken: "dave", trackId: "t-drain", text: "sleep 6", wait: false, request: "long" });
   check("a run is accepted", r.status === 202, r.body);
   await sleep(800);
   const started = Date.now();
