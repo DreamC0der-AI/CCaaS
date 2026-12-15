@@ -20,7 +20,7 @@ services:
 
   # ---- CCaaS: keep as it is, apart from the three marked lines ----
   ccaas:
-    image: ${CCAAS_IMAGE:-ghcr.io/dreamc0der-ai/ccaas:0.3}   # (1) the version you tested with
+    image: ${CCAAS_IMAGE:-ghcr.io/dreamc0der-ai/ccaas:0.4}   # (1) the version you tested with
     restart: unless-stopped
     init: true
     # What `docker logs` keeps: at most 3 files of 10 MB. The server also keeps its own
