@@ -108,6 +108,11 @@ function transaction<T>(work: (db: DatabaseSync) => T): T {
   }
 }
 
+/** Writes a copy of the database as it is now to `file` (which must not exist): consistent also while it is being written to. */
+export function snapshotDb(file: string): void {
+  open().exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+}
+
 /** For tests and a clean stop. */
 export function closeDb(): void { handle?.close(); handle = undefined; }
 
@@ -117,7 +122,7 @@ export interface LedgerEntry {
   /** Its place in the ledger: larger is later. */
   id?: number;
   ts: string;
-  /** topup: the owner changed the balance. spent: a request finished well. returned: it did not, nothing was charged. refused: there was too little credit. */
+  /** topup: the owner changed the balance. spent: a request was charged (it finished, or ran into a limit; `outcome` says which when it did not finish). returned: it was not, nothing was charged. refused: there was too little credit. */
   kind: "topup" | "spent" | "returned" | "refused";
   application: string;
   userToken: string;

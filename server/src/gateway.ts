@@ -74,6 +74,19 @@ export async function settleLogin(): Promise<void> {
   console.log(`The Claude Code login was moved from ${from.home} to ${to.home}`);
 }
 
+/**
+ * What pays for model calls. "api-key": an API key (or another bearer token from the
+ * environment), billed per token. "subscription": a Claude subscription login, meant for
+ * the owner's own use. "cloud": Bedrock, Vertex or Foundry.
+ */
+export function credentialKind(): "api-key" | "subscription" | "cloud" {
+  if (config.cloudProvider) return "cloud";
+  if (config.credential) return config.credential.kind === "oauth" ? "subscription" : "api-key";
+  // Without the gateway (a development run) Claude Code uses what the environment gives it.
+  if (loginMode() === "none" && (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN)) return "api-key";
+  return "subscription";
+}
+
 // ---------- the credential that goes on outgoing calls ----------
 
 const OAUTH_BETA = "oauth-2025-04-20";

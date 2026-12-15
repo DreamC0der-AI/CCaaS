@@ -23,6 +23,11 @@ if [ "$(stat -c %U /data)" != ccaas ]; then
   find /data -mindepth 1 -exec chown -h ccaas:ccaas {} +
   chown ccaas:ccaas /data
 fi
+# Backups of /data (made by the server): the server's user only.
+if [ -d /backups ] && [ "$(stat -c %U /backups)" != ccaas ]; then
+  chown ccaas:ccaas /backups
+  chmod 700 /backups
+fi
 # A folder mounted from the host can arrive owned by root.
 for dir in /home/node /workspace; do
   if [ "$(stat -c %u "$dir")" = 0 ]; then chown node:node "$dir"; fi

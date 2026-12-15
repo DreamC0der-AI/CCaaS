@@ -8,5 +8,7 @@ services:
     environment:
       CLAUDE_BIN: /opt/fake/claude
       CCAAS_TOKEN: ${CCAAS_TOKEN}
+      # The restart test cuts a run short on purpose: no waiting for it to finish.
+      CCAAS_STOP_GRACE_SEC: "0"
     volumes:
       - ./scripts/fake-claude.mjs:/opt/fake/claude:ro

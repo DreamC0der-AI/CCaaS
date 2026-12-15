@@ -154,6 +154,21 @@ export function setClientTokenSecret(name: string, secret: string): { id: string
   return { id: entry.id, changed: true };
 }
 
+/**
+ * A new secret for a client token: the token keeps its id, and so its space (its tasks,
+ * conversations and files), and the secret it had stops working at once. A token of this
+ * id that is gone is made again under it. Only the hash of the new secret is kept.
+ */
+export function rotateClientToken(id: string, name: string): string {
+  const secret = `ccaas_${randomBytes(32).toString("base64url")}`;
+  const list = loadClients();
+  const have = list.find((c) => c.id === id);
+  if (have) have.hash = digest(secret).toString("hex");
+  else list.push({ id, name, createdAt: new Date().toISOString(), hash: digest(secret).toString("hex") });
+  saveClients();
+  return secret;
+}
+
 export function revokeClientToken(id: string): boolean {
   const list = loadClients();
   const i = list.findIndex((c) => c.id === id);

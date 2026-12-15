@@ -48,6 +48,9 @@ const definition = (over = {}) => ({
   requests: {
     calc: { credit: 5, systemPrompt: CALC, tools: [], subAgents: false, limits: { modelCalls: 3, costUsd: 0.05, minutes: 2 } },
     ask: { credit: 1, model: "second-model" },
+    // A second request on the real model, for the run on the same track-id below (ask's
+    // "second-model" is no real model, and a call may not name another one: model_fixed).
+    again: { credit: 1, model },
   },
   ...over,
 });
@@ -210,8 +213,8 @@ try {
     check("the owner reads it by naming the application", r.status === 200 && r.body.task?.trackId === t, r);
     r = await call("GET", "/tasks");
     check("the owner's list of all tasks holds it, with its application", r.body.tasks?.some((x) => x.trackId === t && x.application === A), r.body.tasks?.map((x) => [x.trackId, x.application]));
-    r = await call("POST", "/tasks", { token: keyA, body: { trackId: t, request: "ask", userToken: "tester", model, text: "What is 2 + 3? Reply in one short English sentence, not JSON." } });
-    check("another request on the same track-id runs by its own definition", r.status === 200 && r.body.request === "ask" && r.body.credit === 1 && !/^\s*\{/.test(r.body.result ?? "{"), r.body.result ?? r.body);
+    r = await call("POST", "/tasks", { token: keyA, body: { trackId: t, request: "again", userToken: "tester", text: "What is 2 + 3? Reply in one short English sentence, not JSON." } });
+    check("another request on the same track-id runs by its own definition", r.status === 200 && r.body.request === "again" && r.body.credit === 1 && !/^\s*\{/.test(r.body.result ?? "{"), r.body.result ?? r.body);
 
     const b = await call("POST", "/applications", { body: { name: B, ...definition() } });
     if (b.status === 201) made.apps.add(B);

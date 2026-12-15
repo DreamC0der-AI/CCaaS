@@ -169,7 +169,7 @@ on the token routes is therefore a real limit, and revoking a token ends that cl
 access.
 
 `node scripts/isolation-test.mjs` checks all of this against a running container, with
-real turns, and `node scripts/gateway-test.mjs` checks what the gateway sends out.
+real turns, and `scripts/gateway-suite.sh <image>` checks what the gateway sends out.
 `GET /status` reports it as `isolation`; `separateUser` and `clientSpaces` are `false`
 and `credential` is `"none"` when the server runs outside the image (`npm run dev`) or
 the container was not started the way `compose.yaml` starts it. Then all clients share
@@ -392,7 +392,7 @@ How a request is charged:
 | `GET /quotas?limit=` | | One page of a long list: `{ quotas: [Quota with updatedAt], total, totals: { balance, reserved, available } }`, where `total` and `totals` count the whole list. `?limit=` (1 to 200), `?offset=`, `?sort=recent` (last change first, the default), `most`, `least` or `token`, `?application=`, `?search=` (any part of a user token, case ignored), `?registered=1` to leave out applications that were deleted |
 | `POST /quotas` | `{ application, userToken, credits, note?, paymentId? }` | Owner only. Adds `credits` (a whole number) to the balance; a number below 0 takes credit back. `{ quota }`. `404 application_not_found`, `400 invalid_quota`, `400 invalid_user_token`; `409 not_enough_credit` when more would be taken back than is available |
 | `POST /quotas` with a top-up key | `{ userToken, credits, paymentId, note? }` | The application's own server, after it took a payment. Adds `credits` (a whole number above 0) for a user of the key's application. `paymentId` (1 to 200 characters, the payment's id at the payment provider) is required and counts once per application: `{ quota, duplicate: false }` the first time, `{ quota, duplicate: true }` with nothing added when the same payment is sent again for the same user and credits, `409 payment_id_used` when it is sent for anything else. `400 payment_id_required`, `400 invalid_quota`, `403 topup_only` for another application |
-| `POST /applications/:name/key` | | Owner only. Gives the application a new key: `201 { application, key }`, the key shown this once. The key it had stops working at once. `409 defined_by_file` for an application from a file, whose key the deployment gives |
+| `POST /applications/:name/key` | | Owner only. Gives the application a new key: `201 { application, key }`, the key shown this once. The key it had stops working at once; the application's tasks, conversations and files stay as they are. `409 defined_by_file` for an application from a file, whose key the deployment gives |
 | `POST /applications/:name/topup-key` | | Owner only. Makes the application's top-up key: `201 { application, key }`, the key shown this once. Making one again replaces the one before, which stops working |
 | `DELETE /applications/:name/topup-key` | | Owner only. Removes it |
 
@@ -569,6 +569,22 @@ default, which allows none. An origin is scheme, host and port, without a traili
 
 Programs that are not browsers send no `Origin` and are not affected by any of this.
 
+## Backups
+
+The owner's login only. A backup is one archive of the data folder: credit and its
+ledger, the record of runs, the applications, the tokens and the tasks with their event
+logs. Working folders, Claude Code's own record of conversations and the Claude Code
+login are not in it. One is made every day at `CCAAS_BACKUP_HOUR` (3, the server's time
+zone) and the newest `CCAAS_BACKUP_KEEP` (7) are kept, in `/backups` in the image.
+
+| Call | Result |
+| --- | --- |
+| `GET /backups` | `{ folder, keep, hour, backups: [{ name, kind, createdAt, bytes }] }`, newest first; `kind` is `auto` or `manual` |
+| `POST /backups` | `201 { backup }`: one made now |
+
+Putting one back needs the server stopped, so it is not an API call: `./ccaas restore
+<name>` (see [docs/DEPLOY.md](DEPLOY.md#backups)).
+
 ## Status
 
 `GET /status` describes the server. Call it once at start to learn whether Claude Code
@@ -593,7 +609,10 @@ is logged in and what a session may be set to.
   "models": [{ "id": "claude-fable-5-2", "label": "Fable 5.2" }, { "id": "claude-opus-5-5", "label": "Opus 5.5" }],
   "connectors": [{ "name": "notion", "status": "connected" }],
   "workspaceRoot": "/workspace",
-  "isolation": { "separateUser": true, "clientSpaces": true, "credential": "shielded" }
+  "isolation": { "separateUser": true, "clientSpaces": true, "credential": "shielded" },
+  "testMode": false,               // CCAAS_TEST_MODE=1: applications may run on a subscription login
+  "credentialKind": "api-key",     // what pays for model calls: "api-key", "subscription" or "cloud"
+  "warnings": []                   // the owner's only: things to fix in the setup, such as a proxy that is not trusted
 }
 ```
 
@@ -964,16 +983,19 @@ writes a line `run <outcome> (<words>): session …` for every run that ends. A 
 call (`POST /tasks`, `POST …/messages?wait=1`) that did not complete answers with the
 status and `code` of its outcome:
 
-| `outcome` | Status | `code` | What happened |
-| --- | --- | --- | --- |
-| `completed` | `200` | | The run finished |
-| `failed` | `502` | `turn_failed` | Claude Code reported an error, could not start, or ended without a result |
-| `interrupted` | `409` | `turn_interrupted` | Stopped by `/interrupt` |
-| `timed_out` | `504` | `turn_timed_out` | Stopped by the turn timeout |
-| `over_limit` | `409` | `over_limit` | Stopped at a limit of its request |
-| `deleted` | `410` | `session_deleted` | Its session or task was deleted while it ran |
-| `not_started` | `503` | `not_started` | It could not be started (record of runs only) |
-| `server_restarted` | `503` | `server_restarted` | The server restarted before it could finish |
+| `outcome` | Status | `code` | Charged | What happened |
+| --- | --- | --- | --- | --- |
+| `completed` | `200` | | yes | The run finished |
+| `failed` | `502` | `turn_failed` | no | Claude Code reported an error, could not start, or ended without a result |
+| `interrupted` | `409` | `turn_interrupted` | no | Stopped by `/interrupt` |
+| `timed_out` | `504` | `turn_timed_out` | yes | Stopped by the turn timeout |
+| `over_limit` | `409` | `over_limit` | yes | Stopped at a limit of its request |
+| `deleted` | `410` | `session_deleted` | yes | Its session or task was deleted while it ran |
+| `not_started` | `503` | `not_started` | no | It could not be started (record of runs only) |
+| `server_restarted` | `503` | `server_restarted` | no | The server restarted before it could finish |
+
+"Charged" is for requests of applications (`POST /tasks`): whether the user pays the
+request's price.
 
 Stopping a run (interrupt, timeout, a limit, deleting its session) stops everything it
 started too: shell commands, background jobs and the headless browser. A background

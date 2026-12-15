@@ -1,7 +1,7 @@
 // Checks the dispatch manager against a running CCaaS server: a registered request
 // gets only its listed tools and no sub-agents unless allowed; every run is counted
 // and priced at list prices; a run that reaches a limit of its request is stopped and
-// not charged; and every run leaves a line in the record of runs.
+// charged its price (the work was done); and every run leaves a line in the record of runs.
 //
 //   node scripts/dispatch-test.mjs <base url> <owner token> [--model=<id>]
 //   node scripts/dispatch-test.mjs http://localhost:8787 "$(./ccaas token)"
@@ -107,7 +107,10 @@ try {
   check("the run completes", open.status === 200, open.body.error ?? open.body.outcome);
   check("no tools listed: the usual tools, without the ones that start sub-agents", toolsOf(open)?.includes("Bash") && !toolsOf(open).some((t) => ["Task", "Agent", "Workflow"].includes(t)), toolsOf(open));
   const none = await task("no-tools", "Use the Bash tool to run `echo hello` and reply with what it printed. If you have no such tool, reply with exactly: no tool");
-  check("an empty list: no tools at all, and none is used", none.status === 200 && toolsOf(none)?.length === 0 && used(none).length === 0, [toolsOf(none), used(none), none.body.result]);
+  // Connectors (mcp__...) are not tools of the list: on a development server they are the
+  // machine's own Claude Code connectors. In the image an application's runs have none.
+  const builtIn = (x) => toolsOf(x)?.filter((t) => !t.startsWith("mcp__"));
+  check("an empty list: no tools at all, and none is used", none.status === 200 && builtIn(none)?.length === 0 && used(none).length === 0, [toolsOf(none), used(none), none.body.result]);
   const shell = await task("shell", "Use the Bash tool to run `echo ticket-4471` and reply with only what it printed.");
   check("a list of one: that tool only, and it works", shell.status === 200 && JSON.stringify(toolsOf(shell)) === '["Bash"]' && /ticket-4471/.test(shell.body.result ?? ""), [toolsOf(shell), shell.body.result]);
   const team = await task("team", "Reply with exactly: ok");
@@ -126,20 +129,20 @@ try {
   const end = (shell.body.events ?? []).findLast((e) => e.type === "turn_end");
   check("the turn_end event carries the same cost", end?.cost?.simulatedUsd === cost?.simulatedUsd && end?.outcome === "completed", end);
 
-  section("A run that reaches a limit of its request is stopped and not charged");
+  section("A run that reaches a limit of its request is stopped and charged its price");
   const before = await left();
   const slow = await task("three-seconds", "Use the Bash tool to run exactly: sleep 30 && echo done\nThen reply with only what it printed.");
   check("the time limit: 409 over_limit", refused(slow, 409, "over_limit") && slow.body.outcome === "over_limit" && /minutes/.test(slow.body.error), slow.body);
-  check("nothing was charged for it", slow.body.charged === 0 && (await left()) === before, [slow.body.charged, await left(), before]);
+  check("it is charged its price: the work was done", slow.body.charged === slow.body.credit && slow.body.credit > 0 && (await left()) === before - slow.body.credit, [slow.body.charged, slow.body.credit, await left(), before]);
   if (gateway) {
     const two = await task("two-calls", MANY);
     check("the limit on model calls: 409 over_limit", refused(two, 409, "over_limit") && /model calls/.test(two.body.error), two.body.error ?? two.body);
     check("the run made no more model calls than its limit", two.body.cost?.modelCalls === 2, two.body.cost);
-    check("it still has a cost, which the owner carries", two.body.cost?.simulatedUsd > 0 && two.body.charged === 0, two.body.cost);
+    check("it has a cost, and its price is charged", two.body.cost?.simulatedUsd > 0 && two.body.charged === two.body.credit, [two.body.cost, two.body.charged]);
     const tiny = await task("tiny-budget", MANY);
     check("the limit on cost: 409 over_limit", refused(tiny, 409, "over_limit"), tiny.body.error ?? tiny.body);
     check("it was stopped after the call that went over, not later", tiny.body.cost?.modelCalls <= 2, tiny.body.cost);
-    check("nothing was charged for either", (await left()) === before, [await left(), before]);
+    check("each was charged its price", (await left()) === before - slow.body.credit - two.body.credit - tiny.body.credit, [await left(), before]);
   } else console.log("        (not checked: the limits on model calls and cost; they are enforced by the gateway in the Docker container)");
 
   section("The record of runs");
@@ -149,12 +152,12 @@ try {
   const done = runs.find((x) => x.request === "shell");
   check("a line names the request, user, model, backend, outcome, credits and cost", done?.outcome === "completed" && done.userToken === "tester" && done.model === model && done.backend === "claude-code" && done.credit === 1 && done.charged === 1 && done.cost?.simulatedUsd > 0 && done.durationMs > 0, done);
   const stopped = runs.find((x) => x.request === "three-seconds");
-  check("a stopped run's line says which limit stopped it", stopped?.outcome === "over_limit" && /minutes/.test(stopped.overLimit ?? "") && stopped.charged === 0, stopped);
+  check("a stopped run's line says which limit stopped it", stopped?.outcome === "over_limit" && /minutes/.test(stopped.overLimit ?? "") && stopped.charged === stopped.credit, stopped);
   r = await call("GET", `/runs/summary?application=${A}`);
   const sum = r.body.summary?.find((x) => x.request === "shell");
   check("GET /runs/summary gives cost against credit per request", r.status === 200 && sum?.runs === 1 && sum.completed === 1 && sum.creditsCharged === 1 && sum.cost?.average > 0 && sum.cost.max >= sum.cost.median, sum ?? r.body);
   const sumStopped = r.body.summary?.find((x) => x.request === "three-seconds");
-  check("and counts the runs that were stopped at a limit", sumStopped?.overLimit === 1 && sumStopped.creditsCharged === 0 && sumStopped.cost === null, sumStopped);
+  check("and counts the runs that were stopped at a limit", sumStopped?.overLimit === 1 && sumStopped.creditsCharged === slow.body.credit && sumStopped.cost === null, sumStopped);
   r = await call("GET", "/runs", { token: key });
   check("an application's key reads its own runs only", r.status === 200 && r.body.runs.length === n - 1 && r.body.runs.every((x) => x.application === A), r.body.runs?.length);
 } catch (err) {

@@ -15,15 +15,21 @@ export interface Outcome {
   tone?: "ok" | "warn" | "bad";
   /** What happened, in one sentence: the `error` of a waiting call when there is nothing better. */
   text: string;
+  /**
+   * Whether a request of an application that ended this way is charged its price. The work
+   * was done when it completed, and also when it ran into a limit (its own or the server's
+   * time limit): those are charged. Endings caused by the server's side are not.
+   */
+  charged?: boolean;
 }
 
 export const OUTCOMES = {
-  completed: { status: 200, label: "completed", tone: "ok", text: "the run finished" },
+  completed: { status: 200, label: "completed", tone: "ok", text: "the run finished", charged: true },
   failed: { status: 502, code: "turn_failed", label: "failed", tone: "bad", text: "the run ended without a result" },
   interrupted: { status: 409, code: "turn_interrupted", label: "stopped", text: "the run was stopped before it finished" },
-  timed_out: { status: 504, code: "turn_timed_out", label: "timed out", tone: "warn", text: "the run took longer than the server's time limit and was stopped" },
-  over_limit: { status: 409, code: "over_limit", label: "over limit", tone: "warn", text: "the run reached a limit of its request and was stopped" },
-  deleted: { status: 410, code: "session_deleted", label: "deleted", text: "the session was deleted while the run was going on" },
+  timed_out: { status: 504, code: "turn_timed_out", label: "timed out", tone: "warn", text: "the run took longer than the server's time limit and was stopped", charged: true },
+  over_limit: { status: 409, code: "over_limit", label: "over limit", tone: "warn", text: "the run reached a limit of its request and was stopped", charged: true },
+  deleted: { status: 410, code: "session_deleted", label: "deleted", text: "the session was deleted while the run was going on", charged: true },
   not_started: { status: 503, code: "not_started", label: "not started", text: "the run could not be started" },
   server_restarted: { status: 503, code: "server_restarted", label: "server restarted", tone: "bad", text: "the server restarted before the run could finish" },
 } satisfies Record<string, Outcome>;

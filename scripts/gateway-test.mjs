@@ -3,16 +3,19 @@
 // the gateway sends out can be looked at. Nothing is sent to Claude and no real
 // credential is involved.
 //
-//   node scripts/gateway-test.mjs
+//   scripts/gateway-suite.sh [image]      (a throwaway container; the usual way)
+//   CCAAS_CONTAINER=<name> node scripts/gateway-test.mjs
 //
-// It needs `docker` and the running container (CCAAS_CONTAINER, default ccaas-ccaas-1).
+// It needs `docker` and a running container named in CCAAS_CONTAINER; there is no
+// default, so that it never runs in the real one by accident.
 // Inside it, it starts a stand-in API on port 8795 and a second CCaaS server on port
 // 8790 (gateway on 8791) with data of its own under /tmp/gateway-test, once with an API
 // key and once with a long-lived token, and stops and removes them again.
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
-const container = process.env.CCAAS_CONTAINER || "ccaas-ccaas-1";
+const container = process.env.CCAAS_CONTAINER;
+if (!container) { console.error("Set CCAAS_CONTAINER, or use scripts/gateway-suite.sh <image>."); process.exit(2); }
 const DIR = "/tmp/gateway-test";
 const FAKE_KEY = "sk-test-not-a-real-key";
 const FAKE_TOKEN = "test-not-a-real-oauth-token";

@@ -36,6 +36,11 @@ services:
       CCAAS_TOKEN: ${CCAAS_TOKEN:?put CCAAS_TOKEN in .env, see env.example}
       # The Claude credential. Unset: log Claude Code in once, see docs/DEPLOY.md.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Off on a server: requests of the application are refused (api_key_required) until
+      # ANTHROPIC_API_KEY is set. 1 lets them run on a Claude subscription login, for a trial.
+      CCAAS_TEST_MODE: ${CCAAS_TEST_MODE:-0}
+    # On a stop or restart (a new image), running requests get up to 100 s to finish.
+    stop_grace_period: 120s
     ports:
       # (3) the console, for the owner, on this machine only. The application does not need
       # this line: it reaches CCaaS inside the network.
@@ -44,6 +49,7 @@ services:
       - ./ccaas/apps:/apps:ro            # the application files, read when CCaaS starts
       - ccaas-home:/home/node
       - ccaas-data:/data                 # credit, the record of runs, tasks
+      - ccaas-backups:/backups           # a backup of /data each day, the last 7 kept
       - ccaas-workspace:/workspace
       - ccaas-spaces:/spaces             # each application's working files, and the Claude Code login
     # The sandbox CCaaS expects. It starts as root with these capabilities only, sets its
@@ -64,5 +70,6 @@ services:
 volumes:
   ccaas-home: {}
   ccaas-data: {}
+  ccaas-backups: {}
   ccaas-workspace: {}
   ccaas-spaces: {}

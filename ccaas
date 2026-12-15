@@ -164,6 +164,27 @@ case "${1:-help}" in
     fi
     if [ "${3:-}" = remove ]; then api DELETE "/applications/$2/topup-key"; else api POST "/applications/$2/topup-key" "{}"; fi
     ;;
+  backup)
+    # A backup of the data folder now (credit and its ledger, runs, applications, tokens, tasks).
+    need_docker; api POST /backups ;;
+  backups)
+    need_docker; api GET /backups ;;
+  restore)
+    # ./ccaas restore <name>   stops CCaaS, puts that backup of /data back, and starts it again.
+    # What /data held is kept as a backup of its own first, so this can be undone.
+    need_docker
+    if ! printf '%s' "${2:-}" | grep -Eq '^ccaas-(auto|manual)-[0-9TZ-]+\.tar\.gz$'; then
+      echo "Usage: ./ccaas restore <name>   (a name from ./ccaas backups)" >&2; exit 1
+    fi
+    printf 'This replaces what CCaaS holds now (credit, ledger, applications, tokens, tasks) with %s. Go on? [y/N] ' "$2"
+    read -r answer
+    case "$answer" in y|Y|yes) ;; *) echo "Nothing changed."; exit 1 ;; esac
+    dc stop ccaas
+    status=0
+    dc run --rm --no-deps -T -u ccaas --entrypoint /opt/ccaas/restore.sh ccaas "$2" || status=$?
+    dc start ccaas
+    exit $status
+    ;;
   new-token)
     # Throw away the generated token and make a new one (logs every browser out).
     need_docker
@@ -206,6 +227,9 @@ Usage: ./ccaas <command>
   logout           log Claude Code out
   token            print the login token for the web client and API
   new-token        replace the generated login token
+  backup           make a backup of the data folder now (one is also made every day)
+  backups          list the backups
+  restore <name>   put a backup back (CCaaS is stopped meanwhile; what it held is kept as a backup)
   tokens           list the client tokens (one per program that uses the API)
   add-token <name> make a token for a client; it is printed once
   revoke-token <id>  end a client's token

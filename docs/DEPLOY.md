@@ -201,7 +201,10 @@ docker compose exec -u 0 ccaas /opt/ccaas/claude-login.sh auth login
 ```
 
 A Claude subscription login is for the owner's own use only. An application that serves
-other people needs an API key.
+other people needs an API key. That is why the template sets `CCAAS_TEST_MODE=0`:
+without `ANTHROPIC_API_KEY`, application requests are refused with `503
+api_key_required`. To try the deployment on a subscription login first, set
+`CCAAS_TEST_MODE=1` in `.env`; the console then shows "Test mode" until it is set back.
 
 **Credit.** Every end user starts with zero credit, so the first real call answers
 `402 quota_exceeded` until the owner has topped that user up, in the console
@@ -235,13 +238,45 @@ keeps its users' credit. A file that is wrong is not used, and what was register
 it before stays in force. If the key is taken away, the application is switched off
 until it has a key again.
 
+## Backups and restarts
+
+CCaaS backs up its data every night to the `ccaas-backups` volume and keeps the last 7.
+Copy that volume off the machine now and then. To make one or put one back:
+
+```bash
+docker compose exec ccaas sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS_TOKEN" http://127.0.0.1:8787/api/v1/backups'
+```
+
+```bash
+docker compose exec ccaas ls -l /backups
+```
+
+```bash
+docker compose stop ccaas
+```
+
+```bash
+docker compose run --rm --no-deps -u ccaas --entrypoint /opt/ccaas/restore.sh ccaas ccaas-auto-2026-12-14T03-00-00Z.tar.gz
+```
+
+```bash
+docker compose start ccaas
+```
+
+The restore first saves the data it replaces as a new backup, so it can be undone.
+
+On `docker compose restart` or a new version, CCaaS stops taking new runs (`503
+server_stopping`; the application may retry), lets the running ones finish for up to 100
+seconds, then stops.
+
 ## What lives where
 
 | Thing | Where | Committed? |
 | --- | --- | --- |
 | what the application may ask for | `ccaas/apps/<name>.json` | yes |
 | the application's key, the owner's token, the Claude credential | `.env` | never |
-| credit, the record of runs, tasks, the Claude Code login | Docker volumes `ccaas-data`, `ccaas-spaces`, … | no; back them up |
+| credit, the record of runs, tasks, the Claude Code login | Docker volumes `ccaas-data`, `ccaas-spaces`, … | no |
+| nightly backups of `ccaas-data` | Docker volume `ccaas-backups` | no; copy them off the machine |
 
 The published image contains the CCaaS server and Claude Code and nothing else: no
 login, no key, no data.
@@ -251,3 +286,9 @@ login, no key, no data.
 The template publishes only the console, and only on the machine itself (`127.0.0.1`).
 Keep it that way and reach the console through an SSH tunnel, or put HTTPS in front
 before opening it. End users talk to the application, never to CCaaS.
+
+If a proxy such as Caddy sits in front of CCaaS, list its address in
+`CCAAS_TRUSTED_PROXIES`. Only from those addresses is `X-Forwarded-For` believed when an
+application's domain is checked; from anyone else it is ignored and the log says so.
+When the console's address is public and an application's `domain` allows any address
+(`*`) or a wide range, the log and the console's System page show a warning.

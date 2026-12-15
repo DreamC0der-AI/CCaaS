@@ -50,7 +50,7 @@ async function start(env = {}, { data = "data", appsDir = apps } = {}) {
     env: {
       PATH: process.env.PATH, HOME: join(root, "home"), PORT: String(port), HOST: "127.0.0.1", CCAAS_TOKEN: OWNER,
       CCAAS_DATA_DIR: join(root, data), CCAAS_WORKSPACE_DIR: join(root, "workspace"), CCAAS_SPACES_DIR: join(root, "spaces"),
-      CCAAS_GATEWAY_PORT: String(port + 1), CCAAS_APPS_DIR: appsDir, ...env,
+      CCAAS_GATEWAY_PORT: String(port + 1), CCAAS_APPS_DIR: appsDir, CCAAS_TEST_MODE: "1", ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
