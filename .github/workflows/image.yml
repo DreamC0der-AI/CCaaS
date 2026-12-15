@@ -39,7 +39,7 @@ jobs:
         run: node scripts/appfiles-test.mjs
       - name: The format of a request (no container)
         run: node scripts/format-test.mjs
-      - name: API, quota, top-up, registry and gateway (a server of its own, no Claude)
+      - name: API, quota, top-up and registry (a server of its own, no Claude)
         run: scripts/suites-test.sh
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Build the image for this machine
@@ -50,6 +50,8 @@ jobs:
           tags: ccaas:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: The gateway (a throwaway container)
+        run: scripts/gateway-suite.sh ccaas:ci
       - name: Side-by-side deployment
         run: scripts/deploy-test.sh ccaas:ci
       - name: Stopping runs, deleting, the idle cleanup and a restart

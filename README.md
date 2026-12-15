@@ -418,7 +418,7 @@ copy your login.
   a server of its own on a free port with an empty data folder in the temporary folder,
   fills it with sample data, walks every page, and removes the folder: it never touches
   a running CCaaS.
-- `node scripts/gateway-test.mjs` checks what the gateway sends out, against a stand-in
+- `scripts/gateway-suite.sh <image>` checks what the gateway sends out, against a stand-in
   for the API; `node scripts/isolation-test.mjs ... --turns` checks with real turns that
   neither your own nor a client's turn can read the credential or another's files.
 

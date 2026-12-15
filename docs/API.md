@@ -169,7 +169,7 @@ on the token routes is therefore a real limit, and revoking a token ends that cl
 access.
 
 `node scripts/isolation-test.mjs` checks all of this against a running container, with
-real turns, and `node scripts/gateway-test.mjs` checks what the gateway sends out.
+real turns, and `scripts/gateway-suite.sh <image>` checks what the gateway sends out.
 `GET /status` reports it as `isolation`; `separateUser` and `clientSpaces` are `false`
 and `credential` is `"none"` when the server runs outside the image (`npm run dev`) or
 the container was not started the way `compose.yaml` starts it. Then all clients share
