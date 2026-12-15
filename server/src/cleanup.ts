@@ -6,10 +6,10 @@
 // The idle cleanup deletes the sessions nobody has used for CCAAS_IDLE_DAYS (30 by
 // default), when the server starts and once a day.
 import { config } from "./config.js";
-import { killTurn } from "./runner.js";
-import { claudeIdsOf, deleteSession, listSessions, ownFolder, type SessionMeta } from "./store.js";
-import { type Space, spaceOfSession } from "./spaces.js";
-import { removeConversations, removeFolder, removeOrphanProjects, removePrompt, wipeSpace } from "./workspace.js";
+import { isRunningIn, killTurn } from "./runner.js";
+import { claudeIdsOf, clientOf, deleteSession, listSessions, ownFolder, type SessionMeta } from "./store.js";
+import { endUserOf, endUserSpacesOf, releaseSpace, type Space, spaceOfSession } from "./spaces.js";
+import { removeConversations, removeFolder, removeOrphanProjects, removePrompt, stopWorker, wipeSpace } from "./workspace.js";
 
 const complain = (what: string) => (err: unknown) => console.error(`${what}:`, (err as Error)?.message ?? err);
 
@@ -32,6 +32,24 @@ export async function purgeSession(session: SessionMeta, opts: { keepWorkspace?:
     // With its own folder gone, all Claude Code keeps about that folder goes too.
     removeConversations(space, claudeIdsOf(session), removeOwn && session.cwd === own ? own : undefined).catch(complain("could not remove the conversation")),
   ]);
+  await retireIfUnused(space);
+}
+
+/**
+ * An end user's space whose last task is gone is emptied, and its operating-system user
+ * given back (releaseSpace), so that end users who come and go do not use up the users.
+ */
+async function retireIfUnused(space: Space): Promise<void> {
+  if (!endUserOf(space.id) || !space.user) return;
+  if (listSessions().some((s) => s.space === space.id)) return;
+  // A run of the space that was just stopped is given a few seconds to end.
+  for (let i = 0; i < 40 && isRunningIn(space.id); i++) await new Promise((r) => setTimeout(r, 200));
+  const used = () => listSessions().some((s) => s.space === space.id) || isRunningIn(space.id);
+  if (used()) return;
+  try { await wipeSpace(space); } catch (err) { complain(`could not empty the space of an end user (${space.user})`)(err); return; }
+  stopWorker(space.id);
+  // A task of this end user may have been made while the space was emptied: then it keeps its user.
+  if (!used()) releaseSpace(space.id);
 }
 
 /**
@@ -40,7 +58,8 @@ export async function purgeSession(session: SessionMeta, opts: { keepWorkspace?:
  * owner's, which is never emptied: the sessions are deleted one by one instead.
  */
 export async function purgeSpace(spaceId: string): Promise<number> {
-  const sessions = listSessions().filter((s) => s.space === spaceId);
+  // The client's own space, and the spaces of its end users (an application's).
+  const sessions = listSessions().filter((s) => clientOf(s) === spaceId);
   let space: Space | undefined;
   try { space = spaceOfSession({ space: spaceId }); } catch { /* a space never used */ }
   if (!space || space.id === "owner" || !space.user) {
@@ -49,6 +68,7 @@ export async function purgeSpace(spaceId: string): Promise<number> {
   }
   for (const s of sessions) { killTurn(s.id); deleteSession(s.id); }
   await wipeSpace(space).catch(complain(`could not empty the space of ${spaceId}`));
+  for (const theirs of endUserSpacesOf(spaceId)) await retireIfUnused(theirs);
   return sessions.length;
 }
 

@@ -34,6 +34,12 @@ function requestForm(app: Application, def: RequestDef, models: string[], locked
   const calls = textInput(def.limits?.modelCalls ? String(def.limits.modelCalls) : "", "no limit");
   const cost = textInput(def.limits?.costUsd ? String(def.limits.costUsd) : "", "no limit");
   const minutes = textInput(def.limits?.minutes ? String(def.limits.minutes) : "", "no limit");
+  const netKind = select([["none", "Only the model"], ["list", "The model and the addresses listed"], ["public", "The public internet (and the addresses listed)"]],
+    def.network?.publicInternet ? "public" : def.network?.allow?.length ? "list" : "none", "Network");
+  const netList = textInput((def.network?.allow ?? []).join(", "), "for example api.github.com, *.example.com, db.internal:5432");
+  const showNet = () => { netList.hidden = netKind.value === "none"; };
+  netKind.addEventListener("change", showNet);
+  showNet();
   const inputKind = select([["text", "Free text only"], ["format", "An input that fits a format"]], def.input ? "format" : "text", "What a call sends");
   const format = h("textarea", "mono");
   format.rows = 8;
@@ -50,6 +56,8 @@ function requestForm(app: Application, def: RequestDef, models: string[], locked
     field("System prompt", prompt, "What the agent is told before every call."),
     h("h2", null, "What it may use"),
     h("div", "grid2", field("Tools", h("div", "stack tight", toolsKind, tools)), field("Sub-agents", sub)),
+    field("Network", h("div", "stack tight", netKind, netList),
+      "A run reaches nothing but the model unless listed here. A name without a port means ports 80 and 443. A private address (another container, the office network) is reached only by its exact name in the list, even with the public internet on; this machine and cloud metadata never. What is refused shows in the session as network_blocked."),
     h("h2", null, "Limits of one run"),
     h("div", "grid3", field("Model calls", calls), field("Cost in dollars", cost), field("Minutes", minutes)),
     hint("A run that passes a limit is stopped and not charged."),
@@ -73,6 +81,11 @@ function requestForm(app: Application, def: RequestDef, models: string[], locked
       if (sub.value === "yes") out.subAgents = true; else if (def.subAgents !== undefined) out.subAgents = false;
       const limits = { modelCalls: number(calls.value, "Model calls", true), costUsd: number(cost.value, "Cost in dollars", false), minutes: number(minutes.value, "Minutes", false) };
       if (Object.values(limits).some((v) => v !== undefined)) out.limits = JSON.parse(JSON.stringify(limits));
+      if (netKind.value !== "none") {
+        const allow = netList.value.split(",").map((s) => s.trim()).filter(Boolean);
+        if (netKind.value === "list" && !allow.length) throw new Error("List the addresses, or choose Only the model.");
+        out.network = { ...(allow.length ? { allow } : {}), ...(netKind.value === "public" ? { publicInternet: true } : {}) };
+      }
       if (inputKind.value === "format") {
         try { out.input = JSON.parse(format.value); } catch (err) { throw new Error(`The format is not valid JSON: ${(err as Error).message}`); }
         if (!freeText.input.checked) out.text = false;
@@ -90,7 +103,7 @@ function jsonForm(def: RequestDef, locked: boolean): { box: HTMLElement; read: (
   area.value = JSON.stringify(def, null, 2);
   area.disabled = locked;
   return {
-    box: h("div", "card stack", field("The request as JSON", area, "credit, model, systemPrompt, tools, subAgents, limits (modelCalls, costUsd, minutes), input, text.")),
+    box: h("div", "card stack", field("The request as JSON", area, "credit, model, systemPrompt, tools, subAgents, limits (modelCalls, costUsd, minutes), network (allow, publicInternet), input, text.")),
     read: () => { try { return JSON.parse(area.value); } catch (err) { throw new Error(`Not valid JSON: ${(err as Error).message}`); } },
   };
 }

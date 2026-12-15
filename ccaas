@@ -20,6 +20,36 @@ api() {
   as_server -T ccaas sh -c 'printf "Authorization: Bearer %s\n" "${CCAAS_TOKEN:-$(cat /data/token)}" | curl -sS -X "$1" -H @- ${3:+-H "Content-Type: application/json" -d "$3"} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$@"
 }
 
+# The sandbox needs the AppArmor profile ccaas-sandbox in the kernel of the machine that runs
+# Docker (see docker/apparmor-ccaas). Where Docker has no AppArmor (Docker Desktop), there is
+# nothing to do. With Colima it goes into Colima's machine; on Linux into this one (sudo).
+apparmor_on() { docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q apparmor; }
+sandbox_setup() {
+  apparmor_on || { echo "Docker here has no AppArmor: the sandbox needs no profile."; return 0; }
+  local install='cat > /tmp/ccaas-sandbox.new && install -m 644 /tmp/ccaas-sandbox.new /etc/apparmor.d/ccaas-sandbox && rm /tmp/ccaas-sandbox.new && apparmor_parser -r -W /etc/apparmor.d/ccaas-sandbox'
+  if command -v colima >/dev/null 2>&1 && colima status >/dev/null 2>&1; then
+    colima ssh -- sudo sh -c "$install" < docker/apparmor-ccaas
+  else
+    sudo sh -c "$install" < docker/apparmor-ccaas
+  fi
+  echo "The AppArmor profile ccaas-sandbox is loaded (and kept in /etc/apparmor.d for later boots)."
+}
+# Loads the profile when it is missing or out of date, before the container starts.
+sandbox_ready() {
+  apparmor_on || return 0
+  [ "${CCAAS_APPARMOR:-ccaas-sandbox}" = "ccaas-sandbox" ] || return 0
+  local have
+  if command -v colima >/dev/null 2>&1 && colima status >/dev/null 2>&1; then
+    have=$(colima ssh -- cat /etc/apparmor.d/ccaas-sandbox 2>/dev/null || true)
+  else
+    have=$(cat /etc/apparmor.d/ccaas-sandbox 2>/dev/null || true)
+  fi
+  if [ "$have" != "$(cat docker/apparmor-ccaas)" ]; then
+    echo "Loading the AppArmor profile the sandbox needs (once)..." >&2
+    sandbox_setup
+  fi
+}
+
 need_docker() {
   if ! docker info >/dev/null 2>&1; then
     if command -v colima >/dev/null 2>&1; then
@@ -35,6 +65,7 @@ need_docker() {
 case "${1:-help}" in
   up)
     need_docker
+    sandbox_ready
     docker compose up -d --build
     echo
     echo "CCaaS is starting at $(url)"
@@ -44,6 +75,7 @@ case "${1:-help}" in
   https)
     # The same, with Caddy in front for HTTPS. See "HTTPS and email login" in the README.
     need_docker
+    sandbox_ready
     dc up -d --build
     echo
     site=$( ( [ -f .env ] && grep -E '^CCAAS_SITE=' .env | tail -1 | cut -d= -f2 ) || true )
@@ -201,6 +233,7 @@ case "${1:-help}" in
     as_owner claude "$@"
     ;;
   shell)   need_docker; as_owner bash ;;
+  sandbox-setup) need_docker; sandbox_setup ;;
   build-multiarch)
     # Builds linux/amd64 + linux/arm64. With a registry name it pushes:
     #   ./ccaas build-multiarch ghcr.io/you/ccaas:latest
@@ -227,6 +260,7 @@ Usage: ./ccaas <command>
   logout           log Claude Code out
   token            print the login token for the web client and API
   new-token        replace the generated login token
+  sandbox-setup    load the AppArmor profile the sandbox needs into the machine (up does it when needed)
   backup           make a backup of the data folder now (one is also made every day)
   backups          list the backups
   restore <name>   put a backup back (CCaaS is stopped meanwhile; what it held is kept as a backup)

@@ -63,6 +63,7 @@ for its status:
 | `413` | `too_large` | `file_too_large` |
 | `415` | `unsupported_media_type` | |
 | `429` | `rate_limited` | `server_busy` (too many turns on the server), `queue_full` (too many tasks waiting), `too_many_attempts` (wrong login tokens) |
+| `503` | `unavailable` | `sandbox_unavailable` (runs of applications need the sandbox, and it cannot start), `no_free_space` (every end-user space is taken) |
 | `502` | `upstream_failed` | `turn_failed`, `git_clone_failed` |
 | `504` | `timeout` | `turn_timed_out` |
 | `500` | `internal` | |
@@ -180,7 +181,7 @@ What clients still share: the Claude account behind the server (its usage and ra
 limits; there are no limits per client yet), the machine's CPU, memory and `/tmp`
 (a client's files there are readable by its own user only), the network, and the list
 of running processes: one client can see that another's Claude Code is running, with
-its model and session id, but not its prompts or environment. A turn has outbound
+its model and session id, but not its prompts or environment. A turn of a client token has outbound
 internet. There are no scopes within a token (which tools, which permission mode).
 
 If the Claude account is a subscription (a Claude Code login), mind Anthropic's terms
@@ -465,6 +466,7 @@ Set on the request in the [registry](#applications), enforced on every run:
 | `limits.modelCalls` | How many calls to the model one run may make. Every step of the agent is one call; sub-agents and Claude Code's own small helper calls count too |
 | `limits.costUsd` | What one run may cost at list prices. It is checked before every model call, so a run can pass it by the cost of one call |
 | `limits.minutes` | How long one run may take |
+| `network` | What a run may reach besides the model: `{ "allow": [...], "publicInternet": false }`. Left out: nothing. See [The sandbox](#the-sandbox) |
 
 A run that reaches a limit is stopped: its outcome is `over_limit`, `POST /tasks`
 answers `409 over_limit` with the limit in `error`, and nothing is charged to the
@@ -475,6 +477,78 @@ passes, in the gateway that also holds the Claude credential. It does not depend
 the agent's cooperation, and a sub-agent's calls pass the same place. This needs the
 Docker image; on a development run without the gateway only `tools`, `subAgents`,
 `limits.minutes` and Claude Code's own budget stop (`limits.costUsd`) apply.
+
+### The sandbox
+
+In the Docker image every run of an application runs in a sandbox of its own
+(bubblewrap, the tool Anthropic's own sandbox runtime is built on):
+
+- **A space per end user.** Each `userToken` of an application has an operating-system
+  user and folders of its own (`/spaces/c<uid>/`: home, workspace, temporary files).
+  One end user's runs cannot see another's files, the owner's, the server's data, the
+  backups or the Claude login. When all of an end user's tasks are deleted, their space
+  is emptied and its user is given back, for new end users once the unused ones are
+  gone. At most 4999 end users and client tokens have a space at once
+  (`503 no_free_space` after that).
+- **The settings are CCaaS's.** Claude Code reads only the settings file CCaaS writes
+  anew before each run (`--setting-sources user`), and no MCP servers of its own
+  (`--strict-mcp-config`). A hook or setting a run leaves in its home is gone at the
+  next run.
+- **Processes.** A run sees only its own processes, and nothing it starts outlives it.
+  It cannot make namespaces of its own. The image's files are read-only.
+- **Network.** A run has no network of its own. It reaches the model through the CCaaS
+  gateway, and everything else through a proxy of its own (`HTTPS_PROXY` inside the
+  run), which lets through only what the request's `network` allows:
+
+  ```jsonc
+  "network": {
+    "allow": ["api.github.com", "*.example.com", "db.internal:5432", "10.0.0.5:8080"],
+    "publicInternet": false
+  }
+  ```
+
+  - Nothing listed: no network but the model.
+  - `allow`: host names or addresses, each with an optional `:port`; without one, ports
+    80 and 443. `*.example.com` is any name under `example.com`, not `example.com`
+    itself. IPv6 in brackets: `[2001:db8::1]:443`. Up to 100.
+  - `publicInternet: true` opens every public address on ports 80 and 443, on purpose.
+  - A **private address** (another container, an office network: `10/8`, `172.16/12`,
+    `192.168/16`, `100.64/10`, `fc00::/7`) is reached only by a name or address listed
+    **exactly**: not under a wildcard, not by `publicInternet`.
+  - **Never**: loopback, link-local, cloud metadata addresses (`169.254.169.254` and the
+    like) and the container's own addresses, whatever is listed. The registry refuses
+    such an address in `allow`.
+  - A name is looked up once by the proxy, and the address that passed is the one
+    connected to.
+
+  A refused connection gets `403` from the proxy, with `X-Proxy-Error: network_blocked`
+  and the reason. Each refusal is recorded with the named error `network_blocked`: a
+  `blocked` event in the task's events (`{ code, host, port, reason, text }`, once per
+  host, port and reason), `blocked` in `turn_end` and in the reply of `POST /tasks`
+  (`[{ host, port, reason, count }]`), and a line in the server's log. The reasons:
+
+  | `reason` | Meaning |
+  | --- | --- |
+  | `not_listed` | the request does not list this host |
+  | `port_not_allowed` | the host is listed, but not for this port |
+  | `private_address` | the host is on a private network and is not listed by its exact name |
+  | `local_address` | loopback, link-local, cloud metadata or this machine: never |
+  | `unresolved` | the name could not be looked up, so it could not be checked |
+
+  A tool that ignores `HTTPS_PROXY` reaches nothing: there is no other way out.
+  Where the container itself reaches the internet only through a proxy (`HTTPS_PROXY`
+  on the container, see the README), the run's proxy hands public names on to it by
+  name; that proxy then looks them up itself.
+
+The sandbox needs three settings on the container, which `compose.yaml` has: the
+AppArmor profile `ccaas-sandbox` (loaded into the machine once, `./ccaas sandbox-setup`),
+the seccomp profile `docker/seccomp-ccaas.json` and `systempaths=unconfined`. Without
+them requests of applications are refused with `503 sandbox_unavailable`, and
+`GET /status` says why (`sandbox`). With `CCAAS_TEST_MODE=1` they run without it.
+The owner's own sessions and sessions of client tokens are not sandboxed.
+
+Cost: no process per run beyond two small relays (`socat`, about 2 MB each); the
+proxy is part of the server.
 
 ### Cost
 
@@ -612,6 +686,7 @@ is logged in and what a session may be set to.
   "isolation": { "separateUser": true, "clientSpaces": true, "credential": "shielded" },
   "testMode": false,               // CCAAS_TEST_MODE=1: applications may run on a subscription login
   "credentialKind": "api-key",     // what pays for model calls: "api-key", "subscription" or "cloud"
+  "sandbox": { "on": true, "refused": false, "problem": null }, // see "The sandbox"; problem: the owner's only
   "warnings": []                   // the owner's only: things to fix in the setup, such as a proxy that is not trusted
 }
 ```
@@ -945,7 +1020,8 @@ Every session has an append-only log. Each event has `seq` (1, 2, 3, … with no
 | `permission_request` | `requestId`, `toolUseId`, `toolName`, `input`, `alwaysRule?` | Claude Code asks whether it may run this tool call |
 | `permission_response` | `requestId`, `behavior` (`allow`, `deny`, `cancelled`), `always?`, `by?` (`{ id, name }`) | The answer that was given, and by whom. `cancelled`: Claude Code withdrew the question |
 | `rewind` | `promptSeq` | The prompt with that `seq` and every event after it (up to this one) are no longer part of the conversation |
-| `turn_end` | `outcome`, `conversation?`, `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` (`[{ path, size }]`) | The turn is over. Always the last event of a turn. `conversation`: `new`, `continued` or `lost` (see the task reply) |
+| `blocked` | `code` (`network_blocked`), `host`, `port`, `reason`, `text` | The sandbox refused a connection of the run; once per host, port and reason. See [The sandbox](#the-sandbox) |
+| `turn_end` | `outcome`, `conversation?`, `exitCode`, `signal?`, `error?`, `interrupted?`, `files?` (`[{ path, size }]`), `blocked?` (`[{ host, port, reason, count }]`) | The turn is over. Always the last event of a turn. `conversation`: `new`, `continued` or `lost` (see the task reply) |
 
 Events written before a field existed do not have it (`by`, `outcome`).
 
@@ -1259,6 +1335,14 @@ Things a client author should know about the current version:
 ## Changes
 
 **Next version** (API `v1`)
+
+- **The sandbox** (see [The sandbox](#the-sandbox)). Each end user of an application has
+  a space of their own; runs see only it, start with CCaaS's settings only, and reach
+  nothing on the network but the model unless their request's new `network` setting
+  lists it. New: `blocked` events and the `blocked` field of `turn_end` and task
+  replies (`network_blocked`), `sandbox` in `GET /status`, error codes
+  `sandbox_unavailable` and `no_free_space` (`503`). Tasks of applications made before
+  this version stay in the application's shared space.
 
 - **Deleting removes everything.** Deleting a session or task also removes Claude Code's
   own record of its conversation. `fresh: true` deletes the earlier conversation instead

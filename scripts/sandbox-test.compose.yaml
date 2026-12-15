@@ -1,0 +1,32 @@
+# Used by scripts/sandbox-test.sh on top of compose.yaml: a CCaaS container of its own
+# with a stand-in for the claude command (scripts/fake-claude.mjs, whose "run:" prompts
+# look around the sandbox), and a neighbour: another container on the same private
+# network, with a small web server, that a run may reach only when its request lists it.
+services:
+  ccaas:
+    restart: "no"
+    env_file: !reset []
+    environment:
+      CLAUDE_BIN: /opt/fake/claude
+      CCAAS_TOKEN: ${CCAAS_TOKEN}
+      CCAAS_TEST_MODE: "1"
+      CCAAS_STOP_GRACE_SEC: "0"
+      # The proxy this machine reaches the internet through, if it needs one (the Mac's).
+      HTTPS_PROXY: ${SANDBOX_TEST_PROXY:-}
+      HTTP_PROXY: ${SANDBOX_TEST_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,::1,neighbour
+    volumes:
+      - ./scripts/fake-claude.mjs:/opt/fake/claude:ro
+    stop_grace_period: 5s
+  neighbour:
+    image: ${CCAAS_IMAGE}
+    restart: "no"
+    init: true
+    stop_grace_period: 2s
+    user: "65534:65534"
+    sysctls: { net.ipv4.ip_unprivileged_port_start: 0 }
+    read_only: true
+    entrypoint: ["python3", "-c", "import http.server as h; h.HTTPServer(('0.0.0.0', 80), type('H', (h.BaseHTTPRequestHandler,), {'do_GET': lambda s: (s.send_response(200), s.end_headers(), s.wfile.write(b'neighbour-says-hi'))})).serve_forever()"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1')"]
+      interval: 2s

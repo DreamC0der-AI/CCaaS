@@ -11,17 +11,21 @@ import { dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
-import { launch, prepareSpace, type Space, spaceEnv } from "./spaces.js";
+import { endUserOf, launch, prepareSpace, type Space, spaceEnv } from "./spaces.js";
 import { type FileEntry, FileError, fileHeaders, type SendMode } from "./files.js";
 import { GitError, type GitInfo } from "./git.js";
 
 // --- the worker processes: one per space, started when first needed ---
 
-interface Worker { child?: ChildProcess; socket: string; key: string; ready: Promise<void>; idle?: NodeJS.Timeout; stopped?: boolean }
+interface Worker { child?: ChildProcess; socket: string; key: string; ready: Promise<void>; idle?: NodeJS.Timeout; stopped?: boolean; used: number }
 const workers = new Map<string, Worker>();
 let stopping = false;
 /** A client's worker is stopped when nothing was asked of it for this long. The owner's stays. */
 const IDLE_MS = 10 * 60_000;
+/** An end user's, sooner: there can be many end users, and each worker is a Node process of some 40 MB. */
+const END_USER_IDLE_MS = 2 * 60_000;
+/** At most this many workers of clients and end users at once; past it the one unused longest is stopped. */
+const MAX_WORKERS = 6;
 
 function start(space: Space): Worker {
   const socket = join(tmpdir(), `ccaas-worker-${randomBytes(6).toString("hex")}`, "sock");
@@ -34,7 +38,7 @@ function start(space: Space): Worker {
     ...spaceEnv(space), CCAAS_WORKSPACE_DIR: space.workspaceRoot, CCAAS_MAX_UPLOAD_MB: String(config.maxUploadMb),
     CCAAS_DATA_DIR: "/nonexistent", CCAAS_WORKER_KEY: key,
   };
-  const worker: Worker = { socket, key, ready: Promise.resolve() };
+  const worker: Worker = { socket, key, ready: Promise.resolve(), used: Date.now() };
   worker.ready = prepareSpace(space).then(() => new Promise<void>((ok, fail) => {
     if (worker.stopped) return fail(new Error("the workspace worker was stopped"));
     const how = launch(space.user, "/", process.execPath, [script, socket]);
@@ -56,11 +60,22 @@ function start(space: Space): Worker {
 function stop(w: Worker): void { w.stopped = true; w.child?.kill(); }
 
 function workerOf(space: Space): Worker {
-  const w = workers.get(space.id) ?? start(space);
+  let w = workers.get(space.id);
+  if (!w) {
+    // Room for one more: the worker of a client or end user that was asked nothing for the longest goes (it starts again when needed).
+    const others = [...workers.entries()].filter(([id]) => id !== "owner");
+    if (others.length >= MAX_WORKERS) {
+      const [id, oldest] = others.reduce((a, b) => (b[1].used < a[1].used ? b : a));
+      if (Date.now() - oldest.used > 30_000) { workers.delete(id); stop(oldest); }
+    }
+    w = start(space);
+  }
+  w.used = Date.now();
   if (space.id !== "owner") {
-    clearTimeout(w.idle);
-    w.idle = setTimeout(() => { if (workers.get(space.id) === w) { workers.delete(space.id); stop(w); } }, IDLE_MS);
-    w.idle.unref();
+    const worker = w;
+    clearTimeout(worker.idle);
+    worker.idle = setTimeout(() => { if (workers.get(space.id) === worker) { workers.delete(space.id); stop(worker); } }, endUserOf(space.id) ? END_USER_IDLE_MS : IDLE_MS);
+    worker.idle.unref();
   }
   return w;
 }
@@ -176,6 +191,9 @@ export async function savePrompt(space: Space, name: string, text: string): Prom
   if (typeof r.path !== "string") throw new FileError(502, "the workspace worker gave an unexpected answer");
   return r.path;
 }
+
+/** Writes Claude Code's settings file of a space anew (see writeSettings in worker.ts). */
+export async function writeSettings(space: Space, settings: Record<string, unknown>): Promise<void> { await ask(space, "writeSettings", { settings }); }
 
 export async function removePrompt(space: Space, name: string): Promise<void> { await ask(space, "removePrompt", { name }); }
 

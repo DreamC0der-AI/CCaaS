@@ -39,6 +39,8 @@ jobs:
         run: node scripts/appfiles-test.mjs
       - name: The format of a request (no container)
         run: node scripts/format-test.mjs
+      - name: The network rules of the sandbox (no container)
+        run: node scripts/netpolicy-test.mjs
       - name: API, quota, top-up and registry (a server of its own, no Claude)
         run: scripts/suites-test.sh
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -50,6 +52,12 @@ jobs:
           tags: ccaas:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Load the AppArmor profile the sandbox needs
+        run: |
+          sudo install -m 644 docker/apparmor-ccaas /etc/apparmor.d/ccaas-sandbox
+          sudo apparmor_parser -r -W /etc/apparmor.d/ccaas-sandbox
+      - name: The sandbox and the end users' spaces (containers of its own)
+        run: scripts/sandbox-test.sh ccaas:ci
       - name: The gateway (a throwaway container)
         run: scripts/gateway-suite.sh ccaas:ci
       - name: Side-by-side deployment

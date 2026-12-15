@@ -12,6 +12,8 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
+import net from "node:net";
+import { chmodSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.js";
 import { costOf, noTokens, priceOf, type Tokens, tokensOfUsage } from "./prices.js";
@@ -413,4 +415,21 @@ export function startGateway(): Promise<void> {
   });
 }
 
-export function stopGateway(): void { server?.close(); server?.closeAllConnections(); }
+let local: net.Server | undefined;
+
+/**
+ * The gateway also listens on a socket, for runs in the sandbox, whose network of their
+ * own does not reach this machine's 127.0.0.1 (sandbox.ts relays it to them). A call
+ * still needs a turn's key.
+ */
+export function gatewayOnSocket(path: string): Promise<void> {
+  if (!server) return Promise.resolve();
+  try { rmSync(path, { force: true }); } catch { /* none */ }
+  local = net.createServer((socket) => server!.emit("connection", socket));
+  return new Promise((resolve, reject) => {
+    local!.once("error", reject);
+    local!.listen(path, () => { chmodSync(path, 0o666); resolve(); });
+  });
+}
+
+export function stopGateway(): void { local?.close(); server?.close(); server?.closeAllConnections(); }

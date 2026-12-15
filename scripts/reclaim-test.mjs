@@ -72,19 +72,21 @@ function placeOf(space) {
   if (!container) return { user: undefined, claude: process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude") };
   if (!space) return { user: "node", claude: "/home/node/.claude" };
   const uid = JSON.parse(inContainer("ccaas", "cat /data/spaces.json")).users[space];
+  // An end user's space whose last task was deleted is emptied and its user given back: nothing is there.
+  if (uid === undefined) return { user: undefined, claude: undefined };
   return { user: `c${uid}`, claude: `/spaces/c${uid}/home/.claude` };
 }
 function conversationThere(session) {
   const id = session.claudeSessionId ?? session.id;
   const { user, claude } = placeOf(session.space);
-  if (container) return inContainer(user, `ls ${claude}/projects/*/${id}.jsonl 2>/dev/null || true`).trim() !== "";
+  if (container) return claude !== undefined && inContainer(user, `ls ${claude}/projects/*/${id}.jsonl 2>/dev/null || true`).trim() !== "";
   const projects = join(claude, "projects");
   return existsSync(projects) && readdirSync(projects).some((p) => existsSync(join(projects, p, `${id}.jsonl`)));
 }
 function removeConversation(session) {
   const id = session.claudeSessionId ?? session.id;
   const { user, claude } = placeOf(session.space);
-  if (container) return inContainer(user, `rm -f ${claude}/projects/*/${id}.jsonl`);
+  if (container) return claude === undefined ? "" : inContainer(user, `rm -f ${claude}/projects/*/${id}.jsonl`);
   const projects = join(claude, "projects");
   for (const p of readdirSync(projects)) rmSync(join(projects, p, `${id}.jsonl`), { force: true });
 }

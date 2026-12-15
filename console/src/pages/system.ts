@@ -16,6 +16,7 @@ export async function systemPage(): Promise<Node[]> {
   if (!claude.installed) parts.push(notice("bad", "Claude Code is not installed in this container, so no request can run."));
   else if (!claude.loggedIn) parts.push(notice("bad", "Claude Code is not logged in, so no request can run. Log in with ./ccaas login on the machine that runs the container."));
   for (const w of status.warnings ?? []) parts.push(notice("warn", String(w)));
+  if (status.sandbox && !status.sandbox.on && status.sandbox.problem) parts.push(notice(status.testMode ? "warn" : "bad", `The sandbox is off: ${status.sandbox.problem}${status.testMode ? " Test mode lets applications run without it." : " Requests of applications are refused (sandbox_unavailable) until it works; see docs/DEPLOY.md, The sandbox."}`));
   if (!status.testMode && status.credentialKind === "subscription") {
     parts.push(notice("bad", "There is no API key and test mode is off, so requests of applications are refused (api_key_required). Set ANTHROPIC_API_KEY, or CCAAS_TEST_MODE=1 for trying it yourself."));
   }
@@ -27,6 +28,7 @@ export async function systemPage(): Promise<Node[]> {
     row("Claude Code", claude.installed ? String(claude.version ?? "installed") : "not installed"),
     row("Login", claude.loggedIn ? h("span", null, chip("logged in", "ok"), claude.authMethod ? ` by ${claude.authMethod}` : "") : chip("not logged in", "bad")),
     row("Where the login is", credential[status.isolation?.credential] ?? String(status.isolation?.credential ?? "")),
+    row("Sandbox", status.sandbox?.on ? h("span", null, chip("on", "ok"), " each run of an application: its end user's own space, no network but what its request lists") : chip("off", status.testMode ? "warn" : "bad")),
     row("Runs are kept apart", status.isolation?.clientSpaces ? "yes: each application runs as a user of its own" : "no: everything runs as the server's user (a development setup)"),
   ));
 

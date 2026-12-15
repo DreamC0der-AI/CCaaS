@@ -56,6 +56,7 @@ else
   passed=$((passed+1)); echo "  ok    the deployment starts and CCaaS is healthy"
   logs=$(dc logs ccaas 2>&1)
   check "CCaaS registered the application from its file" "Application file myapp.json (myapp): registered" "$logs"
+  check "the sandbox is on with the template's settings" "Sandbox: on" "$logs"
   check "the health call answers from the application's container" '"ok":true' "$(from app GET /health x)"
   check "the key of the deployment is the application's key" '"application":"myapp".* 200' "$(from app GET /whoami "$CCAAS_APP_KEY")"
   check "a wrong key is refused" " 401$" "$(from app GET /whoami "not-the-key-000000000000000000000000")"

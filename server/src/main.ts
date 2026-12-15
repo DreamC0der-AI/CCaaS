@@ -17,7 +17,7 @@ import { applicationsWithRecords, forgetApplication, ledgerTotals, useByUser } f
 import { backendFor, countRuns, listBackends, readRuns, recordRun, runTotals, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
-import { credentialKind, gatewayEnv, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
+import { credentialKind, gatewayEnv, gatewayOnSocket, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
 import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
@@ -33,10 +33,11 @@ import {
   startTurnWhenFree, stopAll, TurnError,
 } from "./runner.js";
 import {
-  appendEvent, CLIENT_NOTES, createSession, deleteSession, getSession, isSessionId, lastTurn, listSessions, loadStore, ownFolder, pageSessions, readEvents,
+  appendEvent, CLIENT_NOTES, clientOf, createSession, deleteSession, getSession, isSessionId, lastTurn, listSessions, loadStore, ownFolder, pageSessions, readEvents,
   subscribe, updateMeta, type ClientNote, type LiveMessage, type SessionMeta, type StoredEvent,
 } from "./store.js";
-import { ownerSpace, separated, type Space, SpaceError, spaceOf, spaceOfSession } from "./spaces.js";
+import { endUserSpace, ownerSpace, separated, type Space, SpaceError, spaceOf, spaceOfSession } from "./spaces.js";
+import { checkSandbox, cleanSandboxFolder, gatewaySocket, SandboxError, sandboxOn, sandboxProblem, sandboxStatus } from "./sandbox.js";
 import { backfillUsage, usageByDay } from "./usage.js";
 import {
   checkAttachments, conversationExists, gitClone, gitInfo, listFiles, makeFolder, receiveFile, removeFile,
@@ -370,7 +371,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   /** Recorded on what this request creates, so clients can be told apart afterwards. */
   const by = { id: who.id, name: who.name };
   /** A client token sees and reaches the sessions of its own space; the owner all of them. */
-  const visible = (s: SessionMeta) => who.kind === "owner" || s.space === who.id;
+  const visible = (s: SessionMeta) => who.kind === "owner" || clientOf(s) === who.id;
 
   /** The application this caller's token is the key of. Such a caller sends tasks and reads what they made, nothing else. */
   const keyOf = who.kind === "client" ? applicationOfToken(who.id) : undefined;
@@ -659,6 +660,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       testMode: config.testMode,
       // What pays for model calls: "api-key", "subscription" or "cloud".
       credentialKind: credentialKind(),
+      // The sandbox around runs of applications: whether it is on, and if not, why.
+      // "refused": requests of applications are refused (sandbox_unavailable); the owner is told why.
+      sandbox: { on: sandboxOn(), refused: sandboxProblem() !== undefined, problem: who.kind === "owner" ? sandboxStatus().problem : undefined },
       // Things the owner should know about the setup, such as the address filter behind a proxy.
       warnings: who.kind === "owner" ? [...filterWarnings] : [],
     });
@@ -730,7 +734,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const named = url.searchParams.get("application");
     const scope = route === "POST /tasks" || (who.kind === "owner" && !named) ? undefined : await admit(named);
     const scopeId = (app: Application | undefined) => app?.tokenId ?? "owner";
-    const mine = (app: Application | undefined) => (s: SessionMeta) => s.trackId !== undefined && (s.space ?? "owner") === scopeId(app);
+    const mine = (app: Application | undefined) => (s: SessionMeta) => s.trackId !== undefined && (clientOf(s) ?? "owner") === scopeId(app);
     const find = (app: Application | undefined, trackId: string) => listSessions().find((s) => mine(app)(s) && s.trackId === trackId);
     // From the task's record only: a list of tasks never reads the event logs.
     const describe = (s: SessionMeta) => {
@@ -779,7 +783,6 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       for (const field of ["systemPrompt", "permissionMode"]) {
         if (field in body) throw new HttpError(400, `${field} is set by the registered request, not by the caller`, "set_by_registry");
       }
-      const space = spaceOf({ kind: "client", id: app.tokenId });
       const trackId = checkedTrackId(body.trackId ?? req.headers["x-track-id"]);
       res.setHeader("X-Track-Id", trackId);
       // A request is a question in words (`text`), a fixed format (`input`, any JSON), or both.
@@ -811,6 +814,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (!config.testMode && credentialKind() === "subscription") {
         throw new HttpError(503, "CCaaS runs on a Claude subscription login, which is not for end users: set ANTHROPIC_API_KEY, or switch test mode on (CCAAS_TEST_MODE=1) for trying it yourself", "api_key_required");
       }
+      // Runs of applications are kept apart in the sandbox; without it they do not start.
+      const unsafe = sandboxProblem();
+      if (unsafe) throw new HttpError(503, unsafe, "sandbox_unavailable");
       if (session && body.fresh === true && session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
       const title = optString(body.title, "title");
       // The quota: the request's price is set aside now, or the call is refused (402) and no task is made.
@@ -824,9 +830,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         }
         created = !session;
         if (!session) {
+          // Each end user has a space of their own: an operating-system user, a home and a workspace.
+          const space = endUserSpace(app.tokenId, userToken);
           session = createSession({
             title: title ?? trackId, ...settings, createdBy: by,
-            space: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
+            space: separated() ? space.id : app.tokenId, client: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
           });
           try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
         } else updateMeta(session.id, settings);
@@ -926,6 +934,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         durationMs: typeof message?.duration_ms === "number" ? message.duration_ms : undefined,
         costUsd: typeof message?.total_cost_usd === "number" ? message.total_cost_usd : undefined,
         files: end?.files,
+        // What the sandbox refused this run (network_blocked): host, port, reason and how often.
+        blocked: end?.blocked,
         ...(url.searchParams.get("events") === "1" ? { events: own } : {}),
       };
       if (outcome === "completed") return json(res, 200, { ok: true, ...reply });
@@ -1109,7 +1119,7 @@ const server = createServer((req, res) => {
     serveStatic(res, url.pathname);
   };
   handle().catch((err) => {
-    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError || err instanceof PriceError || err instanceof BackupError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError || err instanceof PriceError || err instanceof BackupError || err instanceof SandboxError ? err.status : 500;
     if (status === 500) console.error(err);
     if (res.headersSent) return res.end();
     // `error` is for a person; `code` is for a program and does not change with the wording.
@@ -1133,6 +1143,9 @@ if (config.appsDir) {
 checkDomainsForPublicUse();
 await settleLogin();
 await startGateway();
+cleanSandboxFolder();
+await checkSandbox();
+if (sandboxOn()) await gatewayOnSocket(gatewaySocket());
 await startWorker(ownerSpace());
 // Requests of applications that the last stop cut short leave a line in the record of runs, like every other.
 for (const { meta, running, waiting } of cutShort) {
@@ -1165,6 +1178,8 @@ server.listen(config.port, config.host, () => {
   console.log(config.testMode ? "Test mode is on (CCAAS_TEST_MODE=1): requests of applications may run on a Claude subscription login"
     : credentialKind() === "subscription" ? "Test mode is off and there is no API key: requests of applications are refused (api_key_required) until ANTHROPIC_API_KEY is set"
     : `Model calls are paid with: ${credentialKind()}`);
+  console.log(sandboxOn() ? "Sandbox: on. Each run of an application has its own files, processes and network; the network is what its request lists"
+    : `Sandbox: OFF, ${sandboxStatus().problem}. ${sandboxProblem() ? "Requests of applications are refused (sandbox_unavailable)" : "Requests of applications run without it (test mode)"}`);
   console.log(config.backupKeep ? `Backups: ${config.backupDir}, one a day at ${config.backupHour}:00 (time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}), the newest ${config.backupKeep} kept` : `Automatic backups are off (CCAAS_BACKUP_KEEP=0); ./ccaas backup still makes one in ${config.backupDir}`);
   console.log(`Login token: ${source === "env" ? "taken from CCAAS_TOKEN" : `${source === "generated" ? "generated, " : ""}stored in ${config.dataDir}/token`}`);
   console.log(config.claudeUser

@@ -249,6 +249,8 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_APPS_DIR` | `/apps` in the image | A folder of application files, registered when the server starts. See [Deploying it beside an application](#deploying-it-beside-an-application) |
 | `CCAAS_APP_KEY_<NAME>` | unset | The key of the application `<name>` from that folder (32+ characters) |
 | `CCAAS_TRUSTED_PROXIES` | none | Addresses or ranges of proxies in front of the server (Caddy), separated by commas. Only from these is `X-Forwarded-For` believed when an application's domain is checked |
+| `CCAAS_SANDBOX` | `on` | `off` runs applications without the sandbox, which is allowed only in test mode. See [The sandbox](#the-sandbox) |
+| `CCAAS_APPARMOR` | `ccaas-sandbox` | The AppArmor profile of the container. `unconfined` only where the machine has no AppArmor and Docker complains |
 | `CCAAS_TEST_MODE` | `1` here, `0` in `deploy/` | `1`: applications may run on a Claude subscription login, and the console shows "Test mode". `0`: application requests are refused with `api_key_required` until `ANTHROPIC_API_KEY` is set. The owner's own sessions work either way |
 | `CCAAS_STOP_GRACE_SEC` | `100` | On stop or restart, new runs are refused with `server_stopping` and running ones get this long to finish. Keep it below the compose `stop_grace_period` (120 s) |
 | `CCAAS_BACKUP_HOUR` | `3` | Hour of the day (server time) for the automatic backup |
@@ -349,13 +351,41 @@ the one file to change for another database such as Postgres. A server that stil
 the earlier files (`quotas.json`, `credits.jsonl`, `runs.jsonl`) brings them over on its
 first start and keeps them as `<name>.imported`.
 
+## The sandbox
+
+Every run of an application runs in a sandbox of its own, built with bubblewrap (as
+Anthropic's sandbox runtime is) and a small proxy inside the server:
+
+- each end user of an application (`userToken`) has a Linux user and folders of their
+  own, and a run sees only those: not other end users, not your files, not the server's
+  data or the Claude login;
+- Claude Code starts with the settings CCaaS writes, and nothing a run left behind;
+- a run sees only its own processes, and nothing it starts outlives it;
+- a run reaches the model, and on the network only what its request lists
+  (`"network": { "allow": [...], "publicInternet": false }`). Private addresses only
+  by their exact name; this machine and cloud metadata never. Each refusal is recorded
+  as `network_blocked`, in the task's events and in the log.
+
+The details are in [API.md, The sandbox](docs/API.md#the-sandbox). It needs three
+settings on the container, which `compose.yaml` has, and an AppArmor profile in the
+machine that runs Docker, which `./ccaas up` loads when it is missing (Colima's machine
+on a Mac; on Linux it asks for `sudo`). `./ccaas sandbox-setup` does only that. The
+console's System page and the log line `Sandbox:` say whether it is on. A run costs
+no extra memory to speak of (two relays of about 2 MB).
+
+Your own sessions and sessions of client tokens are not in the sandbox.
+
+`scripts/sandbox-test.sh <image>` checks it in containers of its own (without Claude),
+`scripts/sandbox-real-test.sh <image>` with real Claude Code runs, and
+`node scripts/netpolicy-test.mjs` the network rules alone.
+
 ## Security notes for v1
 
 - The port is bound to `127.0.0.1`. The token travels in plain HTTP there, so to reach
   CCaaS from another machine use `./ccaas https`, not the plain port.
 - Sessions run with `bypassPermissions` unless you pick "Ask first": Claude Code can run
   any command *inside the container* without asking. The container is the boundary. It
-  has outbound internet. "Ask first" is a convenience for watching a session step by
+  has outbound internet (runs of applications do not: see [The sandbox](#the-sandbox)). "Ask first" is a convenience for watching a session step by
   step, not a second sandbox.
 - The server and Claude Code are two Linux users. A turn cannot read or change `/data`
   (the login token, client tokens, session logs, the login-mail outbox), cannot signal

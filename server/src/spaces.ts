@@ -3,15 +3,18 @@
 // Each client token gets a space of its own: an operating-system user (c20001, ...), a
 // home folder (Claude Code's settings and conversation history) and a workspace, all
 // closed to every other user. So a turn started by one client cannot read what belongs
-// to another client or to the owner.
+// to another client or to the owner. Each end user of an application (its user token)
+// gets a space of its own in the same way, so end users of one application are kept
+// apart from each other too.
 // Without a separate user for Claude Code (a development run) there is one space for all.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.js";
 
 export interface Space {
-  /** "owner", or the id of the client token it belongs to. */
+  /** "owner", the id of the client token it belongs to, or an end user's (endUserSpaceId). */
   id: string;
   /** The operating-system user its processes run as. Unset: the server's own user. */
   user?: string;
@@ -29,10 +32,21 @@ export const ownerSpace = (): Space => ({ id: "owner", user: config.claudeUser, 
 // --- client spaces ---
 // The Docker image has a user for each of these ids, named c<id>. An id is given to one
 // token and never to another, also after the token is revoked: its files stay its own.
+// An end user's id is given back when that end user's space has been emptied and removed
+// (releaseSpace), and may then go to another end user.
 const FIRST_CLIENT_UID = 20001;
 const LAST_CLIENT_UID = 24999;
 
-interface Allocation { next: number; users: Record<string, number> }
+/**
+ * The space id of one end user of an application: the application's token id and a hash
+ * of the user token (the user token itself is not written into file names or lists).
+ */
+export const endUserSpaceId = (tokenId: string, userToken: string): string =>
+  `${tokenId}/u/${createHash("sha256").update(userToken).digest("base64url").slice(0, 22)}`;
+/** Whether a space id is an end user's, and of which application token. */
+export const endUserOf = (spaceId: string | undefined): string | undefined => (spaceId?.includes("/u/") ? spaceId.split("/u/")[0] : undefined);
+
+interface Allocation { next: number; users: Record<string, number>; free?: number[] }
 const file = () => join(config.dataDir, "spaces.json");
 let allocation: Allocation | undefined;
 
@@ -60,19 +74,53 @@ export class SpaceError extends Error {
   constructor(message: string, public status = 500, public code = "space_unavailable") { super(message); }
 }
 
+function save(a: Allocation): void {
+  writeFileSync(file() + ".tmp", JSON.stringify(a, null, 2), { mode: 0o600 });
+  renameSync(file() + ".tmp", file());
+}
+
 function clientSpace(tokenId: string, create: boolean): Space | undefined {
   const a = load();
   let uid = a.users[tokenId];
   if (uid === undefined) {
     if (!create) return undefined;
-    if (a.next > LAST_CLIENT_UID) throw new SpaceError("every client user of this installation has been given out", 409, "no_free_space");
-    uid = a.users[tokenId] = a.next++;
-    writeFileSync(file() + ".tmp", JSON.stringify(a, null, 2), { mode: 0o600 });
-    renameSync(file() + ".tmp", file());
+    if (a.next <= LAST_CLIENT_UID) uid = a.next++;
+    else if (a.free?.length) uid = a.free.shift()!;
+    else throw new SpaceError("every user of this installation has been given out: delete unused end users' tasks to free some", 503, "no_free_space");
+    a.users[tokenId] = uid;
+    save(a);
   }
   const user = `c${uid}`;
   const base = join(config.spacesDir, user);
   return { id: tokenId, user, home: join(base, "home"), workspaceRoot: join(base, "work"), tmp: join(base, "tmp") };
+}
+
+/** The space of one end user of an application, made on first use. Without users of their own (a development run) the owner's. */
+export function endUserSpace(tokenId: string, userToken: string): Space {
+  if (!separated()) return ownerSpace();
+  return clientSpace(endUserSpaceId(tokenId, userToken), true)!;
+}
+
+/** The end users' spaces of an application token that have a user now. */
+export function endUserSpacesOf(tokenId: string): Space[] {
+  if (!separated()) return [];
+  return Object.keys(load().users).filter((id) => endUserOf(id) === tokenId).map((id) => clientSpace(id, false)!);
+}
+
+/**
+ * Gives an end user's operating-system user back once its space was emptied, so that it
+ * can go to another end user later. Only for end users' spaces: a client token's user
+ * stays its own for good.
+ */
+export function releaseSpace(spaceId: string): void {
+  if (!endUserOf(spaceId)) return;
+  const a = load();
+  const uid = a.users[spaceId];
+  if (uid === undefined) return;
+  delete a.users[spaceId];
+  (a.free ??= []).push(uid);
+  save(a);
+  prepared.delete(spaceId);
 }
 
 /** The space of whoever sends a request. A client token's space is made on first use. */

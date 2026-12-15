@@ -8,14 +8,16 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { config } from "./config.js";
 import { changedFiles } from "./files.js";
-import { appendEvent, emitDelta, getSession, liveEvents, setClaudeSessionId, updateMeta } from "./store.js";
+import { appendEvent, clientOf, emitDelta, getSession, liveEvents, setClaudeSessionId, updateMeta } from "./store.js";
 import { OUTCOMES, type OutcomeName } from "./outcomes.js";
 import { recordUsage } from "./usage.js";
 import { gatewayEnv, hasCredential, issueKey, loginEnv, loginMode, loginPlace, type Meter, newMeter, revokeKey, usesGateway } from "./gateway.js";
 import { costOf, noTokens, type Tokens } from "./prices.js";
 import { requestOfTask } from "./registry.js";
+import { BLOCK_REASONS } from "./netpolicy.js";
+import { type RunNet, sandboxEnv, sandboxLaunch, sandboxOn, sandboxProblem, startRunNet } from "./sandbox.js";
 import { launch, spaceEnv, spaceOfSession } from "./spaces.js";
-import { conversationExists, listFiles, savePrompt } from "./workspace.js";
+import { conversationExists, listFiles, savePrompt, writeSettings } from "./workspace.js";
 
 /** A tool call that Claude Code asked permission for and that nobody has answered yet. */
 interface Ask { input: unknown; suggestions: any[]; open: OpenPermission }
@@ -154,6 +156,8 @@ function stopTurn(id: string, state: Turn): void {
 }
 
 const running = new Map<string, Turn>();
+/** Whether a turn runs in this space now. */
+export const isRunningIn = (spaceId: string): boolean => [...running.values()].some((t) => t.space === spaceId);
 /** Tasks that wait for a free place are woken when a turn ends. */
 const turnEnded = new EventEmitter();
 turnEnded.setMaxListeners(0);
@@ -301,15 +305,38 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   if (retry && !replaced) throw new TurnError(409, "there is no prompt to retry yet", "nothing_to_retry");
   const claudeId = session.claudeSessionId ?? id;
   const space = spaceOfSession(session);
+  // A task of a registered application runs by its request (see below), and in the
+  // sandbox (sandbox.ts) when its space has a user of its own.
+  const def = requestOfTask(session);
+  const problem = def ? sandboxProblem() : undefined;
+  if (problem) throw new TurnError(503, problem, "sandbox_unavailable");
+  const sandboxed = def !== undefined && sandboxOn() && space.user !== undefined;
+  if (sandboxed && !usesGateway(space)) throw new TurnError(503, "the sandbox reaches the model only through the CCaaS gateway, which is not used with a cloud provider", "sandbox_unavailable");
   // The text added to the system prompt goes in a file of the space, not on the command
   // line, which every user of the machine can read. Nothing else is awaited after this,
   // so the checks above still hold when the turn is registered below.
   const appended = appendedPrompt(session);
-  const promptFile = appended && space.user ? await savePrompt(space, id, appended) : undefined;
-  if (!getSession(id)) throw new TurnError(404, "no such session", "session_not_found");
-  if (running.has(id)) throw new TurnError(409, "this session is already running a turn", "session_busy");
+  // The settings of Claude Code: CCaaS's own, written anew for each run of an application
+  // (Claude Code reads only that file and no MCP servers of its own; see writeSettings).
+  const keepDays = config.idleDays ? config.idleDays + 30 : 3650;
+  const [promptFile] = await Promise.all([
+    appended && space.user ? savePrompt(space, id, appended) : undefined,
+    def && space.user ? writeSettings(space, { cleanupPeriodDays: keepDays }) : undefined,
+  ]);
+  // The run's own network: a proxy that lets through only what its request lists.
+  let net: RunNet | undefined;
+  if (sandboxed) {
+    net = await startRunNet(def!.network, (b) => {
+      const s = getSession(id);
+      console.log(`network_blocked: ${b.host}:${b.port} (${b.reason}), session ${id}${s?.trackId ? `, track-id ${s.trackId}` : ""}${s?.application ? `, application ${s.application}, request ${s.request}` : ""}`);
+      if (s) appendEvent(id, "blocked", { code: "network_blocked", host: b.host, port: b.port, reason: b.reason, text: `network_blocked: ${b.host}:${b.port}: ${BLOCK_REASONS[b.reason]}` });
+    });
+  }
+  const refuse = (status: number, message: string, code: string) => { net?.close(); return new TurnError(status, message, code); };
+  if (!getSession(id)) throw refuse(404, "no such session", "session_not_found");
+  if (running.has(id)) throw refuse(409, "this session is already running a turn", "session_busy");
   if (running.size >= config.maxConcurrentTurns) {
-    throw new TurnError(429, `too many turns running (limit ${config.maxConcurrentTurns})`, "server_busy");
+    throw refuse(429, `too many turns running (limit ${config.maxConcurrentTurns})`, "server_busy");
   }
 
   const args = [
@@ -349,10 +376,11 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   // Claude Code deletes its own conversations after cleanupPeriodDays (30 by default).
   // CCaaS removes unused sessions itself (CCAAS_IDLE_DAYS), so Claude Code is told to
   // keep them longer than that and never empties a session that CCaaS still has.
-  args.push("--settings", JSON.stringify({ cleanupPeriodDays: config.idleDays ? config.idleDays + 30 : 3650 }));
+  args.push("--settings", JSON.stringify({ cleanupPeriodDays: keepDays }));
+  // A task of a registered application: only the settings CCaaS wrote, and no MCP servers.
+  if (def && space.user) args.push("--setting-sources", "user", "--strict-mcp-config");
   // A task of a registered application runs by its request: only the listed tools, no
   // sub-agents unless the request allows them, and inside the request's limits.
-  const def = requestOfTask(session);
   const limits = def?.limits ?? {};
   if (def?.tools) args.push("--tools", def.tools.join(","));
   if (limits.costUsd !== undefined) args.push("--max-budget-usd", String(limits.costUsd));
@@ -385,10 +413,10 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   };
   const meter = usesGateway(space) ? newMeter({ modelCalls: limits.modelCalls, costUsd: limits.costUsd }, overLimit) : undefined;
   const gatewayKey = meter ? issueKey({ space: space.id, session: id, meter }) : undefined;
-  const how = launch(space.user, session.cwd, config.claudeBin, args);
+  const how: { file: string; args: string[]; cwd?: string } = net ? sandboxLaunch(space, session.cwd, config.claudeBin, args, net) : launch(space.user, session.cwd, config.claudeBin, args);
   const child = spawn(how.file, how.args, {
     cwd: how.cwd,
-    env: { ...spaceEnv(space), ...(gatewayKey ? gatewayEnv(gatewayKey) : {}) },
+    env: { ...spaceEnv(space), ...(gatewayKey ? gatewayEnv(gatewayKey) : {}), ...(net ? sandboxEnv() : {}) },
     stdio: ["pipe", "pipe", "pipe"],
     // A process group of its own: see signalTurn.
     detached: true,
@@ -412,6 +440,8 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
     clearTimeout(timer);
     clearInterval(watch);
     revokeKey(gatewayKey);
+    const blocked = net?.blocked() ?? [];
+    net?.close();
     void (async () => {
       let files: { path: string; size: number }[] = [];
       try { files = changedFiles(await before, (await listFiles(space, session.cwd)).files); } catch { /* folder gone */ }
@@ -437,6 +467,8 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
         cost: meter ? costFromMeter(meter) : costFromResult(result),
         interrupted: state.interrupted || undefined,
         files: files.length ? files : undefined,
+        // What the sandbox refused (network_blocked), with how often.
+        blocked: blocked.length ? blocked : undefined,
       });
       updateMeta(id, { status: "idle", waiting: false });
     })();
@@ -515,7 +547,7 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
       noteFamily(state);
       // With stream-json input Claude Code waits for another prompt. One turn per process: close stdin.
       child.stdin!.end();
-      try { recordUsage(id, msg, session.space); } catch (err) { console.error("could not record usage:", err); }
+      try { recordUsage(id, msg, clientOf(session)); } catch (err) { console.error("could not record usage:", err); }
       if (typeof msg.total_cost_usd === "number") {
         const s = getSession(id);
         if (s) updateMeta(id, { totalCostUsd: s.totalCostUsd + msg.total_cost_usd });

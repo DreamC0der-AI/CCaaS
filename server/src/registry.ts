@@ -5,6 +5,7 @@
 //
 // An application's key is a client token: it says which program is calling, and the
 // application's tasks run in that token's space.
+import { checkedNetwork, type NetworkRules } from "./netpolicy.js";
 import { lookup } from "node:dns/promises";
 import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
@@ -45,6 +46,11 @@ export interface RequestDef {
   input?: Format;
   /** false: the call may not carry free `text` next to its input. */
   text?: boolean;
+  /**
+   * What a run may reach on the network besides the model (netpolicy.ts). Unset: nothing.
+   * { allow: ["api.example.com", "*.cdn.example.com:8443"], publicInternet: false }
+   */
+  network?: NetworkRules;
 }
 
 export interface Application {
@@ -181,7 +187,7 @@ const positive = (v: unknown, what: string, whole: boolean): number | undefined 
 function checkedRequest(name: string, v: unknown, models: string[] | undefined): RequestDef {
   const at = `requests.${name}`;
   if (!isObject(v)) throw bad(`${at} must be an object`);
-  const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "limits", "input", "text"];
+  const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "limits", "input", "text", "network"];
   const extra = Object.keys(v).find((k) => !known.includes(k));
   if (extra) throw bad(`${at}.${extra} is not a setting of a request (${known.join(", ")})`);
   if (typeof v.credit !== "number" || !Number.isInteger(v.credit) || v.credit < 0 || v.credit > 1_000_000) throw bad(`${at}.credit is required: the price of one call, a whole number from 0`);
@@ -221,6 +227,10 @@ function checkedRequest(name: string, v: unknown, models: string[] | undefined):
     if (v.text === false && !def.input) throw bad(`${at}.text can only be false for a request that has an input format`);
     if (v.text === false) def.text = false;
   }
+  try {
+    const network = checkedNetwork(v.network, `${at}.network`);
+    if (network) def.network = network;
+  } catch (err) { throw bad((err as Error).message); }
   return def;
 }
 

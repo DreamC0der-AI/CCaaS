@@ -56,6 +56,15 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+      # The sandbox around each run of an application (server/src/sandbox.ts) builds a
+      # closed room per run with user namespaces. For that, three of Docker's locks are
+      # opened a little: an AppArmor profile that also allows namespaces and mounts
+      # (`./ccaas sandbox-setup` loads it into the machine once), Docker's seccomp list plus
+      # the namespace and mount calls, and the container's own /proc left unmasked.
+      # Read-only files, no new privileges and no capabilities for runs all stay.
+      - apparmor=${CCAAS_APPARMOR:-ccaas-sandbox}
+      - seccomp=./docker/seccomp-ccaas.json
+      - systempaths=unconfined
     mem_limit: ${CCAAS_MEMORY:-4g}
     cpus: ${CCAAS_CPUS:-2}
     pids_limit: 1024

@@ -1,0 +1,58 @@
+# AppArmor profile "ccaas-sandbox" for the CCaaS container. It is Docker's own default
+# profile (docker-default) with four things more, which the sandbox around each run of
+# an application needs (server/src/sandbox.ts): user namespaces, mounts, pivot_root, and
+# writing /proc/sys/user (see below).
+# Everything else that docker-default denies stays denied.
+#
+# It is loaded into the kernel of the machine that runs Docker, once (and again after a
+# reboot unless it is in /etc/apparmor.d):  ./ccaas sandbox-setup
+# or by hand:  sudo cp docker/apparmor-ccaas /etc/apparmor.d/ccaas-sandbox
+#              sudo apparmor_parser -r -W /etc/apparmor.d/ccaas-sandbox
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile ccaas-sandbox flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  umount,
+  # Docker's processes outside may send signals in; the container's among themselves.
+  signal (receive) peer=unconfined,
+  signal (send,receive) peer=ccaas-sandbox,
+
+  # What the sandbox needs: namespaces of its own, and to build its view of the files in them.
+  userns,
+  mount,
+  pivot_root,
+
+  deny @{PROC}/* w,   # no writing to files directly in /proc (not in a subfolder)
+  # no writing to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9/]*}/** w,
+  # no /proc/sys but /proc/sys/k* (in effect /proc/sys/kernel) and, unlike docker-default,
+  # /proc/sys/user: bubblewrap sets user.max_user_namespaces to 0 inside each sandbox, so
+  # that a run cannot make namespaces. Outside its own namespace the kernel still refuses
+  # such a write without CAP_SYS_RESOURCE, which the container does not have.
+  deny @{PROC}/sys/[^ku]** w,
+  deny @{PROC}/sys/u[^s]** w,
+  deny @{PROC}/sys/us[^e]** w,
+  deny @{PROC}/sys/use[^r]** w,
+  deny @{PROC}/sys/user[^/]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # in /proc/sys/kernel only shm*
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # 'ps' inside the container.
+  ptrace (trace,read,tracedby,readby) peer=ccaas-sandbox,
+}
