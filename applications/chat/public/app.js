@@ -42,6 +42,7 @@ async function refreshMe() {
   const me = await api("GET", "/me");
   $("name").textContent = me.name;
   showCredits(me.credits);
+  $("buy").hidden = me.shop === false;
   $("price").textContent = me.pricePerMessage ? `${me.pricePerMessage} credit${me.pricePerMessage === 1 ? "" : "s"} per message` : "";
   modes = me.modes ?? [];
   showMode();

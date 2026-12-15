@@ -66,7 +66,7 @@ containers beside the running CCaaS, and checks each step.
 Settings (environment, or `applications/chat/.env`): `CHAT_PORT` (8790), `CHAT_HOST`
 (127.0.0.1), `CHAT_DATA_DIR` (`applications/chat/data`: its own SQLite file with users,
 conversations and orders), `CCAAS_URL`, `CCAAS_APP_KEY`, `CCAAS_TOPUP_KEY`,
-`CHAT_REQUEST` (`chat`), `CHAT_WEB_REQUEST` (`web`; empty offers plain chat only), `CHAT_FREE_CREDITS` (0: credits a new user is given).
+`CHAT_REQUEST` (`chat`), `CHAT_WEB_REQUEST` (`web`; empty offers plain chat only), `CHAT_FREE_CREDITS` (0: credits a new user is given), `CHAT_SHOP` (`on`; `off` removes buying credits, and the owner tops users up in the CCaaS console instead).
 
 The application's domain in `application.json` allows calls from this machine and from
 Docker's networks. For a deployed application, put its server's address there.
