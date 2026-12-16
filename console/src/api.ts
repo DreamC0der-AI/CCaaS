@@ -35,6 +35,8 @@ export interface RequestDef {
   /** The only tools the agent may use; left out, the backend's own choice. */
   tools?: string[];
   subAgents?: boolean;
+  /** How hard the model thinks; left out, the model's own default. */
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
   limits?: { modelCalls?: number; costUsd?: number; minutes?: number };
   /** What a run may reach on the network; left out, only the model. */
   network?: { allow?: string[]; publicInternet?: boolean };

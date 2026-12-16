@@ -85,6 +85,7 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
       "systemPrompt": "…",              // what the request is and how the reply must be shaped
       "tools": [],                      // the tools the agent may use; [] means none
       "subAgents": false,
+      "effort": "low",                  // optional: how hard the model thinks (low, medium, high, xhigh, max); less is faster
       "limits": { "modelCalls": 3, "costUsd": 0.02, "minutes": 2 },  // a run past a limit is stopped
       "network": { "allow": [] },       // what a run may reach besides the model; nothing here
       "input": {                        // the format of the call's input, checked by CCaaS before anything runs

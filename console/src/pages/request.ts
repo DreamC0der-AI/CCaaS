@@ -31,6 +31,7 @@ function requestForm(app: Application, def: RequestDef, models: string[], locked
   toolsKind.addEventListener("change", showTools);
   showTools();
   const sub = select([["no", "Not allowed"], ["yes", "Allowed"]], def.subAgents ? "yes" : "no", "Sub-agents");
+  const effort = select([["", "The model's default"], ["low", "Low (fastest)"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"]], def.effort ?? "", "Thinking effort");
   const calls = textInput(def.limits?.modelCalls ? String(def.limits.modelCalls) : "", "no limit");
   const cost = textInput(def.limits?.costUsd ? String(def.limits.costUsd) : "", "no limit");
   const minutes = textInput(def.limits?.minutes ? String(def.limits.minutes) : "", "no limit");
@@ -79,6 +80,7 @@ function requestForm(app: Application, def: RequestDef, models: string[], locked
         if (!out.tools.length) throw new Error("List the tools, or choose No tools.");
       }
       if (sub.value === "yes") out.subAgents = true; else if (def.subAgents !== undefined) out.subAgents = false;
+      if (effort.value) out.effort = effort.value as RequestDef["effort"];
       const limits = { modelCalls: number(calls.value, "Model calls", true), costUsd: number(cost.value, "Cost in dollars", false), minutes: number(minutes.value, "Minutes", false) };
       if (Object.values(limits).some((v) => v !== undefined)) out.limits = JSON.parse(JSON.stringify(limits));
       if (netKind.value !== "none") {
@@ -103,7 +105,7 @@ function jsonForm(def: RequestDef, locked: boolean): { box: HTMLElement; read: (
   area.value = JSON.stringify(def, null, 2);
   area.disabled = locked;
   return {
-    box: h("div", "card stack", field("The request as JSON", area, "credit, model, systemPrompt, tools, subAgents, limits (modelCalls, costUsd, minutes), network (allow, publicInternet), input, text.")),
+    box: h("div", "card stack", field("The request as JSON", area, "credit, model, systemPrompt, tools, subAgents, effort, limits (modelCalls, costUsd, minutes), network (allow, publicInternet), input, text.")),
     read: () => { try { return JSON.parse(area.value); } catch (err) { throw new Error(`Not valid JSON: ${(err as Error).message}`); } },
   };
 }
