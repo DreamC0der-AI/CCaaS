@@ -413,6 +413,8 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   // sub-agents unless the request allows them, and inside the request's limits.
   const limits = def?.limits ?? {};
   if (def?.tools) args.push("--tools", def.tools.join(","));
+  // How hard the model thinks: the request's own setting, when it has one.
+  if (def?.effort) args.push("--effort", def.effort);
   if (limits.costUsd !== undefined) args.push("--max-budget-usd", String(limits.costUsd));
   // Last, because the option takes a list.
   const denied = [...(session.disabledConnectors ?? []).map(toolPrefix), ...(def && def.subAgents !== true ? SUB_AGENT_TOOLS : [])];

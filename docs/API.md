@@ -213,6 +213,7 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
       "systemPrompt": "…",           // optional: how the request is treated and its reply shaped
       "tools": ["Read", "Write"],    // optional: the tools the agent may use
       "subAgents": false,            // optional
+      "effort": "low",               // optional: how hard the model thinks (low, medium, high, xhigh, max)
       "limits": { "modelCalls": 15, "costUsd": 0.12, "minutes": 5 },  // optional
       "input": { "type": "object", "required": ["message"], "properties": { "message": { "type": "string" } } },
                                      // optional: the format of the call's input; see "The format of a request"
@@ -499,6 +500,7 @@ Set on the request in the [registry](#applications), enforced on every run:
 | --- | --- |
 | `tools` | The built-in tools the agent gets, by Claude Code's names (`Read`, `Write`, `Edit`, `Bash`, `WebSearch`, ...). `[]`: none. Left out: all of them |
 | `subAgents` | Unless `true`, the tools that start sub-agents (`Task`, `Agent`, `Workflow`) are taken away, whatever `tools` says |
+| `effort` | How hard the model thinks before it answers: `low`, `medium`, `high`, `xhigh` or `max` (Claude Code's `--effort`). Less effort answers sooner and uses fewer output tokens; for a request that writes text from material it is given, `low` is often enough. Left out: the model's own default |
 | `limits.modelCalls` | How many calls to the model one run may make. Every step of the agent is one call; sub-agents and Claude Code's own small helper calls count too |
 | `limits.costUsd` | What one run may cost at list prices. It is checked before every model call, so a run can pass it by the cost of one call |
 | `limits.minutes` | How long one run may take |
@@ -1457,6 +1459,13 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**0.4.3** (API `v1`)
+
+- **A request can set how hard the model thinks.** `effort` on a request of the
+  registry (`low`, `medium`, `high`, `xhigh`, `max`) is passed to Claude Code as
+  `--effort`. Left out, nothing changes. An application file that uses it is refused by
+  an older CCaaS (`effort is not a setting of a request`), so update CCaaS first.
 
 **0.4.2** (API `v1`)
 

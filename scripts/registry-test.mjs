@@ -46,7 +46,7 @@ const CALC = "Each request is a JSON object with an operation and numbers. Reply
 const definition = (over = {}) => ({
   title: "Registry test", domain: ["*"], models: [model, "second-model"],
   requests: {
-    calc: { credit: 5, systemPrompt: CALC, tools: [], subAgents: false, limits: { modelCalls: 3, costUsd: 0.05, minutes: 2 } },
+    calc: { credit: 5, systemPrompt: CALC, tools: [], subAgents: false, effort: "low", limits: { modelCalls: 3, costUsd: 0.05, minutes: 2 } },
     ask: { credit: 1, model: "second-model" },
     // A second request on the real model, for the run on the same track-id below (ask's
     // "second-model" is no real model, and a call may not name another one: model_fixed).
@@ -70,6 +70,7 @@ try {
     ["a credit that is not a whole number", { name: A, ...definition({ requests: { ask: { credit: 1.5 } } }) }],
     ["a request whose model is not one of the application's", { name: A, ...definition({ requests: { ask: { credit: 1, model: "other" } } }) }],
     ["a setting that does not exist", { name: A, ...definition(), colour: "red" }],
+    ["an effort that is none of the levels", { name: A, ...definition({ requests: { ask: { credit: 1, effort: "tiny" } } }) }],
     ["a limit that does not exist", { name: A, ...definition({ requests: { ask: { credit: 1, limits: { tokens: 5 } } } }) }],
   ];
   for (const [what, body] of invalid) {
@@ -81,7 +82,7 @@ try {
   if (r.status === 201) made.apps.add(A);
   const keyA = r.body.key;
   check("POST /applications: 201 with the application and its key", r.status === 201 && r.body.application?.name === A && typeof keyA === "string" && keyA.length > 30, r.body);
-  check("what was registered comes back as it is kept", r.body.application?.requests?.calc?.credit === 5 && r.body.application.requests.calc.limits?.modelCalls === 3 && r.body.application.enabled === true && r.body.application.domain?.[0] === "*", r.body.application);
+  check("what was registered comes back as it is kept", r.body.application?.requests?.calc?.credit === 5 && r.body.application.requests.calc.effort === "low" && r.body.application.requests.ask.effort === undefined && r.body.application.requests.calc.limits?.modelCalls === 3 && r.body.application.enabled === true && r.body.application.domain?.[0] === "*", r.body.application);
   check("each request has its one model: calc gets the first of models, ask keeps its own", r.body.application?.requests?.calc?.model === model && r.body.application.requests.ask.model === "second-model", r.body.application?.requests);
   r = await call("POST", "/applications", { body: { name: A, ...definition() } });
   check("the same name again: 409 name_taken", refused(r, 409, "name_taken"), r);

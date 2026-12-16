@@ -22,6 +22,10 @@ const bad = (message: string) => new RegistryError(400, message, "invalid_applic
 /** Limits of one run. Kept with the request now; the dispatch manager will enforce them. */
 export interface RequestLimits { modelCalls?: number; costUsd?: number; minutes?: number }
 
+/** The effort levels Claude Code takes. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
 /** One request an application may make. */
 export interface RequestDef {
   /** The price of one call, in credits. */
@@ -38,6 +42,11 @@ export interface RequestDef {
   /** The tools the agent may use. Unset: not restricted yet. */
   tools?: string[];
   subAgents?: boolean;
+  /**
+   * How hard the model thinks before it answers (Claude Code's --effort). Less effort is
+   * faster and costs fewer output tokens. Unset: the model's own default.
+   */
+  effort?: Effort;
   limits?: RequestLimits;
   /**
    * The format of the call's `input`, in a small part of JSON Schema (see format.ts). With
@@ -194,7 +203,7 @@ const positive = (v: unknown, what: string, whole: boolean): number | undefined 
 function checkedRequest(name: string, v: unknown, models: string[] | undefined): RequestDef {
   const at = `requests.${name}`;
   if (!isObject(v)) throw bad(`${at} must be an object`);
-  const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "limits", "input", "text", "network"];
+  const known = ["credit", "systemPrompt", "model", "tools", "subAgents", "effort", "limits", "input", "text", "network"];
   const extra = Object.keys(v).find((k) => !known.includes(k));
   if (extra) throw bad(`${at}.${extra} is not a setting of a request (${known.join(", ")})`);
   if (typeof v.credit !== "number" || !Number.isInteger(v.credit) || v.credit < 0 || v.credit > 1_000_000) throw bad(`${at}.credit is required: the price of one call, a whole number from 0`);
@@ -213,6 +222,10 @@ function checkedRequest(name: string, v: unknown, models: string[] | undefined):
   if (v.subAgents !== undefined && v.subAgents !== null) {
     if (typeof v.subAgents !== "boolean") throw bad(`${at}.subAgents must be true or false`);
     def.subAgents = v.subAgents;
+  }
+  if (v.effort !== undefined && v.effort !== null) {
+    if (typeof v.effort !== "string" || !(EFFORTS as readonly string[]).includes(v.effort)) throw bad(`${at}.effort must be one of ${EFFORTS.join(", ")}`);
+    def.effort = v.effort as Effort;
   }
   if (v.limits !== undefined && v.limits !== null) {
     if (!isObject(v.limits)) throw bad(`${at}.limits must be an object`);
