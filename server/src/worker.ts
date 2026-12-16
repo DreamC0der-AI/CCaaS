@@ -4,9 +4,9 @@
 // turn plants in a working folder can lead the worker only to what Claude could reach
 // anyway, never to the server's data. The server starts it and talks to it over a
 // socket (workspace.ts); it treats what comes back as data from Claude's side.
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -121,8 +121,19 @@ const ops: Record<string, (a: Args, req: IncomingMessage, res: ServerResponse) =
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, "settings.json");
     // A link planted in its place must not be followed: it is replaced, not written through.
-    await rm(file, { force: true, recursive: true });
-    await writeFile(file, JSON.stringify(a.settings, null, 2), { mode: 0o600, flag: "wx" });
+    // Written beside it under a name of its own and moved into place, because several runs
+    // of one space may start at the same moment (an application that sends requests side by
+    // side for one user): each replaces the file whole, and none finds it half written or
+    // meets another's file where it wanted to create its own.
+    const mine = join(dir, `.settings.${randomUUID()}.tmp`);
+    await writeFile(mine, JSON.stringify(a.settings, null, 2), { mode: 0o600, flag: "wx" });
+    try {
+      await rename(mine, file);
+    } catch {
+      // A folder planted in its place: remove it, then move.
+      await rm(file, { force: true, recursive: true });
+      await rename(mine, file).catch(async (err) => { await rm(mine, { force: true }); throw err; });
+    }
     for (const other of ["settings.local.json"]) await rm(join(dir, other), { force: true, recursive: true });
     return { path: file };
   },

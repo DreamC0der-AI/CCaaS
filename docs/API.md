@@ -1462,6 +1462,9 @@ Things a client author should know about the current version:
 
 **0.4.3** (API `v1`)
 
+- **Requests for one user at the same moment all start.** Several tasks sent side by
+  side for one `userToken` could trip over each other while the run's settings were
+  written, and one of them ended `not_started`. Fixed.
 - **A request can set how hard the model thinks.** `effort` on a request of the
   registry (`low`, `medium`, `high`, `xhigh`, `max`) is passed to Claude Code as
   `--effort`. Left out, nothing changes. An application file that uses it is refused by
