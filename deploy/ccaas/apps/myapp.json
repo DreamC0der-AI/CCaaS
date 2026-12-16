@@ -2,7 +2,7 @@
   "name": "myapp",
   "title": "My application",
   "domain": [
-    "app"
+    "myapp"
   ],
   "requests": {
     "answer": {

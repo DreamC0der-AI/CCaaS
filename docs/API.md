@@ -238,6 +238,21 @@ before; a request that names no model then gets the first, and a request's model
 one of them. Definitions saved before this get their first model on each request that
 named none.
 
+**Models.** `model` is a Claude model id. The price table (`GET /prices`) knows
+`claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`; the
+owner can add others. The registry takes any id that is written like one, so a misspelt
+model is found only when its first call fails (`failed`, not charged).
+`check-apps` and the server's start log warn about a request whose model no backend
+serves, or that has no price (its runs cannot be costed, and with `limits.costUsd` they
+are stopped at the first model call). A request cannot set Claude's thinking, effort or
+the longest reply: Claude Code's own defaults for the model apply.
+
+**Sizes.** `systemPrompt` is up to 20,000 characters, an `input` format up to 20,000
+characters, and the `input` of one call up to 500,000 characters as JSON
+(`413` past that). An application's key cannot upload files (`403 tasks_only`), so
+fixed reference material goes into `systemPrompt`, or into the `input` of each call when
+it is larger. The model reads it on every call, so it counts toward the cost of every run.
+
 What one credit is worth in dollars is the owner's setting, not part of the definition,
 so it can be set also for an application from a file. With it the console shows what
 each request costs in the application's credit next to its price. `tools`, `subAgents`
@@ -322,7 +337,12 @@ nothing looks checked that is not:
 
 At most 8 levels deep and 20000 characters. With a format, the call must carry `input`.
 `"text": false` also refuses free `text` next to it, for a request that should take its
-fixed fields and nothing else. The format of the reply is not checked.
+fixed fields and nothing else.
+
+The format of the reply is not checked, on purpose: `systemPrompt` asks for it, and the
+application checks what comes back. A run whose reply does not fit is charged like any
+run that completed, and sending the request again is charged again. So ask for a simple
+format plainly in `systemPrompt`, and give the run room in its `limits` to finish it.
 
 ### Applications from files
 
@@ -356,7 +376,11 @@ Each file holds one application, in the format of `POST /applications` with its 
 
 A domain name in `domain` may be the name of a container in the same Docker network
 (the compose service name of the application): the call must then arrive from that
-container. When the container is made anew and has a new address, the name is looked up
+container. CCaaS looks the name up through Docker's own name service, like any
+container: a compose service name, a container name and a network alias all work, and
+a name several containers carry lets in each of them. So where several applications
+share one CCaaS network, each must use a name of its own (its application name, not
+`app`). When the container is made anew and has a new address, the name is looked up
 again.
 
 ## Quotas
@@ -477,6 +501,11 @@ Set on the request in the [registry](#applications), enforced on every run:
 | `limits.minutes` | How long one run may take |
 | `network` | What a run may reach besides the model: `{ "allow": [...], "publicInternet": false }`. Left out: nothing. See [The sandbox](#the-sandbox) |
 
+A limit that is left out is not applied; only the server's turn timeout
+(`CCAAS_TURN_TIMEOUT_SEC`, 30 minutes) stops such a run, as `timed_out`. That timeout
+holds for every run: a `limits.minutes` above it has no effect. There is no other
+default and no other maximum.
+
 A run that reaches a limit is stopped: its outcome is `over_limit`, `POST /tasks`
 answers `409 over_limit` with the limit in `error`, and the user is charged the
 request's price, because the model calls were made. Set limits with room to spare, so
@@ -560,7 +589,10 @@ The sandbox needs three settings on the container, which `compose.yaml` has: the
 AppArmor profile `ccaas-sandbox` (loaded into the machine once, `./ccaas sandbox-setup`),
 the seccomp profile `docker/seccomp-ccaas.json` and `systempaths=unconfined`. Without
 them requests of applications are refused with `503 sandbox_unavailable`, and
-`GET /status` says why (`sandbox`). With `CCAAS_TEST_MODE=1` they run without it.
+`GET /status` says why (`sandbox`). Whenever the sandbox can start, every run of an
+application is in it, test mode or not. Only when it cannot start does
+`CCAAS_TEST_MODE=1` let the requests run without it, for trying an application out;
+`GET /status` (`sandbox`) and the start log line `Sandbox:` say which is the case.
 The owner's own sessions and sessions of client tokens are not sandboxed.
 
 Cost: no process per run beyond two small relays (`socat`, about 2 MB each); the
@@ -683,7 +715,7 @@ is logged in and what a session may be set to.
 
 ```jsonc
 {
-  "version": "0.4.0",
+  "version": "0.4.1",
   "apiVersion": "v1",
   "claude": {
     "installed": true,
@@ -992,12 +1024,19 @@ did not finish well answers `502 turn_failed`, `409 turn_interrupted`, `409 over
   refused: it waits for a free place, roughly in the order of arrival, and `queuedMs`
   says how long. Two requests for the same track-id run one after the other. When
   `CCAAS_MAX_QUEUED_TASKS` (default 100) are waiting, a new one gets `429 queue_full`.
+  The places and the queue are shared by all applications. So that one busy application
+  cannot hold every place, an application runs at most its share at once
+  (`CCAAS_MAX_TURNS_PER_APPLICATION`, default half the places and at least 1: 1 on a 4 GB
+  server) while a request of another application waits for a place. Alone, an
+  application may use every place.
 - **Waiting or not.** By default the call answers when the request has finished, so
   keep the connection open; if the caller goes away while its request is still waiting
   for a place, the request is dropped, and once it runs it runs to the end. With
   `wait: false` the call answers `202 { ok, trackId, application, request, userToken, credit, sessionId, created, status: "accepted" }`
   at once and the result is read with `GET /tasks/:trackId` (its `status` is
-  `"running"` until the request has ended; then `last` holds the outcome and result).
+  `"running"` until the request has ended; then `last` holds what the waiting reply
+  would have said: `outcome`, `result`, `charged`, `creditLeft`, `cost`, `blocked`, and
+  for a run that did not complete its `code` and `error`, such as which limit was reached).
   To show progress while it runs, the application's key may also read the task's
   session: `GET /sessions/{sessionId}/events`, as a stream with
   `Accept: text/event-stream` (see [Event stream](#event-stream-sse)).
@@ -1029,9 +1068,51 @@ track-id starts a new task (`created: true`, `conversation: "new"`).
 // Task
 { "trackId": "chat-2026-000123", "application": "chat-demo", "request": "chat", "userToken": "u-48213",   // the request it last made, and for whom
   "sessionId": "8c1f…", "status": "idle",   // or "running"
-  "turns": 2, "model": "claude-fable-5-2", "createdAt": "…", "updatedAt": "…", "totalCostUsd": 0.03,
-  "last": { "outcome": "completed", "result": "…", "endedAt": "…" } }       // the last finished request, or null
+  "turns": 2,                               // requests that have started, counted when each starts
+  "queued": 0,                              // requests of this track-id accepted and waiting for a place
+  "model": "claude-fable-5-2", "createdAt": "…", "updatedAt": "…", "totalCostUsd": 0.03,
+  "last": {                                 // the last finished request, or null
+    "outcome": "over_limit", "result": null, "endedAt": "…",
+    "code": "over_limit",                   // only when it did not complete: the code and error a waiting call gets
+    "error": "the request was stopped: it has made 8 model calls, the limit of its request",
+    "request": "chat", "credit": 5, "charged": 5, "creditLeft": 7,   // what it was charged, and what the user had left then
+    "cost": { … }, "files": [ … ], "blocked": [ … ] } }               // as in the reply, when there were any
 ```
+
+A task whose last request ended before 0.4.1 has only `outcome`, `result` and
+`endedAt` in `last`.
+
+**Sending a request again safely.** There is no key that makes a request count once,
+so a request sent twice runs and is charged twice. When the connection breaks before
+the answer came, read the task before sending again:
+
+1. Before sending, keep the task's `turns` (`0` when `GET /tasks/:trackId` answers `404`).
+2. After the break, `GET /tasks/:trackId`:
+   - `status: "running"`, or `queued` above 0: the request is there. Do not send it
+     again; read the task again later (or follow its events).
+   - `turns` grew and the task is idle: it ran. `last` is its answer and what it was charged.
+   - `turns` is the same, nothing is queued, and the task is idle (or `404`): it never
+     started, nothing was charged. Send it again.
+
+A waiting call whose caller goes away while it waits for a place is dropped, so the
+last case happens; once a request has started, it runs to its end.
+
+**What CCaaS keeps, and for how long.** For people whose data an application sends:
+
+- **The task**: the `input` and `text` of every request, Claude's replies and every step
+  of the run, in the task's event log, which the owner can read in the console; the
+  working folder with the files the runs wrote; Claude Code's own record of the
+  conversation. All of it is deleted by `DELETE /tasks/:trackId` (or
+  `DELETE /tasks?userToken=` for all of a user's), or when nobody has used the task for
+  `CCAAS_IDLE_DAYS` (30).
+- **Backups** hold the event logs, not the working folders. One is made each night and
+  the newest `CCAAS_BACKUP_KEEP` (7) are kept, so a deleted task is in backups for up to
+  about a week more. Backups the owner makes by hand stay until the owner removes them.
+- **Records kept for the accounts**: the ledger and the record of runs keep the user
+  token, track-id, request, outcome, credit and cost of each run, not what was said.
+  They stay when tasks are deleted, until the owner removes an application's records
+  (`DELETE /records/:application`, once the application is deleted).
+- **The server's log** names sessions, track-ids, outcomes and blocked hosts.
 
 ```sh
 curl -sS -X POST http://localhost:8787/api/v1/tasks \
@@ -1336,6 +1417,7 @@ each one you want.
 | Turns on the server at a time | one per 1.5 GB of the container's memory, 1 to 5 (2 on 4 GB) | `CCAAS_MAX_CONCURRENT_TURNS` |
 | Sessions and tasks nobody uses | deleted after 30 days | `CCAAS_IDLE_DAYS` (`0`: kept) |
 | Requests to `POST /tasks` waiting for a place | 100 | `CCAAS_MAX_QUEUED_TASKS` |
+| Requests of one application at a time, while another application waits | half the turns on the server, at least 1 | `CCAAS_MAX_TURNS_PER_APPLICATION` |
 | Length of a turn | 30 minutes, then it is stopped | `CCAAS_TURN_TIMEOUT_SEC` |
 | Upload size | 200 MB | `CCAAS_MAX_UPLOAD_MB` |
 | JSON body | 1 MB | |
@@ -1372,6 +1454,24 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**0.4.1** (API `v1`)
+
+- **A task keeps what its last request was charged.** `last` in `GET /tasks/:trackId`
+  and `GET /tasks` adds `request`, `credit`, `charged`, `creditLeft`, `cost`, `files`,
+  `blocked`, and for a run that did not complete `code` and `error`: what a waiting
+  call answers, for a caller that sent `wait: false`. A task has `queued`.
+- **Each application gets its share of the places.** While a request of another
+  application waits for a place, an application runs at most
+  `CCAAS_MAX_TURNS_PER_APPLICATION` requests at once (default half the places, at least 1).
+- `check-apps` and the start log warn about a request whose model no backend serves or
+  has no price.
+- Documented: the models and sizes of a request, what a left-out limit means, why the
+  reply format is not checked, how to send a request again safely, what is kept and for
+  how long, and how names in `domain` are looked up. Test mode lets requests run
+  without the sandbox only when it cannot start; the sentence said otherwise. The
+  deployment template names the application's service `myapp`, not `app`, and the chat
+  demo takes the same settings as the template (`CCAAS_URL` with `/api/v1`, `CCAAS_KEY`).
 
 **0.4.0** (API `v1`)
 

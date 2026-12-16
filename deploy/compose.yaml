@@ -8,7 +8,10 @@
 
 services:
   # ---- your application: replace this service with your own ----
-  app:
+  # Name the service after the application (as its file in ccaas/apps): the name is how
+  # CCaaS knows the application's container (its "domain"), and it must be the only
+  # container of that name in the network.
+  myapp:
     build: .
     restart: unless-stopped
     environment:

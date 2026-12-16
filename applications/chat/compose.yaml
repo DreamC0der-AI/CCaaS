@@ -7,6 +7,13 @@
 #
 # The keys are read from the .env file in this folder by server.mjs itself. Users,
 # conversations and orders are kept in ./data (CHAT_DATA names another folder).
+#
+# This is the setup for trying it on one machine: the page is published on this machine's
+# port 8790, the code is mounted from this folder, and the application's domain
+# (application.json) is Docker's address range. On a server, follow "Joining a CCaaS that
+# already runs" in docs/DEPLOY.md instead: no ports (the proxy reaches the container by
+# its name), the application's image instead of mounted code, and its service name in
+# the domain.
 
 name: chat-demo
 
@@ -23,7 +30,7 @@ services:
       CHAT_PORT: "8790"
       CHAT_DATA_DIR: /data
       CHAT_SHOP: ${CHAT_SHOP:-on}         # off: no buying credits; the owner tops users up
-      CCAAS_URL: ${CHAT_CCAAS_URL:-http://ccaas:8787}
+      CCAAS_URL: ${CHAT_CCAAS_URL:-http://ccaas:8787/api/v1}
     ports:
       - "${CHAT_BIND:-127.0.0.1}:${CHAT_PUBLIC_PORT:-8790}:8790"
     volumes:

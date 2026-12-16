@@ -6,6 +6,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.js";
+import { outcomeOf } from "./outcomes.js";
 
 export interface SessionMeta {
   id: string;
@@ -70,8 +71,27 @@ export interface SessionMeta {
   totalCostUsd: number;
 }
 
-/** The last turn of a session: how it ended, its answer when it gave one, and when. */
-export interface TurnSummary { outcome: string; result: string | null; endedAt: string }
+/**
+ * The last turn of a session: how it ended, its answer when it gave one, and when. A turn
+ * that did not complete also has the `code` and `error` a waiting call answers with. A
+ * request of an application adds what it was charged, so that a caller that did not wait
+ * (`wait: false`) learns the same as one that did.
+ */
+export interface TurnSummary {
+  outcome: string; result: string | null; endedAt: string;
+  code?: string; error?: string;
+  cost?: unknown; files?: unknown; blocked?: unknown;
+  request?: string; credit?: number; charged?: number; creditLeft?: number;
+}
+
+/** The `error` of a turn that did not complete: the same words a waiting call answers with. */
+export function turnError(outcome: string, end: Record<string, unknown> | undefined, resultError?: string, lastStderr?: string): string {
+  const { text } = outcomeOf(outcome);
+  if (outcome === "timed_out") return `the request ran longer than ${config.turnTimeoutSec}s and was stopped`;
+  if (outcome === "over_limit") return `the request was stopped: ${String(end?.overLimit ?? "it reached a limit of its request")}`;
+  if (outcome === "failed") return String(resultError || end?.error || lastStderr?.slice(-2000) || text);
+  return String(end?.error ?? text);
+}
 
 export const CLIENT_NOTES = ["none", "web"] as const;
 export type ClientNote = (typeof CLIENT_NOTES)[number];
@@ -265,8 +285,8 @@ export function deleteSession(id: string): void {
   rmSync(dirOf(id), { recursive: true, force: true });
 }
 
-/** The answer of the turn that is running, per session, until its turn_end is written. */
-const answers = new Map<string, string | null>();
+/** The answer of the turn that is running, per session, until its turn_end is written: its result, or the error it reported, and the last stderr line. */
+const answers = new Map<string, { result: string | null; error?: string; stderr?: string }>();
 
 export function appendEvent(id: string, type: StoredEvent["type"], fields: Record<string, unknown>): StoredEvent {
   const meta = sessions.get(id);
@@ -278,9 +298,20 @@ export function appendEvent(id: string, type: StoredEvent["type"], fields: Recor
   if (type === "prompt") answers.delete(id);
   else if (type === "claude" && (fields.message as any)?.type === "result") {
     const m = fields.message as any;
-    answers.set(id, m.is_error !== true && typeof m.result === "string" ? m.result : null);
+    const ok = m.is_error !== true && typeof m.result === "string";
+    answers.set(id, { ...answers.get(id), result: ok ? m.result : null, error: ok ? undefined : String(m.result || m.subtype || "") || undefined });
+  } else if (type === "stderr" && typeof fields.text === "string") {
+    answers.set(id, { result: null, ...answers.get(id), stderr: fields.text });
   } else if (type === "turn_end") {
-    meta.last = { outcome: String(fields.outcome ?? "failed"), result: answers.get(id) ?? null, endedAt: event.ts };
+    const outcome = outcomeOf(fields.outcome).name;
+    const kept = answers.get(id);
+    meta.last = {
+      outcome, result: kept?.result ?? null, endedAt: event.ts,
+      ...(outcome === "completed" ? {} : { code: outcomeOf(outcome).code, error: turnError(outcome, fields, kept?.error, kept?.stderr) }),
+      ...(fields.cost !== undefined ? { cost: fields.cost } : {}),
+      ...(fields.files !== undefined ? { files: fields.files } : {}),
+      ...(fields.blocked !== undefined ? { blocked: fields.blocked } : {}),
+    };
     answers.delete(id);
     saveMeta(meta);
   }

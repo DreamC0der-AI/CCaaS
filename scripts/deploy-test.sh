@@ -57,13 +57,13 @@ else
   logs=$(dc logs ccaas 2>&1)
   check "CCaaS registered the application from its file" "Application file myapp.json (myapp): registered" "$logs"
   check "the sandbox is on with the template's settings" "Sandbox: on" "$logs"
-  check "the health call answers from the application's container" '"ok":true' "$(from app GET /health x)"
-  check "the key of the deployment is the application's key" '"application":"myapp".* 200' "$(from app GET /whoami "$CCAAS_APP_KEY")"
-  check "a wrong key is refused" " 401$" "$(from app GET /whoami "not-the-key-000000000000000000000000")"
-  check "a request that is not registered is refused" "request_not_allowed.* 403" "$(from app POST /tasks "$CCAAS_APP_KEY" '{"request":"other","userToken":"u1","trackId":"t1","text":"hi"}')"
+  check "the health call answers from the application's container" '"ok":true' "$(from myapp GET /health x)"
+  check "the key of the deployment is the application's key" '"application":"myapp".* 200' "$(from myapp GET /whoami "$CCAAS_APP_KEY")"
+  check "a wrong key is refused" " 401$" "$(from myapp GET /whoami "not-the-key-000000000000000000000000")"
+  check "a request that is not registered is refused" "request_not_allowed.* 403" "$(from myapp POST /tasks "$CCAAS_APP_KEY" '{"request":"other","userToken":"u1","trackId":"t1","text":"hi"}')"
   # deploy/compose.yaml has test mode off, and this test sets no API key.
-  check "without an API key a request is refused before it runs" "api_key_required.* 503" "$(from app POST /tasks "$CCAAS_APP_KEY" '{"request":"answer","userToken":"u1","trackId":"t1","input":{"question":"hi"}}')"
-  check "an input that does not fit the request's format is refused" "input.question is required.*invalid_input.* 400" "$(from app POST /tasks "$CCAAS_APP_KEY" '{"request":"answer","userToken":"u1","trackId":"t2","input":{"q":"hi"}}')"
+  check "without an API key a request is refused before it runs" "api_key_required.* 503" "$(from myapp POST /tasks "$CCAAS_APP_KEY" '{"request":"answer","userToken":"u1","trackId":"t1","input":{"question":"hi"}}')"
+  check "an input that does not fit the request's format is refused" "input.question is required.*invalid_input.* 400" "$(from myapp POST /tasks "$CCAAS_APP_KEY" '{"request":"answer","userToken":"u1","trackId":"t2","input":{"q":"hi"}}')"
   check "another container with the same key is refused by the domain" "domain_not_allowed.* 403" "$(from other GET /tasks "$CCAAS_APP_KEY")"
   host=$(curl -sS -m 20 --noproxy '*' -w ' %{http_code}' -H "Authorization: Bearer $CCAAS_APP_KEY" "http://127.0.0.1:$CCAAS_PORT/api/v1/tasks" 2>&1)
   check "the machine outside with the same key is refused by the domain" "domain_not_allowed.* 403" "$host"
@@ -71,15 +71,15 @@ else
   check "the owner cannot change a file application through the API" "defined_by_file.* 409" "$(from other DELETE /applications/myapp "$CCAAS_TOKEN")"
 
   echo; echo "The application's container is made anew (new address)"
-  address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(dc ps -q app)"; }
+  address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(dc ps -q myapp)"; }
   before=$(address)
-  dc rm -sf app other >/dev/null 2>&1
-  dc up -d --no-build --no-deps app >/dev/null 2>&1
+  dc rm -sf myapp other >/dev/null 2>&1
+  dc up -d --no-build --no-deps myapp >/dev/null 2>&1
   dc up -d --no-build --no-deps other >/dev/null 2>&1
   after=$(address)
   check "it has another address now ($before, then $after)" "changed" "$([ -n "$after" ] && [ "$before" != "$after" ] && echo changed)"
   sleep 6
-  check "its calls are let in again" '"application":"myapp".* 200' "$(from app GET /whoami "$CCAAS_APP_KEY")"
+  check "its calls are let in again" '"application":"myapp".* 200' "$(from myapp GET /whoami "$CCAAS_APP_KEY")"
 
   echo; echo "CCaaS is made anew; credit is kept"
   dc up -d --wait --no-build --force-recreate --no-deps ccaas >/dev/null 2>&1

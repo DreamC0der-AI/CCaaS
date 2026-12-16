@@ -246,6 +246,7 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `CCAAS_MODEL` | Claude Code's default | Model for new sessions |
 | `CCAAS_PERMISSION_MODE` | `bypassPermissions` | Mode for new sessions. `default` asks before tool calls. Also `acceptEdits`, `dontAsk`, `plan` |
 | `CCAAS_MAX_CONCURRENT_TURNS` | one per 1.5 GB of memory, 1 to 5 (2 on 4 GB) | Turns that may run at once, over all sessions and tasks; the others wait. A running turn takes roughly 200 to 400 MB of the container's memory (`CCAAS_MEMORY`), more when it runs tools or the browser |
+| `CCAAS_MAX_TURNS_PER_APPLICATION` | half of `CCAAS_MAX_CONCURRENT_TURNS`, at least 1 | Requests one application may run at once while a request of another application waits for a place. Alone, an application uses every place |
 | `CCAAS_IDLE_DAYS` | `30` | A session or task nobody has used for this many days is deleted with all its files (a cleanup when the server starts and once a day). `0` keeps them |
 | `CCAAS_LOG_MAX_MB` / `CCAAS_LOG_FILES` | `10` / `5` | The server's log in `/data/logs/server.log`: its size before it is rotated, and how many files are kept. `docker logs` keeps at most 3 × 10 MB |
 | `CCAAS_MAX_QUEUED_TASKS` | `100` | Requests to `POST /tasks` that may wait for a free place |
