@@ -137,11 +137,12 @@ case "${1:-help}" in
     # ./ccaas add-app chat-demo.json        registers the application the file describes; its key is printed once.
     # ./ccaas set-app chat-demo chat-demo.json   replaces the definition of one that exists; name and key stay.
     need_docker
-    [ "$1" = set-app ] && { name="${2:-}"; shift; } || name=""
-    if [ ! -f "${2:-}" ] || { [ "$1" = set-app ] && ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; }; then
+    cmd="$1"
+    [ "$cmd" = set-app ] && { name="${2:-}"; shift; } || name=""
+    if [ ! -f "${2:-}" ] || { [ "$cmd" = set-app ] && ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$'; }; then
       echo "Usage: ./ccaas add-app <file.json>   or   ./ccaas set-app <name> <file.json>   (see docs/API.md, Applications)" >&2; exit 1
     fi
-    if [ "$1" = set-app ]; then api PUT "/applications/$name" "$(cat "$2")"; else api POST /applications "$(cat "$2")"; fi
+    if [ "$cmd" = set-app ]; then api PUT "/applications/$name" "$(cat "$2")"; else api POST /applications "$(cat "$2")"; fi
     ;;
   remove-app)
     need_docker
