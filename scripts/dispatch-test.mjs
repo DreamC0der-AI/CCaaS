@@ -116,6 +116,12 @@ try {
   const team = await task("team", "Reply with exactly: ok");
   check("subAgents: true: the sub-agent tool is there", team.status === 200 && toolsOf(team)?.some((t) => t === "Task" || t === "Agent"), toolsOf(team));
 
+  // An application may send several requests for one user side by side (one report written
+  // in parts). In the image they share the user's space: each must start, none may trip over
+  // the settings file another is writing at that moment.
+  const together = await Promise.all([1, 2, 3, 4].map(() => task("no-tools", "Reply with exactly: ok")));
+  check("four requests for one user at the same moment: all of them run", together.every((x) => x.status === 200 && /ok/.test(x.body.result ?? "")), together.map((x) => [x.status, x.body.code ?? x.body.result]));
+
   section("Every run is counted and priced");
   const cost = shell.body.cost;
   check("the reply carries the run's cost", cost && cost.simulatedUsd > 0 && cost.tokens?.output > 0 && typeof cost.realUsd === "number", cost);
