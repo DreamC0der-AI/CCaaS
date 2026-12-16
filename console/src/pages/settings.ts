@@ -45,6 +45,17 @@ export async function settingsPage(name: string): Promise<Node[]> {
     again();
   }, "primary");
 
+  const cap = textInput(app.dailyUsd ? String(app.dailyUsd) : "", "for example 50");
+  cap.inputMode = "decimal";
+  const saveCap = button(app.dailyUsd ? "Change cap" : "Set cap", async () => {
+    const text = cap.value.trim().replace(/^\$/, "");
+    const n = Number(text);
+    if (text && (!Number.isFinite(n) || n <= 0)) throw new Error("Enter a number of dollars above 0, or leave it empty for no cap.");
+    await put.dailyCap(name, text ? n : null);
+    toast(text ? `${name} may spend ${usd(n)} a day.` : "Daily cap cleared.");
+    again();
+  }, "primary");
+
   const newKey = (what: string, warning: string, run: () => Promise<{ key: string }>, shown: string) => button(what, () => openDialog({
     title: `${what}?`, body: [h("p", null, warning)], submit: "Make the key",
     run: async () => { const { key } = await run(); again(); showSecret(what, shown, key); },
@@ -54,7 +65,7 @@ export async function settingsPage(name: string): Promise<Node[]> {
   const parts: Node[] = [head("Settings")];
   if (filed) parts.push(notice("info", app.fileMissing
     ? `${name} was defined by a file that is gone. It keeps working as it was; it can be deleted here.`
-    : `${name} is defined by a file in the applications folder. Its title, callers, requests and key are changed there, followed by a restart of CCaaS. The rate and the top-up key are set here.`));
+    : `${name} is defined by a file in the applications folder. Its title, callers, requests and key are changed there, followed by a restart of CCaaS. The rate, the daily cap and the top-up key are set here.`));
   parts.push(
     part("General", "The name is part of every call and of the credit's name, so it cannot change.",
       field("Name", nameBox), field("Title", title), enabled.box, filed ? null : h("div", "row end", saving())),
@@ -70,6 +81,8 @@ export async function settingsPage(name: string): Promise<Node[]> {
     ),
     part("Credit", `${name} counts in its own credit, ${unit(name)}. The rate turns what runs cost in dollars into ${unit(name)}, so that cost and price can be compared.`,
       field(`1 ${unit(name)} is worth, in US dollars`, rate, "Usually what you sell one credit for. Empty: no rate."), h("div", "row end", saveRate)),
+    part("Daily cap", `The most the runs of ${name} may cost in one day, at API prices. Once today's runs cost that much, new requests are refused (429 daily_cap_reached) until midnight on the server's clock. Users are not charged for a refused request.`,
+      field("Per day, in US dollars", cap, "Empty: no cap."), h("div", "row end", saveCap)),
   );
   if (!filed || app.fileMissing) parts.push(part("Delete", "Deleting stops the key at once. The users' credit and the record of runs stay until you remove them on the System page.",
     h("div", "row", button("Delete application", () => openDialog({

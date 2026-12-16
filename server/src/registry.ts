@@ -66,6 +66,13 @@ export interface Application {
    * its price. Kept apart from the definition, also for an application defined by a file.
    */
   creditUsd?: number;
+  /**
+   * The most the application's runs may cost in one day, in US dollars at API prices, set by
+   * the owner. Once the day's runs have cost that much, new requests are refused with
+   * `429 daily_cap_reached` until the next day (the server's time zone). Kept apart from
+   * the definition, like creditUsd.
+   */
+  dailyUsd?: number;
   requests: Record<string, RequestDef>;
   enabled: boolean;
   /** The client token that is this application's key. */
@@ -297,6 +304,17 @@ export function setCreditRate(name: string, usd: number | undefined): Applicatio
   return app;
 }
 
+/** Sets the most the application's runs may cost in a day, in US dollars, or clears it. */
+export function setDailyCap(name: string, usd: number | undefined): Application {
+  const app = getApplication(name);
+  if (!app) throw new RegistryError(404, "no such application", "application_not_found");
+  if (usd !== undefined && (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0 || usd > 1_000_000)) throw bad("dailyUsd must be a number of dollars above 0, or null to clear it");
+  if (usd === undefined) delete app.dailyUsd; else app.dailyUsd = usd;
+  app.updatedAt = new Date().toISOString();
+  save();
+  return app;
+}
+
 export function deleteApplication(name: string): Application | undefined {
   const list = load();
   const i = list.findIndex((a) => a.name === name);
@@ -384,7 +402,7 @@ export function syncApplicationFiles(dir: string, setKey: (name: string, key: st
         throw err;
       }
       // The top-up key is made by the owner, not written in the file: it stays with the application.
-      const next = { ...def, tokenId, source: "file" as const, ...(have?.topupTokenId ? { topupTokenId: have.topupTokenId } : {}), ...(have?.creditUsd ? { creditUsd: have.creditUsd } : {}) };
+      const next = { ...def, tokenId, source: "file" as const, ...(have?.topupTokenId ? { topupTokenId: have.topupTokenId } : {}), ...(have?.creditUsd ? { creditUsd: have.creditUsd } : {}), ...(have?.dailyUsd ? { dailyUsd: have.dailyUsd } : {}) };
       if (!have) {
         list.push({ name, ...next, createdAt: now, updatedAt: now });
         dirty = true;
