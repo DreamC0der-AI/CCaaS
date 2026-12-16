@@ -13,7 +13,7 @@ import { BackupError, listBackups, makeBackup, startBackups } from "./backup.js"
 import { purgeSession, purgeSpace, sweepIdle, sweepOrphans } from "./cleanup.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { outcomeOf } from "./outcomes.js";
-import { applicationsWithRecords, forgetApplication, ledgerTotals, useByUser } from "./db.js";
+import { applicationsWithRecords, costSince, forgetApplication, ledgerTotals, useByUser } from "./db.js";
 import { backendFor, countRuns, listBackends, readRuns, recordRun, runTotals, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
@@ -23,7 +23,7 @@ import { listPrices, PriceError, priceOf, resetPrice, setPrice } from "./prices.
 import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkDomainsForPublicUse, checkedName, filterWarnings, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  givenKey, keyVariable, originIsRegistered, setCreditRate, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  givenKey, keyVariable, originIsRegistered, setCreditRate, setDailyCap, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
   type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
@@ -45,7 +45,7 @@ import {
   sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.4.1";
+const VERSION = "0.4.2";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
 
@@ -447,6 +447,13 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const usd = body.creditUsd === null ? undefined : body.creditUsd;
       return json(res, 200, { application: setCreditRate(decodeURIComponent(parts[2]), usd as number | undefined) });
     }
+    if (parts[2] && parts[3] === "daily-cap" && parts.length === 4 && req.method === "PUT") {
+      // The most the application's runs may cost in a day: an owner's setting, kept also for an application defined by a file.
+      if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can set a daily cap", "owner_required");
+      const body = await readJson(req);
+      const usd = body.dailyUsd === null ? undefined : body.dailyUsd;
+      return json(res, 200, { application: setDailyCap(decodeURIComponent(parts[2]), usd as number | undefined) });
+    }
     if (parts[2] && parts[3] === "key" && parts.length === 4 && method === "POST") {
       // A new key for the application: the one it had stops working at once.
       const app = getApplication(decodeURIComponent(parts[2]));
@@ -842,6 +849,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (unsafe) throw new HttpError(503, unsafe, "sandbox_unavailable");
       if (session && body.fresh === true && session.status === "running") throw new HttpError(409, "this track-id is running a request; it cannot be started over now", "session_busy");
       const title = optString(body.title, "title");
+      // The application's daily cap: once today's runs have cost it, no new request starts until tomorrow.
+      if (app.dailyUsd !== undefined) {
+        const day = new Date(); day.setHours(0, 0, 0, 0);
+        const spent = costSince(app.name, day.toISOString());
+        if (spent >= app.dailyUsd) {
+          const tomorrow = new Date(day); tomorrow.setDate(day.getDate() + 1);
+          throw new QuotaError(429, `${app.name} has used its daily cap: its runs today cost $${spent.toFixed(2)} of $${app.dailyUsd}. New requests start again at ${tomorrow.toISOString()}`, "daily_cap_reached", { dailyUsd: app.dailyUsd, spentUsd: spent, resetsAt: tomorrow.toISOString() });
+        }
+      }
       // The quota: the request's price is set aside now, or the call is refused (402) and no task is made.
       const hold = setAside(app.name, userToken, def.credit, { request: requestName, trackId });
       let created: boolean;

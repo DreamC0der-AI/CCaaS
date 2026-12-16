@@ -1,5 +1,6 @@
 // Checks what a task tells a caller that did not wait (wait: false), the share of each
-// application in the places to run, and the warning about a model that has no price.
+// application in the places to run, the warning about a model that has no price, and
+// the daily cap of an application.
 // It starts a server of its own from dist/server.js with scripts/fake-claude.mjs as the
 // claude command, on a spare port and with folders it makes and removes; it needs no
 // running CCaaS and sends nothing to Claude.
@@ -9,6 +10,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 
 const port = Number(process.argv.find((f) => f.startsWith("--port="))?.slice(7) || 8793);
@@ -156,6 +158,40 @@ try {
   const both = await Promise.all([task(keyA, "c1"), task(keyA, "c2")]);
   check("two requests of one application run at once", both.every((x) => x?.status === "running"), both);
   await Promise.all([settled(keyA, "c1"), settled(keyA, "c2")]);
+
+  section("The daily cap of an application");
+  r = await call("PUT", "/applications/share-b/daily-cap", { body: { dailyUsd: 2 } });
+  check("the owner sets a daily cap", r.status === 200 && r.body.application?.dailyUsd === 2, r);
+  r = await call("PUT", "/applications/share-b/daily-cap", { token: keyB, body: { dailyUsd: 1000 } });
+  check("the application's own key cannot", r.status === 403, r);
+  r = await call("PUT", "/applications/share-b/daily-cap", { body: { dailyUsd: -1 } });
+  check("a cap must be above 0", r.status === 400, r);
+  r = await send(keyB, { request: "ask", trackId: "cap1", text: "hello" });
+  check("below the cap a request runs", r.status === 200, r);
+  // Runs of fake-claude cost nothing: a run that cost $2.50 today is written straight into the record.
+  const db = new DatabaseSync(join(root, "data", "ccaas.db"));
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, credit, charged, simulated_usd)
+    VALUES (?, 'share-b', 'ask', 'u1', 'cap0', 'x', 'claude-haiku-5-5', 'claude-code', 'completed', 1, 1, 2.5)`).run(now);
+  const yesterday = new Date(Date.now() - 2 * 86400_000).toISOString();
+  db.prepare(`INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, credit, charged, simulated_usd)
+    VALUES (?, 'share-a', 'ask', 'u1', 'cap0', 'x', 'claude-haiku-5-5', 'claude-code', 'completed', 1, 1, 9)`).run(yesterday);
+  db.close();
+  const capBefore = (await call("GET", "/quotas?application=share-b&userToken=u1")).body.quotas?.[0]?.available;
+  r = await send(keyB, { request: "ask", trackId: "cap2", text: "hello" });
+  check("past the cap: 429 daily_cap_reached", r.status === 429 && r.body.code === "daily_cap_reached", r);
+  check("it says the cap, what was spent and when it starts again", r.body.dailyUsd === 2 && r.body.spentUsd === 2.5 && typeof r.body.resetsAt === "string" && Date.parse(r.body.resetsAt) > Date.now(), r.body);
+  check("nothing is charged", (await call("GET", "/quotas?application=share-b&userToken=u1")).body.quotas?.[0]?.available === capBefore);
+  r = await send(keyB, { request: "ask", trackId: "cap3", text: "hello", wait: false });
+  check("wait: false is refused the same way", r.status === 429 && r.body.code === "daily_cap_reached", r);
+  r = await call("PUT", "/applications/share-a/daily-cap", { body: { dailyUsd: 5 } });
+  r = await send(keyA, { request: "ask", trackId: "cap4", text: "hello" });
+  check("another day's runs do not count, nor another application's", r.status === 200, r);
+  r = await call("PUT", "/applications/share-b/daily-cap", { body: { dailyUsd: 3 } });
+  r = await send(keyB, { request: "ask", trackId: "cap5", text: "hello" });
+  check("a higher cap lets requests run again", r.status === 200, r);
+  r = await call("PUT", "/applications/share-b/daily-cap", { body: { dailyUsd: null } });
+  check("null clears the cap", r.status === 200 && r.body.application?.dailyUsd === undefined, r);
 } catch (err) {
   failures.push(String(err));
   console.log(`  FAIL  ${(err && err.stack) || err}`);

@@ -192,6 +192,7 @@ What the application must handle:
 | `200` with `ok: true` | done | use `result`; `blocked`, when present, lists sites the sandbox refused |
 | `400 invalid_input` | the input does not fit the request's format; the message names the field | fix the call; nothing was charged |
 | `400 model_fixed`, `invalid_track_id`, `invalid_user_token` | the call is malformed | fix the call; nothing was charged |
+| `429 daily_cap_reached` | the application's runs have cost its daily cap today (set by the owner) | tell the user to come back tomorrow; `resetsAt` says when |
 | `402 quota_exceeded` | this end user has too little credit | tell the user; see [Credit for the end users](#credit-for-the-end-users) |
 | `403 request_not_allowed` | the request is not in the application's file | fix the call or the file |
 | `403 domain_not_allowed` | the call did not come from a place in `domain`; the message names the address | fix `domain` in the file |

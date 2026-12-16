@@ -364,6 +364,12 @@ export function runTotals(filter: RunFilter): RunTotals[] {
   }));
 }
 
+/** What an application's runs have cost since a time, in US dollars at API prices. */
+export function costSince(application: string, since: string): number {
+  const r = open().prepare("SELECT coalesce(sum(simulated_usd), 0) AS usd FROM runs WHERE application = ? AND ts >= ?").get(application, since) as { usd: number };
+  return Number(r.usd);
+}
+
 /** What each of these users of one application did since a time: runs, credits charged, cost, the last run. */
 export function useByUser(application: string, userTokens: string[], since?: string): Map<string, { runs: number; charged: number; costUsd: number; lastRun: string }> {
   const out = new Map<string, { runs: number; charged: number; costUsd: number; lastRun: string }>();

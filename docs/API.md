@@ -59,6 +59,7 @@ for its status:
 | `400` | `invalid_request` | `invalid_cursor`, `attachment_not_found`, `invalid_input`, `invalid_track_id`, `invalid_user_token`, `model_fixed`, `set_by_registry`, `application_required` |
 | `401` | `unauthorized` | `wrong_token` (`POST /login`), `wrong_code` (`POST /login/code`) |
 | `402` | | `quota_exceeded` (the end user has too little credit) |
+| `429` | | `daily_cap_reached` (the application's runs have cost its daily cap today; see `PUT /applications/:name/daily-cap`) |
 | `403` | `forbidden` | `owner_required`, `origin_not_allowed`, `application_not_registered`, `application_disabled`, `domain_not_allowed`, `request_not_allowed`, `tasks_only`, `topup_only` |
 | `404` | `not_found` | `session_not_found`, `file_not_found`, `permission_not_found`, `token_not_found` |
 | `409` | `conflict` | `session_busy` (a turn is running), `track_id_taken` (the track-id belongs to another end user), `over_limit`, `nothing_to_retry`, `folder_fixed` (`cwd` after the first prompt), `folder_exists` (clone target), `name_taken`, `too_many_tokens`, `turn_interrupted` |
@@ -221,6 +222,7 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
   "enabled": true,                   // false switches the application off without removing it
   "models": ["claude-haiku-5-5"],    // set by the server: the models of its requests, each once
   "creditUsd": 0.1,                  // set with PUT /applications/:name/credit-rate: what one credit is worth in dollars
+  "dailyUsd": 50,                    // set with PUT /applications/:name/daily-cap: the most its runs may cost in a day
   "tokenId": "tok_…", "createdAt": "…", "updatedAt": "…",  // set by the server
   "source": "file"                   // set by the server, only for an application that comes from a file; see below
 }
@@ -265,6 +267,7 @@ and `limits` say what a run of the request may do; the
 | `POST /applications` | `{ name, title?, domain, requests, enabled? }` | `201 { application, key }`. `key` is the application's key, to send as `Authorization: Bearer`; it is shown this once. `400 invalid_application` says what is wrong with the definition; `409 name_taken`. At most 100 applications |
 | `GET /applications/:name` | | `{ application }`, or `404 application_not_found` |
 | `PUT /applications/:name/credit-rate` | `{ creditUsd }` | Owner only. `{ application }`. What one credit of the application is worth in dollars, above 0; `null` clears it. Works also for an application from a file, and is kept across restarts |
+| `PUT /applications/:name/daily-cap` | `{ dailyUsd }` | Owner only. `{ application }`. The most the application's runs may cost in one day, in dollars at API prices (the simulated cost the record of runs shows), above 0; `null` clears it. Once today's runs cost that much, `POST /tasks` answers `429 daily_cap_reached` with `dailyUsd`, `spentUsd` and `resetsAt`, and nothing is charged, until midnight in the server's time zone (`TZ`). A run that is going on when the cap is reached finishes. Works also for an application from a file, and is kept across restarts. `./ccaas daily-cap <name> <dollars\|off>` does the same |
 | `PUT /applications/:name` | `{ title?, domain, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition. `409 defined_by_file` for an application that comes from a file |
 | `DELETE /applications/:name` | | `{ ok: true, deletedTasks }`. The key stops working at once, and the application's tasks are deleted with it: running requests are stopped, and its sessions, working folders and Claude Code conversations are removed. Its credit, ledger and record of runs stay, for the owner's accounts, until `DELETE /records/:name`. `409 defined_by_file` for an application whose file is there |
 
@@ -1454,6 +1457,13 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**0.4.2** (API `v1`)
+
+- **A daily cap for each application.** `PUT /applications/:name/daily-cap` with
+  `{ dailyUsd }` (or `./ccaas daily-cap`, or the console's settings) sets the most an
+  application's runs may cost in a day at API prices. Past it, `POST /tasks` answers
+  `429 daily_cap_reached` until midnight on the server's clock; nothing is charged.
 
 **0.4.1** (API `v1`)
 

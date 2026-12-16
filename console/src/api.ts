@@ -47,6 +47,7 @@ export interface Application {
   domain: string[];
   /** What one credit is worth in US dollars, when the owner has set it. */
   creditUsd?: number;
+  dailyUsd?: number;
   requests: Record<string, RequestDef>;
   enabled: boolean;
   topupTokenId?: string;
@@ -128,6 +129,7 @@ export const put = {
   newApplication: (body: { name: string; title?: string; domain: string[]; requests: Record<string, RequestDef> }) =>
     api<{ application: Application; key: string }>("POST", "/applications", { ...body, enabled: true }),
   deleteApplication: (name: string) => api("DELETE", `/applications/${e(name)}`),
+  dailyCap: (name: string, dailyUsd: number | null) => api("PUT", `/applications/${e(name)}/daily-cap`, { dailyUsd }),
   rate: (name: string, creditUsd: number | null) => api("PUT", `/applications/${e(name)}/credit-rate`, { creditUsd }),
   newKey: (name: string) => api<{ key: string }>("POST", `/applications/${e(name)}/key`, {}),
   newTopupKey: (name: string) => api<{ key: string }>("POST", `/applications/${e(name)}/topup-key`, {}),
