@@ -147,6 +147,8 @@ try {
   check("b1 completed", b1?.last?.outcome === "completed", b1);
   check("a3 ran after all", a3?.last?.outcome === "completed", a3);
 
+  await settled(keyA, "a2");
+
   section("Alone, an application uses every place");
   await send(keyA, { request: "ask", trackId: "c1", text: "sleep 2", wait: false });
   await send(keyA, { request: "ask", trackId: "c2", text: "sleep 2", wait: false });
