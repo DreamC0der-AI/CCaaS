@@ -77,7 +77,7 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
 {
   "name": "myapp",
   "title": "My application",
-  "domain": ["app"],                    // who may call: the compose service name of the application
+  "domain": ["myapp"],                  // who may call: the compose service name of the application
   "requests": {                         // every kind of call the application makes, by name
     "answer": {
       "credit": 1,                      // the price of one call, in the application's credit ($myapp), charged to the end user
@@ -99,9 +99,14 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
 }
 ```
 
-- `domain`: keep the compose service name of the application (`app` in the template;
-  change it if the service has another name). CCaaS then accepts the key only from that
-  container. A call with the right key from anywhere else is refused.
+- `domain`: the compose service name of the application (`myapp` in the template).
+  CCaaS then accepts the key only from that container. A call with the right key from
+  anywhere else is refused. CCaaS looks the name up in Docker's network the way any
+  container does, so a service name, a container name or a network alias all work, and
+  a name that several containers carry in the network lets in each of them. Give the
+  service the application's own name, never a general one such as `app` or `web`:
+  where several applications share one CCaaS network, two of them with the same service
+  name would let each other's calls in (the key is still checked).
 - `requests`: one entry for each kind of work the application hands over. A call that
   names a request that is not here is refused. Give every request a `systemPrompt` that
   says what comes in and what must go out, the smallest set of `tools` that does the
@@ -131,8 +136,11 @@ setting. A line "no key yet" is expected here.
 
 In `compose.yaml`:
 
-1. Replace the `app` service with the application's own service. Keep its two
-   environment lines (`CCAAS_URL`, `CCAAS_KEY`) and its `depends_on`.
+1. Replace the `myapp` service with the application's own service, named after the
+   application (the name in `domain`). Keep its two environment lines (`CCAAS_URL`,
+   `CCAAS_KEY`) and its `depends_on`. These two names are what the template uses: the
+   application may read other names, but then change them here and in its code together.
+   `CCAAS_URL` ends with `/api/v1`, so a call is `POST {CCAAS_URL}/tasks`.
 2. In the `ccaas` service, the key variable must carry the application's name:
    `CCAAS_APP_KEY_<NAME>`, the name in capitals with `_` for every other sign
    (`myapp` gives `CCAAS_APP_KEY_MYAPP`, `my-app` gives `CCAAS_APP_KEY_MY_APP`).
@@ -245,7 +253,7 @@ must show `Sandbox: on`. `Sandbox: OFF` says what is missing; until it is fixed,
 application's requests are refused with `503 sandbox_unavailable`.
 
 ```bash
-docker compose exec app sh -c 'curl -sS -H "Authorization: Bearer $CCAAS_KEY" "$CCAAS_URL/whoami"'
+docker compose exec myapp sh -c 'curl -sS -H "Authorization: Bearer $CCAAS_KEY" "$CCAAS_URL/whoami"'
 ```
 
 must answer with `"application":"<name>"`. (Use the application's own HTTP client if its
@@ -280,7 +288,7 @@ The application's key cannot top up credit; only the owner's token can.
 Last check, one real call from the application's container (it costs one request):
 
 ```bash
-docker compose exec app sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS_KEY" -H "Content-Type: application/json" -d "{\"request\":\"answer\",\"userToken\":\"test-user\",\"trackId\":\"deploy-check-1\",\"input\":{\"question\":\"Say hello.\"}}" "$CCAAS_URL/tasks"'
+docker compose exec myapp sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS_KEY" -H "Content-Type: application/json" -d "{\"request\":\"answer\",\"userToken\":\"test-user\",\"trackId\":\"deploy-check-1\",\"input\":{\"question\":\"Say hello.\"}}" "$CCAAS_URL/tasks"'
 ```
 
 must answer `"ok":true` with a `result`.
@@ -376,7 +384,7 @@ What the application's repository holds:
 
    ```yaml
    services:
-     app:
+     myapp:                            # the application's own name: unique in the CCaaS network
        build: .                        # or image: <the application's published image>
        restart: unless-stopped
        environment:
@@ -392,10 +400,14 @@ What the application's repository holds:
    ```
 
 2. `ccaas/apps/<name>.json`, written as in step 2. In `domain` put the application's
-   service name (`app` above): CCaaS then takes the key only from that container.
+   service name (`myapp` above): CCaaS then takes the key only from that container.
+   Other applications are in the same network, so the name must be the application's
+   own: two services of the same name would let each other's calls in.
 3. `env.example` with `CCAAS_APP_KEY=` (and `CCAAS_TOPUP_KEY=` if it sells credit).
-4. A short note for the owner: the application's name, the port it listens on, and the
-   public address it should have.
+4. A short note for the owner: the application's name, its service name and the port it
+   listens on, the public address it should have, and what one credit should be worth
+   in dollars (the owner sets it with `PUT /applications/<name>/credit-rate`, or in the
+   console; it is not part of the application file).
 
 Check `ccaas/apps/<name>.json` with the `check-apps` command of step 2.
 
@@ -410,14 +422,35 @@ not do it itself):
    show `Application file <name>.json (<name>): registered`.
 3. Puts the same key into the application's `.env` as `CCAAS_APP_KEY`, and starts it:
    `docker compose up -d` in the application's folder.
-4. Adds the public address to the proxy, pointing at the application's container on the
-   CCaaS network (for Caddy: a block `<address> { reverse_proxy <container>:<port> }`),
+4. Adds the public address to the proxy, pointing at the application's service name on
+   the CCaaS network (for Caddy: a block `<address> { reverse_proxy <service name>:<port> }`),
    and reloads the proxy.
 5. Runs the checks of step 6 (`whoami` from the application's container, one real call
    for a topped-up test user), and makes the top-up key if the application sells credit.
 
 Later changes to the application file are the owner's too: copy the new file, then
 `docker compose restart ccaas`.
+
+### Trying it on your own machine first
+
+The application's compose file has no CCaaS in it, so start one the same way the server
+does, under the same network name:
+
+1. Clone the CCaaS repository and start it there (`./ccaas up`, see its README). Its
+   compose project is `ccaas`, so its network is `ccaas_default`, as on the server.
+2. Register the application file there: `./ccaas add-app <path to ccaas/apps/<name>.json>`.
+   It prints the application's key once; put it in the application's `.env` as
+   `CCAAS_APP_KEY`. After a change to the file, `./ccaas set-app <name> <file>`.
+3. Start the application with its own `compose.yaml`. It joins `ccaas_default`
+   (`CCAAS_NETWORK` names another network). To open its page on this machine, add a
+   `ports` line in a `compose.override.yaml` that is not committed.
+4. Claude: an `ANTHROPIC_API_KEY`, or the owner's subscription login with
+   `CCAAS_TEST_MODE=1` (see [The Claude credential](API.md#tasks-by-track-id)).
+
+On a Mac the sandbox works under Colima, the way the CCaaS README sets Docker up:
+`./ccaas up` loads its AppArmor profile into Colima's machine. Docker Desktop has not
+been tried. Where the sandbox cannot start, test mode lets the requests run without
+it, which is for trying only; `GET /status` says which is the case (`sandbox`).
 
 ## A server on the internet
 

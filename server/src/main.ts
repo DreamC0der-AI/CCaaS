@@ -19,7 +19,7 @@ import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
 import { credentialKind, gatewayEnv, gatewayOnSocket, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
-import { listPrices, PriceError, resetPrice, setPrice } from "./prices.js";
+import { listPrices, PriceError, priceOf, resetPrice, setPrice } from "./prices.js";
 import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkDomainsForPublicUse, checkedName, filterWarnings, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
@@ -45,9 +45,28 @@ import {
   sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
+
+/**
+ * What may be wrong with the models of an application's requests, without being an
+ * error: a model no backend serves is refused at every call (501 no_backend), and a
+ * model with no line in the price table has no cost, so a cost limit stops its runs at
+ * the first model call. Mostly a model id spelled wrong.
+ */
+function modelWarnings(requests: Record<string, { model: string; limits?: { costUsd?: number } }>): string[] {
+  const out: string[] = [];
+  for (const [name, r] of Object.entries(requests)) {
+    if (!backendFor(r.model)) out.push(`${name}: no backend serves the model ${r.model}; every call will be refused (no_backend)`);
+    // A line of the price table counts for the same id, or with a date or a [1m] after it (not claude-haiku-5-55 for claude-haiku-5-5).
+    else if (!priceOf(r.model) || !listPrices().some((p) => r.model === p.model || r.model.startsWith(`${p.model}-`) || r.model.startsWith(`${p.model}[`))) {
+      out.push(`${name}: the model ${r.model} has no price in the price table (is it spelled right? the known models: ${listPrices().map((p) => p.model).join(", ")}). ` +
+        (r.limits?.costUsd !== undefined ? "With a cost limit, its runs are stopped at the first model call" : "Its runs cannot be costed"));
+    }
+  }
+  return out;
+}
 
 // `node server.js check-apps [folder]` reads the application files of a folder and says
 // what is wrong with each, without starting anything. For whoever writes such a file.
@@ -55,11 +74,12 @@ if (process.argv[2] === "check-apps") {
   const dir = resolve(process.argv[3] || config.appsDir || "/apps");
   let failed = false;
   try {
-    const { reports } = readApplicationFiles(dir);
+    const { reports, found } = readApplicationFiles(dir);
     if (!reports.length) { console.log(`${dir}: no application files (*.json)`); failed = true; }
     for (const r of reports) {
       console.log(`${r.ok ? "ok   " : "WRONG"} ${r.file}${r.application ? ` (${r.application})` : ""}: ${r.message}`);
       if (r.ok && !givenKey(dir, r.application!)) console.log(`      no key yet: CCaaS will need ${keyVariable(r.application!)} (at least 32 random characters) when it starts`);
+      for (const w of r.ok ? modelWarnings(found.find((f) => f.file === r.file)!.def.requests) : []) console.log(`      warning: ${w}`);
       if (!r.ok) failed = true;
     }
   } catch (err) { console.log(`${dir} cannot be read: ${(err as Error).message}`); failed = true; }
@@ -744,7 +764,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const last = lastTurn(s.id);
       return {
         trackId: s.trackId, application: s.application ?? null, request: s.request ?? null, userToken: s.userToken ?? null,
-        sessionId: s.id, status: s.status, turns: s.turns, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
+        sessionId: s.id, status: s.status, turns: s.turns, queued: s.pending ?? 0, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
         totalCostUsd: s.totalCostUsd,
         // The last finished request of this track-id.
         last,
@@ -888,7 +908,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
           // Charged when the work was done: it completed, or ran into a limit (outcomes.ts).
           if (outcomeOf(outcome).charged) hold.spend(outcome); else hold.giveBack(outcome);
           record(outcome, end);
+          // The task keeps what this request was charged, for GET /tasks/:trackId (and a caller that did not wait).
+          const last = getSession(id)?.last;
+          if (last) updateMeta(id, { last: { ...last, ...billing() } });
         };
+        const billing = () => ({ request: requestName, credit: def.credit, charged: hold.settled()?.charged ?? 0, creditLeft: quotaOf(app.name, userToken).available });
         const deletedWhileRunning = () => { hold.spend("deleted"); record("deleted"); };
         const stop = subscribe(id, (m) => {
           if (m.kind === "deleted") { stop(); gone = true; if (startSeq !== undefined) deletedWhileRunning(); }
@@ -900,7 +924,13 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
           const end = ends.find((e) => e.seq > seq);
           if (end) settle(end);
           else if (gone) deletedWhileRunning();
-        }, () => { stop(); hold.giveBack("not_started"); record("not_started"); });
+        }, (err) => {
+          stop(); hold.giveBack("not_started"); record("not_started");
+          if (getSession(id)) {
+            updateMeta(id, { last: { outcome: "not_started", result: null, endedAt: new Date().toISOString(), code: outcomeOf("not_started").code,
+              error: (err as Error)?.message || outcomeOf("not_started").text, ...billing() } });
+          }
+        });
       }
       if (!wait) {
         unsubscribe();
@@ -1144,6 +1174,9 @@ if (config.appsDir) {
   // A key is never logged.
   for (const r of fileReports) console[r.ok ? "log" : "error"](`Application file ${r.file}${r.application ? ` (${r.application})` : ""}: ${r.ok ? r.message : `NOT USED. ${r.message}`}`);
 }
+for (const app of listApplications()) {
+  if (app.enabled) for (const w of modelWarnings(app.requests)) console.warn(`Application ${app.name}: ${w}`);
+}
 checkDomainsForPublicUse();
 await settleLogin();
 await startGateway();
@@ -1160,6 +1193,10 @@ for (const { meta, running, waiting } of cutShort) {
       application: meta.application, request: meta.request, userToken: meta.userToken, trackId: meta.trackId, sessionId: meta.id,
       model: meta.model ?? "", backend: "claude-code", outcome: "server_restarted", credit, charged: 0,
     });
+  }
+  const last = getSession(meta.id)?.last;
+  if (running && last?.outcome === "server_restarted") {
+    updateMeta(meta.id, { last: { ...last, request: meta.request, credit, charged: 0, creditLeft: quotaOf(meta.application, meta.userToken).available } });
   }
   console.log(`run server_restarted: session ${meta.id}, track-id ${meta.trackId}: ${running ? "its running request" : ""}${running && waiting ? " and " : ""}${waiting ? `${waiting} waiting` : ""} cut short by the restart`);
 }

@@ -163,6 +163,24 @@ const turnEnded = new EventEmitter();
 turnEnded.setMaxListeners(0);
 let queued = 0;
 export const queuedTasks = () => queued;
+/** Requests waiting for a place (not for their own track-id's turn), and the application each is for. */
+const waitingForPlace = new Set<{ application: string | undefined }>();
+
+/**
+ * Why a request of this application may not take a free place now: it already runs its
+ * share (CCAAS_MAX_TURNS_PER_APPLICATION) while a request of another application, which
+ * runs less than its share, waits for one.
+ */
+function overShare(application: string | undefined): string | undefined {
+  if (!application) return undefined;
+  const runs = (app: string) => [...running.keys()].filter((rid) => getSession(rid)?.application === app).length;
+  const mine = runs(application);
+  if (mine < config.maxTurnsPerApplication) return undefined;
+  const others = [...waitingForPlace].some((w) => w.application !== undefined && w.application !== application && runs(w.application) < config.maxTurnsPerApplication);
+  return others
+    ? `the application ${application} runs ${mine} requests, its share (CCAAS_MAX_TURNS_PER_APPLICATION=${config.maxTurnsPerApplication}) while other applications wait`
+    : undefined;
+}
 
 /**
  * Starts a turn like startTurn, but waits instead of failing when the session is busy
@@ -174,6 +192,8 @@ export const queuedTasks = () => queued;
 export async function startTurnWhenFree(id: string, text: string, by: Actor | undefined, signal: AbortSignal): Promise<{ seq: number; queuedMs: number }> {
   const since = Date.now();
   let waiting = false;
+  // While it waits for a place, other applications' requests are held to their share (overShare).
+  const place = { application: getSession(id)?.application };
   try {
     for (;;) {
       try {
@@ -181,6 +201,7 @@ export async function startTurnWhenFree(id: string, text: string, by: Actor | un
         return { seq: await startTurn(id, text, [], false, resume, by), queuedMs: Date.now() - since };
       } catch (err) {
         if (!(err instanceof TurnError) || (err.code !== "server_busy" && err.code !== "session_busy")) throw err;
+        if (err.code === "server_busy") waitingForPlace.add(place); else waitingForPlace.delete(place);
       }
       if (!waiting) {
         if (queued >= config.maxQueuedTasks) throw new TurnError(429, `too many tasks are waiting (limit ${config.maxQueuedTasks})`, "queue_full");
@@ -196,6 +217,8 @@ export async function startTurnWhenFree(id: string, text: string, by: Actor | un
     }
   } finally {
     if (waiting) queued--;
+    // Requests of other applications that were held back for this one may go now.
+    if (waitingForPlace.delete(place)) turnEnded.emit("end");
   }
 }
 
@@ -301,6 +324,8 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   if (running.size >= config.maxConcurrentTurns) {
     throw new TurnError(429, `too many turns running (limit ${config.maxConcurrentTurns})`, "server_busy");
   }
+  const share = overShare(session.application);
+  if (share) throw new TurnError(429, share, "server_busy");
   const replaced = retry ? lastPrompt(id) : undefined;
   if (retry && !replaced) throw new TurnError(409, "there is no prompt to retry yet", "nothing_to_retry");
   const claudeId = session.claudeSessionId ?? id;
@@ -338,6 +363,8 @@ export async function startTurn(id: string, text: string, attachments: Attachmen
   if (running.size >= config.maxConcurrentTurns) {
     throw refuse(429, `too many turns running (limit ${config.maxConcurrentTurns})`, "server_busy");
   }
+  const shareNow = overShare(getSession(id)?.application);
+  if (shareNow) throw refuse(429, shareNow, "server_busy");
 
   const args = [
     "-p",

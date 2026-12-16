@@ -65,11 +65,16 @@ containers beside the running CCaaS, and checks each step.
 
 Settings (environment, or `applications/chat/.env`): `CHAT_PORT` (8790), `CHAT_HOST`
 (127.0.0.1), `CHAT_DATA_DIR` (`applications/chat/data`: its own SQLite file with users,
-conversations and orders), `CCAAS_URL`, `CCAAS_APP_KEY`, `CCAAS_TOPUP_KEY`,
+conversations and orders), `CCAAS_URL` (the API's address, `http://localhost:8787/api/v1`),
+`CCAAS_KEY` (the application's key; `CCAAS_APP_KEY` in `.env`), `CCAAS_TOPUP_KEY`,
 `CHAT_REQUEST` (`chat`), `CHAT_WEB_REQUEST` (`web`; empty offers plain chat only), `CHAT_FREE_CREDITS` (0: credits a new user is given), `CHAT_SHOP` (`on`; `off` removes buying credits, and the owner tops users up in the CCaaS console instead).
 
-The application's domain in `application.json` allows calls from this machine and from
-Docker's networks. For a deployed application, put its server's address there.
+**This is the setup for one machine.** The application's domain in `application.json`
+allows calls from this machine and from Docker's networks, and `compose.yaml` publishes
+the page on port 8790 and mounts the code from this folder. A deployed application
+follows [Joining a CCaaS that already runs](../../docs/DEPLOY.md#joining-a-ccaas-that-already-runs)
+instead: its service name (a name of its own) in `domain`, no `ports`, and its own
+image. The setting names are the same: `CCAAS_URL` with `/api/v1`, and the key as `CCAAS_KEY`.
 
 ## What it is not
 

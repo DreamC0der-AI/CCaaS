@@ -15,8 +15,10 @@
 //   CHAT_PORT            8790
 //   CHAT_HOST            127.0.0.1 (0.0.0.0 in a container)
 //   CHAT_DATA_DIR        applications/chat/data
-//   CCAAS_URL            http://localhost:8787
-//   CCAAS_APP_KEY        the application's key (from registering applications/chat/application.json)
+//   CCAAS_URL            http://localhost:8787/api/v1: the API's address, as in docs/DEPLOY.md
+//                        (an address without /api/v1 still works: it is added)
+//   CCAAS_KEY            the application's key (from registering applications/chat/application.json).
+//                        CCAAS_APP_KEY, the name in .env, is read when CCAAS_KEY is not set
 //   CCAAS_TOPUP_KEY      the application's top-up key
 //   CHAT_REQUEST         chat: the registered request a plain chat's messages are sent as
 //   CHAT_WEB_REQUEST     web: the registered request of a chat with web access (tools and a few
@@ -46,8 +48,10 @@ const setting = (name, fallback = "") => process.env[name] ?? fileEnv[name] ?? f
 const PORT = Number(setting("CHAT_PORT", "8790"));
 const HOST = setting("CHAT_HOST", "127.0.0.1");
 const DATA_DIR = setting("CHAT_DATA_DIR", join(here, "data"));
-const CCAAS_URL = setting("CCAAS_URL", "http://localhost:8787").replace(/\/+$/, "");
-const APP_KEY = setting("CCAAS_APP_KEY");
+// The API's address, with /api/v1 at its end as in docs/DEPLOY.md.
+const CCAAS_URL = ((url) => (url.endsWith("/api/v1") ? url : `${url}/api/v1`))(setting("CCAAS_URL", "http://localhost:8787/api/v1").replace(/\/+$/, ""));
+// The application's key: CCAAS_KEY in the container, as in docs/DEPLOY.md; CCAAS_APP_KEY in .env.
+const APP_KEY = setting("CCAAS_KEY") || setting("CCAAS_APP_KEY");
 const TOPUP_KEY = setting("CCAAS_TOPUP_KEY");
 const REQUEST = setting("CHAT_REQUEST", "chat");
 const WEB_REQUEST = setting("CHAT_WEB_REQUEST", "web");
@@ -218,7 +222,7 @@ async function ccaas(key, method, path, body) {
   if (!key) throw new Refusal(503, "This demo is not set up yet: its keys for CCaaS are missing. See applications/chat/README.md.", "not_set_up");
   let res;
   try {
-    res = await fetch(`${CCAAS_URL}/api/v1${path}`, {
+    res = await fetch(`${CCAAS_URL}${path}`, {
       method,
       headers: { Authorization: `Bearer ${key}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,

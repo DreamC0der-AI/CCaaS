@@ -2,7 +2,7 @@
 # stand-in (the CCaaS image itself, doing nothing; it has curl), and no port of the host
 # is taken unless asked for.
 services:
-  app:
+  myapp:
     build: !reset null
     image: ${CCAAS_IMAGE}
     entrypoint: ["sleep", "infinity"]

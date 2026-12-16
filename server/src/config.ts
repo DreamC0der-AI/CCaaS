@@ -98,6 +98,12 @@ export const config = {
   permissionMode,
   model: env.CCAAS_MODEL || undefined,
   maxConcurrentTurns: int(env.CCAAS_MAX_CONCURRENT_TURNS, AUTO_TURNS),
+  /**
+   * The share of one application: while requests of another application wait for a place,
+   * an application runs at most this many at once. Unset: half the places, at least 1.
+   * Alone, an application may use every place.
+   */
+  maxTurnsPerApplication: int(env.CCAAS_MAX_TURNS_PER_APPLICATION, Math.max(1, Math.floor(int(env.CCAAS_MAX_CONCURRENT_TURNS, AUTO_TURNS) / 2))),
   /** Whether maxConcurrentTurns was worked out from the memory rather than set. */
   turnsFromMemory: !(Number.parseInt(env.CCAAS_MAX_CONCURRENT_TURNS ?? "", 10) > 0),
   /**
