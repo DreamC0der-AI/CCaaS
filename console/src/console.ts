@@ -142,10 +142,10 @@ async function show(): Promise<void> {
   body.classList.add("loading");
   let parts: Node[];
   try { parts = await page(); } catch (err) { parts = [notice("bad", (err as Error).message), link(at.home(), "回到总览")]; }
-  const [apps, runs] = await Promise.all([get.applications().then((r) => r.applications).catch(() => [] as Application[]), recentCalls().then((c) => c.runs).catch(() => [])]);
+  const [apps, calls] = await Promise.all([get.applications().then((r) => r.applications).catch(() => [] as Application[]), recentCalls().catch(() => ({ runs: [], total: 0, refused: [], refusedLately: [] }))]);
   // A slower answer for a page the owner has left is dropped.
   if (mine !== seq) return;
-  menu(apps, issuesOf(apps, runs), on);
+  menu(apps, issuesOf(apps, calls), on);
   body.replaceChildren(...parts);
   body.classList.remove("loading");
   // Another page starts at its top; the same page with another filter stays where it was.

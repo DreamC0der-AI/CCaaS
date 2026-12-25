@@ -6,7 +6,7 @@ import { at } from "../router.js";
 import { button, card, h, head, hint, link, notice, toast, when } from "../ui.js";
 import { cutNotice } from "./home.js";
 
-const read = async () => { const [{ applications }, calls] = await Promise.all([get.applications(), recentCalls()]); return { calls, applications, issues: issuesOf(applications, calls.runs) }; };
+const read = async () => { const [{ applications }, calls] = await Promise.all([get.applications(), recentCalls()]); return { calls, applications, issues: issuesOf(applications, calls) }; };
 
 export async function issuesPage(): Promise<Node[]> {
   const { issues, calls } = await read();
@@ -27,13 +27,13 @@ export async function issuePage(id: string): Promise<Node[]> {
   const app = applications.find((a) => a.name === i.app)!;
   const limited = i.request !== undefined && app.requests[i.request] && i.id.includes("~over_limit~") || i.id.includes("~blocked~") && i.request !== undefined && app.requests[i.request];
   return [
-    head({ title: i.title, sub: `${when(i.since)}${i.open ? " 起" : `，最后一次 ${when(i.last)}`}`, crumb, right: [issueChip(i)] }),
+    head({ title: i.title, sub: i.time ?? `${when(i.since)}${i.open ? " 起" : `，最后一次 ${when(i.last)}`}`, crumb, right: [issueChip(i)] }),
     h("div", "two",
       card({ title: "怎么回事" }, h("p", null, i.why), h("p", "note", i.brief)),
       card({ title: "该做什么" }, h("p", null, i.todo), h("div", "row",
         link(at.app(i.app), "打开这个应用", "btn primary"),
         limited ? link(at.request(i.app, i.request!), `看 ${i.request} 的设置`, "btn") : null,
-        i.id.endsWith("~cap") ? link(at.settings(i.app), "看每日上限", "btn") : null,
+        i.id.endsWith("~cap") || i.id.includes("~refused~") ? link(at.settings(i.app), "看应用的设置", "btn") : null,
         tasks.length ? button("复制 TaskId", async () => { await navigator.clipboard.writeText(tasks.map((t) => t.id).join("\n")); toast(`复制了 ${tasks.length} 个 TaskId。`); }, "btn") : null))),
     ...(tasks.length ? [card({ title: "涉及的任务", sub: `${tasks.length} 个` }, taskTable(tasks.slice(0, 200)), tasks.length > 200 ? hint("只列出最新的 200 个，复制会复制全部。") : null)] : []),
     hint(`判断规则：${i.rule}`),

@@ -1,7 +1,7 @@
 // One application: how it runs, its tasks, and where its errors and dollars come from.
 // And one task: its calls, by request type and number.
-import { get, type Run } from "../api.js";
-import { blockedAddresses, endingChip, endingLabel, endOf, health, isBad, issuesOf, limitName, recentCalls, spentToday, startOf, sumOf, type Task, taskFailed, tasksOf, taskStatus, tokensIn, tokensOut } from "../data.js";
+import { get, type Refusal, type Run } from "../api.js";
+import { blockedAddresses, endingChip, endingLabel, endOf, health, isBad, issuesOf, limitName, recentCalls, refusalLabel, startOf, sumOf, type Task, taskFailed, tasksOf, taskStatus, tokensIn, tokensOut } from "../data.js";
 import { columns, completedShare, daysOf, daysSwitch, issueList, perDay, searchField, sumTable, taskTable } from "../parts.js";
 import { at } from "../router.js";
 import { button, card, chip, count, dayStart, h, head, hint, link, notice, seconds, segments, shortModel, stat, stats, table, toast, tokens, usd, when } from "../ui.js";
@@ -18,8 +18,8 @@ export async function appPage(name: string, query: URLSearchParams): Promise<Nod
   const [app, calls] = await Promise.all([get.application(name), recentCalls()]);
   const from = dayStart(days - 1).getTime();
   const runs = calls.runs.filter((r) => r.application === name && endOf(r) >= from);
-  const tasks = tasksOf(runs), failed = tasks.filter(taskFailed), sum = sumOf(runs), today = spentToday(calls.runs, name);
-  const issues = issuesOf([app], calls.runs), open = issues.filter((i) => i.open), state = health(app, issues);
+  const tasks = tasksOf(runs), failed = tasks.filter(taskFailed), sum = sumOf(runs), today = app.spentTodayUsd;
+  const issues = issuesOf([app], calls), open = issues.filter((i) => i.open), state = health(app, issues);
   const here = (q: Record<string, string | undefined>) => at.app(name, { days: days === 7 ? undefined : String(days), show: show === "all" ? undefined : show, search, ...q });
 
   const found = tasks.filter((t) => (show === "all" || taskFailed(t) || t.retried || t.blocked) && t.id.toLowerCase().includes(search.toLowerCase()));
@@ -52,17 +52,21 @@ export async function appPage(name: string, query: URLSearchParams): Promise<Nod
         { head: "最近一次", cell: (w) => when(w.runs[0]!.ts) },
       ], wrong, { empty: "没有错误。" })),
       card({ title: "按模型" }, sumTable("模型", runs, (r) => shortModel(r.model)))),
+    card({ title: "被拒绝的调用", sub: "最近 30 天，没有跑，也不花钱" }, table<Refusal>([
+      { head: "原因", cls: "strong", cell: (r) => refusalLabel(r.code) },
+      { head: "次数", num: true, cell: (r) => count(r.count) },
+      { head: "最近一次", cell: (r) => when(r.lastAt) },
+    ], calls.refused.filter((r) => r.application === name), { empty: "没有被拒绝的调用。" })),
     card({ title: "按 request type", sub: "应用登记过的调用方式" }, sumTable("request type", runs, (r) => r.request, Object.keys(app.requests))),
   ];
 }
 
 export async function taskPage(name: string, id: string): Promise<Node[]> {
-  // The search finds parts of a TaskId; the task is the exact one.
-  const [app, found, live] = await Promise.all([get.application(name), get.runs({ application: name, search: id, limit: 1000 }), get.tasks(name)]);
-  const task: Task | undefined = tasksOf(found.runs.filter((r) => r.trackId === id))[0];
-  const now = live.tasks.find((t) => t.trackId === id)?.status;
+  const [app, usage] = await Promise.all([get.application(name), get.usage(name, id)]);
+  const task: Task | undefined = tasksOf((usage?.calls ?? []).map((c): Run => ({ ...c, ts: c.endedAt, application: name, trackId: id, callId: c.callId ?? undefined, durationMs: c.durationMs ?? undefined, cost: c.cost ?? undefined })))[0];
+  const live = usage?.running ?? [];
   const crumb = [link(at.app(name), app.title || app.name), "任务"];
-  const running = now === "running" ? chip("正在跑", "warn") : null;
+  const running = live.length ? chip(`正在跑 ${live.length} 次调用`, "warn") : null;
   if (!task) return [head({ title: id, crumb, sub: running }), notice("info", running ? "第一次调用还没有结束，结束后这里才有用量。" : "没有这个 TaskId 的记录。")];
   const start = task.start, span = Math.max(1, task.end - start);
   // Calls close together lie on one time line; a task that goes on for hours shows only how long each took.
@@ -86,6 +90,7 @@ export async function taskPage(name: string, id: string): Promise<Node[]> {
     card({ title: "调用", sub: "只有 request type 的代号，没有内容" }, table<Run>([
       { head: "次序", cell: (r) => String(task.calls.indexOf(r) + 1) },
       { head: "request type", cls: "strong", cell: (r) => r.request },
+      ...(task.calls.some((r) => r.callId !== undefined) ? [{ head: "调用编号", cell: (r: Run) => r.callId ?? "" }] : []),
       { head: "模型", cell: (r) => shortModel(r.model) },
       ...(line ? [] : [{ head: "开始", cell: (r: Run) => when(startOf(r)) }]),
       { head: line ? "时间线" : "用时", cls: "bar-cell", cell: bar },

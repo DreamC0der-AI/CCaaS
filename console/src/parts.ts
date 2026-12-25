@@ -9,7 +9,7 @@ export const issueChip = (i: Issue) => (!i.open ? chip("已过去", "ok") : i.le
 
 export function issueList(issues: Issue[], empty: string): HTMLElement {
   if (!issues.length) return h("p", "sub", empty);
-  return h("div", "issues", ...issues.map((i) => link(at.issue(i.id), h("span", "issue-row", issueChip(i), h("span", null, h("b", null, i.title), h("small", null, i.brief)), h("span", "issue-time", `${when(i.since)}${i.open ? " 起" : ""}`)), "issue")));
+  return h("div", "issues", ...issues.map((i) => link(at.issue(i.id), h("span", "issue-row", issueChip(i), h("span", null, h("b", null, i.title), h("small", null, i.brief)), h("span", "issue-time", i.time ?? `${when(i.since)}${i.open ? " 起" : ""}`)), "issue")));
 }
 
 export function taskTable(tasks: Task[], empty = "没有符合的任务。"): HTMLElement {

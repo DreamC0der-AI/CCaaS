@@ -1,6 +1,6 @@
 // The first page: what needs a look now, and how each application is doing.
 import { type Application, get, put } from "../api.js";
-import { endOf, forgetCalls, health, issuesOf, recentCalls, spentToday, sumOf, taskFailed, tasksOf } from "../data.js";
+import { endOf, forgetCalls, health, issuesOf, recentCalls, sumOf, taskFailed, tasksOf } from "../data.js";
 import { completedShare, daysOf, daysSwitch, issueList, perDay, sparkline } from "../parts.js";
 import { at, go } from "../router.js";
 import { card, chip, count, dayStart, field, h, head, hint, link, notice, select, stat, stats, table, textInput, tokens, usd } from "../ui.js";
@@ -8,19 +8,19 @@ import { card, chip, count, dayStart, field, h, head, hint, link, notice, select
 /** Said when there are more calls than the page reads, so that no sum passes for the whole. */
 export const cutNotice = (c: { runs: unknown[]; total: number }) => (c.total > c.runs.length ? [notice("info", `最近 30 天有 ${count(c.total)} 次调用，这里只算了最新的 ${count(c.runs.length)} 次。`)] : []);
 
-export const todayOfCap = (app: Application, today: number) => h("span", null, app.dailyUsd && today >= app.dailyUsd * 0.8 ? h("span", "minus", usd(today)) : usd(today), app.dailyUsd ? ` / ${usd(app.dailyUsd)}` : " / 没设");
+export const todayOfCap = (app: Application) => { const today = app.spentTodayUsd; return h("span", null, app.dailyUsd && today >= app.dailyUsd * 0.8 ? h("span", "minus", usd(today)) : usd(today), app.dailyUsd ? ` / ${usd(app.dailyUsd)}` : " / 没设"); };
 
 export async function homePage(query: URLSearchParams): Promise<Node[]> {
   const days = daysOf(query);
   const [{ applications, files }, calls, status, now] = await Promise.all([get.applications(), recentCalls(), get.status(), get.tasks()]);
   const from = dayStart(days - 1).getTime();
   const runs = calls.runs.filter((r) => endOf(r) >= from);
-  const issues = issuesOf(applications, calls.runs);
+  const issues = issuesOf(applications, calls);
   const open = issues.filter((i) => i.open);
   const tasks = tasksOf(runs), failed = tasks.filter(taskFailed).length, sum = sumOf(runs);
   const rows = applications.map((app) => {
     const mine = tasks.filter((t) => t.app === app.name);
-    return { app, mine, failed: mine.filter(taskFailed), sum: sumOf(runs.filter((r) => r.application === app.name)), health: health(app, issues), today: spentToday(calls.runs, app.name) };
+    return { app, mine, failed: mine.filter(taskFailed), sum: sumOf(runs.filter((r) => r.application === app.name)), health: health(app, issues) };
   });
   const works = status.claude?.installed !== false && status.claude?.loggedIn !== false;
   const parts: Node[] = [head({ title: "总览", sub: `${applications.length} 个应用，${works ? "服务正常运行" : "服务有问题，请看系统页"}`, right: [daysSwitch(days)] }), ...cutNotice(calls)];
@@ -34,7 +34,7 @@ export async function homePage(query: URLSearchParams): Promise<Node[]> {
     { head: "完成率", num: true, cell: (r) => completedShare(r.mine, r.failed.length) },
     { head: "token", num: true, cell: (r) => tokens(r.sum.in + r.sum.out) },
     { head: "成本", num: true, cell: (r) => usd(r.sum.usd) },
-    { head: "今天 / 每日上限", num: true, cell: (r) => todayOfCap(r.app, r.today) },
+    { head: "今天 / 每日上限", num: true, cell: (r) => todayOfCap(r.app) },
   ], rows, { href: (r) => at.app(r.app.name), empty: "还没有应用。登记一个，它才能发任务。" })));
   parts.push(h("div", "two",
     card({ title: "合计", sub: `最近 ${days} 天`, right: link(at.cost(), "成本和模型价格") }, stats(stat("任务", count(tasks.length), `${failed} 个没完成`), stat("成本", usd(sum.usd), "按 API 价格算"))),
