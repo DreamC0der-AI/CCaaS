@@ -1,15 +1,16 @@
 // What the pages make of the record of calls: tasks (the calls that share a TaskId), the
 // sums of an application, and the exceptions. CCaaS knows an application, a request type,
 // a TaskId and numbers. What a task was for and for whom is the application's business.
-import { type Application, get, type Run, type Tokens } from "./api.js";
-import { chip, dayStart, h, usd } from "./ui.js";
+import { type Application, get, type Refusal, type Run, type Tokens } from "./api.js";
+import { chip, count, h, usd, when } from "./ui.js";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 
 // ---------- the calls ----------
 
 const PAGE = 1000, MOST = 10;
-export interface Calls { runs: Run[]; total: number }
+/** `refused`: calls that were turned away before they ran, of the last 30 days; `refusedLately`: of today and yesterday. */
+export interface Calls { runs: Run[]; total: number; refused: Refusal[]; refusedLately: Refusal[] }
 let kept: { at: number; calls: Promise<Calls> } | undefined;
 /** Forgets what was read, so that the next page reads it again. */
 export const forgetCalls = () => { kept = undefined; };
@@ -18,10 +19,10 @@ export const forgetCalls = () => { kept = undefined; };
 export function recentCalls(): Promise<Calls> {
   if (kept && Date.now() - kept.at < 15_000) return kept.calls;
   const read = async (): Promise<Calls> => {
-    const first = await get.runs({ days: 31, limit: PAGE });
+    const [first, refused, refusedLately] = await Promise.all([get.runs({ days: 31, limit: PAGE }), get.refusals(30), get.refusals(1)]);
     const pages = Math.min(MOST, Math.ceil(first.total / PAGE));
     const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, i) => get.runs({ days: 31, limit: PAGE, offset: (i + 1) * PAGE })));
-    return { runs: [first, ...rest].flatMap((p) => p.runs), total: first.total };
+    return { runs: [first, ...rest].flatMap((p) => p.runs), total: first.total, refused, refusedLately };
   };
   const calls = read();
   kept = { at: Date.now(), calls };
@@ -42,8 +43,6 @@ export function sumOf(runs: Run[]): Sum {
   for (const r of runs) { s.calls++; if (isBad(r.outcome)) s.bad++; s.usd += costOf(r); s.in += tokensIn(r.cost?.tokens); s.out += tokensOut(r.cost?.tokens); }
   return s;
 }
-/** What an application spent today, on this computer's clock. */
-export const spentToday = (runs: Run[], app: string) => { const from = dayStart().getTime(); return runs.reduce((n, r) => (r.application === app && endOf(r) >= from ? n + costOf(r) : n), 0); };
 
 // ---------- how a call ended ----------
 
@@ -65,6 +64,18 @@ const LIMITS: Record<string, string> = { modelCalls: "模型调用次数", costU
 export const limitName = (limit: string) => LIMITS[limit] ?? limit;
 export const blockedAddresses = (runs: Run[]) => [...new Set(runs.flatMap((r) => (r.blocked ?? []).map((b) => `${b.host}:${b.port}`)))];
 
+// ---------- calls that were refused ----------
+
+const REFUSED: Record<string, { label: string; why: string; todo: string; bad?: boolean }> = {
+  domain_not_allowed: { label: "来源地址没有登记", bad: true, why: "有人用这个应用的 key，从没有登记的地址调用，CCaaS 拒绝了。", todo: "如果应用刚换了服务器，就在设置里改来源地址。如果不是，key 可能泄露了，请换一个 key。" },
+  request_not_allowed: { label: "request type 没有登记", why: "应用调用了没有登记的 request type，CCaaS 拒绝了。", todo: "让应用检查代号。确实要用，就先在设置里登记。" },
+  invalid_input: { label: "输入格式不对", why: "应用发来的输入不符合登记的格式，CCaaS 拒绝了。", todo: "让应用检查它发的输入，或者更新这个 request type 的输入格式。" },
+  daily_cap_reached: { label: "到了每日上限", why: "应用当天的花费到了上限，CCaaS 拒绝了新的调用。", todo: "用量正常就调高每日上限。不正常，就让应用查任务从哪里来。" },
+  application_disabled: { label: "应用已停用", why: "应用已停用，但是它还在调用。", todo: "要继续用就在设置里启用。不用了，就让应用停止调用。" },
+  tasks_only: { label: "用了任务以外的接口", why: "应用的 key 只能发任务，它调用了别的接口，CCaaS 拒绝了。", todo: "让应用只用任务接口。如果不是应用自己调用的，请换一个 key。" },
+};
+export const refusalLabel = (code: string) => REFUSED[code]?.label ?? code;
+
 // ---------- tasks ----------
 
 export interface Task { app: string; id: string; calls: Run[]; start: number; end: number; busyMs: number; status: string; retried: number; blocked: boolean; sum: Sum }
@@ -77,8 +88,9 @@ function busy(calls: Run[]): number {
 }
 
 /**
- * The calls as tasks, the latest first. A task went wrong when the last call of one of its
- * request types did; a failure that a later call of the same type made up for is only counted.
+ * The calls as tasks, the latest first. Calls with the same callId are tries of one call; an
+ * application that gives none is taken to try again with the same request type. A task went
+ * wrong when the last try of one of its calls did; a failure made up for is only counted.
  */
 export function tasksOf(runs: Run[]): Task[] {
   const groups = new Map<string, Run[]>();
@@ -86,7 +98,7 @@ export function tasksOf(runs: Run[]): Task[] {
   return [...groups.values()].map((g): Task => {
     const calls = [...g].sort((a, b) => startOf(a) - startOf(b));
     const last = new Map<string, Run>();
-    for (const r of [...calls].sort((a, b) => endOf(a) - endOf(b))) last.set(r.request, r);
+    for (const r of [...calls].sort((a, b) => endOf(a) - endOf(b))) last.set(r.callId === undefined ? `type ${r.request}` : `call ${r.callId}`, r);
     const ends = [...last.values()];
     const wrong = ends.find((r) => isBad(r.outcome));
     const status = wrong?.outcome ?? ends.find((r) => r.outcome !== "completed")?.outcome ?? "completed";
@@ -105,7 +117,10 @@ export function taskStatus(t: Task): HTMLElement {
 
 export interface Issue {
   id: string; app: string; request?: string; level: "bad" | "warn"; open: boolean;
-  title: string; brief: string; since: number; last: number; runs: Run[]; why: string; todo: string; rule: string;
+  title: string; brief: string; since: number; last: number;
+  /** Said in place of "since", when the start is not known. */
+  time?: string;
+  runs: Run[]; why: string; todo: string; rule: string;
 }
 
 /** Severe: at least 3 tasks and 5% of the application's tasks of the last 24 hours. */
@@ -116,7 +131,7 @@ const tasksIn = (runs: Run[]) => new Set(runs.map((r) => r.trackId)).size;
  * What went wrong, one line for the same error of the same request type for as long as it
  * keeps coming: 24 hours without it close the line. A restart is over once a later call completed.
  */
-export function issuesOf(apps: Application[], runs: Run[]): Issue[] {
+export function issuesOf(apps: Application[], { runs, refusedLately }: Calls): Issue[] {
   const now = Date.now();
   const out: Issue[] = [];
   for (const app of apps) {
@@ -147,12 +162,19 @@ export function issuesOf(apps: Application[], runs: Run[]): Issue[] {
         }
       }
     }
-    const today = spentToday(runs, app.name);
+    for (const r of refusedLately) {
+      const known = REFUSED[r.code], last = Date.parse(r.lastAt);
+      if (r.application !== app.name || now - last >= DAY) continue;
+      out.push({ id: `${app.name}~refused~${r.code}`, app: app.name, level: known?.bad ? "bad" : "warn", open: true, since: last, last, time: `最近一次 ${when(last)}`, runs: [],
+        title: `${name}：${count(r.count)} 次调用被拒绝`, brief: refusalLabel(r.code), why: known?.why ?? `CCaaS 拒绝了这些调用（${r.code}）。`, todo: known?.todo ?? "让应用检查它的调用。",
+        rule: "24 小时内有调用被拒绝就报，来源地址没有登记报严重，其他报注意。次数从昨天算起。被拒绝的调用没有跑，不花钱，也没有任务记录。" });
+    }
+    const today = app.spentTodayUsd;
     if (app.dailyUsd && today >= app.dailyUsd * 0.8) {
       const full = today >= app.dailyUsd;
-      out.push({ id: `${app.name}~cap`, app: app.name, level: full ? "bad" : "warn", open: true, since: dayStart().getTime(), last: now, runs: [],
+      out.push({ id: `${app.name}~cap`, app: app.name, level: full ? "bad" : "warn", open: true, since: now, last: now, time: "今天", runs: [],
         title: `${name}：今天的花费${full ? "到了上限" : "快到上限"}`, brief: `今天已用 ${usd(today)}，每日上限 ${usd(app.dailyUsd)}`,
-        why: full ? "到了上限，CCaaS 会拒绝这个应用的新调用，直到明天。" : "到了上限以后，CCaaS 会拒绝这个应用的新调用，直到明天。",
+        why: full ? "到了上限，CCaaS 会拒绝这个应用的新调用，直到明天（按服务器的时间）。" : "到了上限以后，CCaaS 会拒绝这个应用的新调用，直到明天（按服务器的时间）。",
         todo: "用量正常就调高每日上限。不正常，就让应用查这些任务从哪里来。", rule: "当天花费超过每日上限的 80% 报注意，到了上限报严重。" });
     }
   }
