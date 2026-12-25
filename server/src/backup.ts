@@ -1,19 +1,25 @@
 // Backups of the data folder: credit balances and their ledger, the record of runs, the
-// applications, the tokens, and the tasks with their event logs. One archive per backup,
+// applications, the tokens, and the owner's own sessions. One archive per backup,
 // <backups>/ccaas-<auto|manual>-<time>.tar.gz, made while the server runs: the database
 // goes in as a consistent copy (snapshotDb), the other files as they are.
 //
-// Not in a backup: the server's log, the working folders and Claude Code's own record of
+// Not in a backup: the tasks of applications (what their users sent and got back belongs to
+// the application, which keeps its own copy), the server's log, the working folders and Claude Code's own record of
 // conversations (/spaces, /workspace, /home/node), and the Claude Code login.
 //
 // Automatic: once a day at CCAAS_BACKUP_HOUR, and at start when the newest is more than a
 // day and a half old. The newest CCAAS_BACKUP_KEEP automatic ones are kept, and as many made
-// by hand. Restoring: ./ccaas restore <name>, with the server stopped (see docs/DEPLOY.md).
+// by hand, those for MANUAL_DAYS days at most. Restoring: ./ccaas restore <name>, with the server stopped (see docs/DEPLOY.md).
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { config } from "./config.js";
 import { snapshotDb } from "./db.js";
+import { isTask } from "./privacy.js";
+import { listSessions } from "./store.js";
+
+/** How long a backup made by hand is kept. */
+export const MANUAL_DAYS = 30;
 
 export interface Backup { name: string; kind: "auto" | "manual"; createdAt: string; bytes: number }
 
@@ -69,12 +75,19 @@ async function make(kind: Backup["kind"]): Promise<Backup> {
   try {
     snapshotDb(join(work, "ccaas.db"));
     const tar = join(work, "backup.tar");
-    // Everything in the data folder but the live database files and the log, then the copy of the database.
-    const skip = ["./ccaas.db", "./ccaas.db-wal", "./ccaas.db-shm", "./logs"];
+    // Everything in the data folder but the live database files, the log and the sessions, then
+    // the sessions that are no application's, then the copy of the database. Sessions are named
+    // one by one, so that a task that starts meanwhile cannot slip in.
+    const skip = ["./ccaas.db", "./ccaas.db-wal", "./ccaas.db-shm", "./logs", "./sessions"];
     const inside = relative(config.dataDir, dir);
     if (inside && !inside.startsWith("..")) skip.push(`./${inside}`);
     // 1 from GNU tar: a file changed while it was read (an event log being written). The copy is still good.
     await run("tar", ["-cf", tar, ...skip.map((s) => `--exclude=${s}`), "-C", config.dataDir, "."], [0, 1]);
+    for (const s of listSessions().filter((x) => !isTask(x))) {
+      const folder = `./sessions/${s.id}`;
+      try { await run("tar", ["-rf", tar, "-C", config.dataDir, folder], [0, 1]); }
+      catch (err) { if (existsSync(join(config.dataDir, folder))) throw err; } // deleted meanwhile
+    }
     await run("tar", ["-rf", tar, "-C", work, "./ccaas.db"]);
     await run("gzip", ["-6", tar]);
     chmodSync(`${tar}.gz`, 0o600);
@@ -89,21 +102,24 @@ async function make(kind: Backup["kind"]): Promise<Backup> {
   return made;
 }
 
-/** Keeps the newest CCAAS_BACKUP_KEEP of each kind (at least one of those made by hand). */
+/** Keeps the newest CCAAS_BACKUP_KEEP of each kind (at least one of those made by hand), and none made by hand for longer than MANUAL_DAYS. */
 function prune(): void {
   const keep = { auto: config.backupKeep, manual: Math.max(1, config.backupKeep) };
   const seen = { auto: 0, manual: 0 };
+  const oldest = Date.now() - MANUAL_DAYS * 86_400_000;
   for (const b of listBackups()) {
-    if (++seen[b.kind] <= keep[b.kind]) continue;
-    try { rmSync(join(config.backupDir, b.name), { force: true }); console.log(`backup: removed ${b.name}, older than the newest ${keep[b.kind]}`); }
+    const tooOld = b.kind === "manual" && Date.parse(b.createdAt) < oldest;
+    if (++seen[b.kind] <= keep[b.kind] && !tooOld) continue;
+    try { rmSync(join(config.backupDir, b.name), { force: true }); console.log(`backup: removed ${b.name}, ${tooOld ? `older than ${MANUAL_DAYS} days` : `older than the newest ${keep[b.kind]}`}`); }
     catch (err) { console.error(`backup: could not remove ${b.name}:`, (err as Error).message); }
   }
 }
 
-/** The automatic backups: checked every hour, and once soon after start. */
+/** The automatic backups, and the age of those made by hand: checked every hour, and once soon after start. */
 export function startBackups(): void {
-  if (!config.backupKeep) return;
   const tick = () => {
+    prune();
+    if (!config.backupKeep) return;
     const newest = listBackups().find((b) => b.kind === "auto");
     const age = newest ? Date.now() - Date.parse(newest.createdAt) : Infinity;
     const now = new Date();

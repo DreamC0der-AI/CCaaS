@@ -149,13 +149,23 @@ try {
   check("and so does the server's log", /WARNING: requests come through a proxy/.test(inside("cat /data/logs/server.log")));
 
   section("Backup and restore");
-  await topUp("carol", 50);
+  await topUp("carol", 52);
+  r = await task({ userToken: "carol", trackId: "t-carol", text: "run:echo carols-secret" });
+  const carols = r.body.sessionId;
+  check("carol has a task with a reply", r.status === 200 && /carols-secret/.test(r.body.result), r.body);
+  const owners = (await call("POST", "/sessions", { body: { title: "the owner's own" } })).body.session?.id;
+  // Made by hand long ago: over the 30 days such a backup is kept.
+  inside("cp /etc/hostname /backups/ccaas-manual-2001-01-01T00-00-00Z.tar.gz");
+  const holds = (name) => inside(`tar -tzf /backups/${name}`);
   r = await call("POST", "/backups", { body: {} });
   check("POST /backups makes one", r.status === 201 && /^ccaas-manual-.*\.tar\.gz$/.test(r.body.backup?.name ?? "") && r.body.backup.bytes > 0, r.body);
   const backup = r.body.backup?.name;
   r = await call("GET", "/backups");
   check("GET /backups lists it", (r.body.backups ?? []).some((b) => b.name === backup), r.body);
   check("it holds the database and the applications", /\.\/ccaas\.db/.test(inside(`tar -tzf /backups/${backup}`)) && /applications\.json/.test(inside(`tar -tzf /backups/${backup}`)), inside(`tar -tzf /backups/${backup} | head -20`));
+  check("it holds the owner's own session, and no task of an application", holds(backup).includes(owners) && !holds(backup).includes(carols), holds(backup));
+  check("nothing of what carol was told is in it", inside(`tar -xzOf /backups/${backup} | grep -c carols-secret || true`).trim() === "0");
+  check("the backup made by hand over 30 days ago is removed", !(r.body.backups ?? []).some((b) => b.name.includes("2001-01-01")), r.body.backups);
   r = await call("GET", "/backups", { token: key });
   check("an application's key cannot list backups: 403", r.status === 403, r);
   await topUp("carol", 25);
@@ -171,6 +181,12 @@ try {
   check("carol has 50 again, as in the backup", (await quota("carol")).balance === 50, await quota("carol"));
   r = await call("GET", "/backups");
   check("what was there before the restore is kept as a backup", (r.body.backups ?? []).filter((b) => b.kind === "manual").length >= 2, r.body.backups);
+  const kept = (r.body.backups ?? []).find((b) => b.kind === "manual" && b.name !== backup)?.name;
+  check("that one too holds the owner's session and no task of an application", holds(kept).includes(owners) && !holds(kept).includes(carols), holds(kept));
+  check("after the restore the owner's session is there, carol's task is not", (await call("GET", `/sessions/${owners}`)).status === 200 && (await call("GET", "/tasks/t-carol", { token: key })).status === 404);
+  r = await task({ userToken: "carol", trackId: "t-carol", text: "how many prompts before this one?" });
+  check("carol's next request starts a new conversation", r.status === 200 && r.body.conversation === "new" && r.body.result === "0", r.body);
+  await topUp("carol", 2);
   try { sh(`${dc} run --rm --no-deps -T -u ccaas --entrypoint /opt/ccaas/restore.sh ccaas ccaas-manual-1999-01-01T00-00-00Z.tar.gz`); check("a backup that is not there is refused", false); }
   catch (err) { check("a backup that is not there is refused", /there is no backup/.test(String(err.stderr)), String(err.stderr)); }
 

@@ -82,6 +82,14 @@ export async function sweepIdle(now = Date.now()): Promise<number> {
   return old.length;
 }
 
+/**
+ * Empties the spaces of an application's end users that have no task any more: after a
+ * restore, whose backup holds no tasks of applications, their files are still there.
+ */
+export async function sweepSpaces(tokenId: string): Promise<void> {
+  for (const space of endUserSpacesOf(tokenId)) await retireIfUnused(space);
+}
+
 /** Removes what Claude Code still keeps of sessions deleted before deleting removed it. */
 export async function sweepOrphans(spaces: Space[]): Promise<number> {
   const known = listSessions().map((s) => s.id);

@@ -206,7 +206,7 @@ case "${1:-help}" in
     if [ "${3:-}" = remove ]; then api DELETE "/applications/$2/topup-key"; else api POST "/applications/$2/topup-key" "{}"; fi
     ;;
   backup)
-    # A backup of the data folder now (credit and its ledger, runs, applications, tokens, tasks).
+    # A backup of the data folder now (credit and its ledger, runs, applications, tokens; no tasks).
     need_docker; api POST /backups ;;
   backups)
     need_docker; api GET /backups ;;
@@ -217,7 +217,7 @@ case "${1:-help}" in
     if ! printf '%s' "${2:-}" | grep -Eq '^ccaas-(auto|manual)-[0-9TZ-]+\.tar\.gz$'; then
       echo "Usage: ./ccaas restore <name>   (a name from ./ccaas backups)" >&2; exit 1
     fi
-    printf 'This replaces what CCaaS holds now (credit, ledger, applications, tokens, tasks) with %s. Go on? [y/N] ' "$2"
+    printf 'This replaces what CCaaS holds now (credit, ledger, applications, tokens) with %s. The tasks of applications are in no backup: they will be gone. Go on? [y/N] ' "$2"
     read -r answer
     case "$answer" in y|Y|yes) ;; *) echo "Nothing changed."; exit 1 ;; esac
     dc stop ccaas

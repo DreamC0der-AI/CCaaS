@@ -10,7 +10,7 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, rotateClientToken, setClientTokenSecret,
 } from "./auth.js";
 import { BackupError, listBackups, makeBackup, startBackups } from "./backup.js";
-import { purgeSession, purgeSpace, sweepIdle, sweepOrphans } from "./cleanup.js";
+import { purgeSession, purgeSpace, sweepIdle, sweepOrphans, sweepSpaces } from "./cleanup.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { outcomeOf } from "./outcomes.js";
 import { applicationsWithRecords, costSince, forgetApplication, ledgerTotals, useByUser } from "./db.js";
@@ -20,6 +20,7 @@ import { inputProblem } from "./format.js";
 import { credentialKind, gatewayEnv, gatewayOnSocket, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, priceOf, resetPrice, setPrice } from "./prices.js";
+import { closedToOwner, forOwner, ownersTrial, withoutContent } from "./privacy.js";
 import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkDomainsForPublicUse, checkedName, filterWarnings, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
@@ -45,7 +46,7 @@ import {
   sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.4.3";
+const VERSION = "0.5.0";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
 
@@ -161,15 +162,15 @@ const checkedPrompt = (v: unknown): string | undefined => {
   return text || undefined;
 };
 
-/** A user token: the id an application gives one of its own end users. Letters, digits and . _ : @ - , up to 200. */
+/** A user token: the id an application gives one of its own end users. Letters, digits and . _ : - , up to 200: no @, so that an email address is never one. */
 const checkedUserToken = (v: unknown): string => {
-  if (typeof v !== "string" || !/^[\w.:@-]{1,200}$/.test(v)) throw new HttpError(400, "userToken is required: the application's id for the end user, 1 to 200 letters, digits or . _ : @ -", "invalid_user_token");
+  if (typeof v !== "string" || !/^[\w.:-]{1,200}$/.test(v)) throw new HttpError(400, "userToken is required: the application's id for the end user, 1 to 200 letters, digits or . _ : - (no email address)", "invalid_user_token");
   return v;
 };
 
-/** A track-id: the caller's own name for a task. Letters, digits and . _ : @ - , up to 200. */
+/** A track-id: the caller's own name for a task. Letters, digits and . _ : - , up to 200: no @, so that an email address is never one. */
 const checkedTrackId = (v: unknown): string => {
-  if (typeof v !== "string" || !/^[\w.:@-]{1,200}$/.test(v)) throw new HttpError(400, "trackId is required: 1 to 200 letters, digits or . _ : @ -", "invalid_track_id");
+  if (typeof v !== "string" || !/^[\w.:-]{1,200}$/.test(v)) throw new HttpError(400, "trackId is required: 1 to 200 letters, digits or . _ : - (no email address)", "invalid_track_id");
   return v;
 };
 
@@ -393,6 +394,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   const by = { id: who.id, name: who.name };
   /** A client token sees and reaches the sessions of its own space; the owner all of them. */
   const visible = (s: SessionMeta) => who.kind === "owner" || clientOf(s) === who.id;
+
+  /** A session as this caller may see it: the owner's login sees an application's task without its content (privacy.ts). */
+  const seen = (s: SessionMeta) => (who.kind === "owner" ? forOwner(s) : s);
 
   /** The application this caller's token is the key of. Such a caller sends tasks and reads what they made, nothing else. */
   const keyOf = who.kind === "client" ? applicationOfToken(who.id) : undefined;
@@ -719,12 +723,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const shown = of === null ? visible : (m: SessionMeta) => visible(m) && (of === "" ? !m.application : m.application === of);
     const page = pageSessions(intParam(url, "limit", 100, 1, 500), url.searchParams.get("cursor") || undefined, shown);
     if (!page) throw new HttpError(400, "cursor is not one this server gave out", "invalid_cursor");
-    return json(res, 200, page);
+    return json(res, 200, { ...page, sessions: page.sessions.map(seen) });
   }
 
   // Every tool approval that is waiting for an answer, over all sessions.
   if (route === "GET /permissions") {
-    return json(res, 200, { permissions: openPermissions().filter((p) => { const s = getSession(p.sessionId); return s !== undefined && visible(s); }) });
+    return json(res, 200, { permissions: openPermissions().filter((p) => { const s = getSession(p.sessionId); return s !== undefined && visible(s) && !(who.kind === "owner" && closedToOwner(s)); }) });
   }
 
   if (route === "POST /sessions") {
@@ -773,8 +777,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         trackId: s.trackId, application: s.application ?? null, request: s.request ?? null, userToken: s.userToken ?? null,
         sessionId: s.id, status: s.status, turns: s.turns, queued: s.pending ?? 0, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
         totalCostUsd: s.totalCostUsd,
-        // The last finished request of this track-id.
-        last,
+        // The last finished request of this track-id; for the owner's login without the reply.
+        last: who.kind === "owner" && closedToOwner(s) ? withoutContent(last) : last,
       };
     };
 
@@ -840,6 +844,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (session?.userToken !== undefined && session.userToken !== userToken) {
         throw new HttpError(409, `the track-id ${trackId} belongs to another end user of ${app.name}; use a track-id of this user's own`, "track_id_taken");
       }
+      // Nor does the owner's login go on with an application's task (it would read the user's
+      // conversation in the reply), or the application with one the owner's login tried.
+      if (session && (session.createdBy?.id === "owner") !== (who.kind === "owner")) {
+        throw new HttpError(409, who.kind === "owner" ? `the track-id ${trackId} is a task of ${app.name} itself; use another one to try a request` : `the track-id ${trackId} was used by the owner's login to try a request; use another one`, "track_id_taken");
+      }
       // Requests of applications are for end users, and a subscription login is for the owner's own use.
       if (!config.testMode && credentialKind() === "subscription") {
         throw new HttpError(503, "CCaaS runs on a Claude subscription login, which is not for end users: set ANTHROPIC_API_KEY, or switch test mode on (CCAAS_TEST_MODE=1) for trying it yourself", "api_key_required");
@@ -870,7 +879,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         created = !session;
         if (!session) {
           // Each end user has a space of their own: an operating-system user, a home and a workspace.
-          const space = endUserSpace(app.tokenId, userToken);
+          // What the owner's login tries runs in another one, out of reach of the user's files.
+          const space = endUserSpace(app.tokenId, who.kind === "owner" ? ownersTrial(userToken) : userToken);
           session = createSession({
             title: title ?? trackId, ...settings, createdBy: by,
             space: separated() ? space.id : app.tokenId, client: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
@@ -1022,7 +1032,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const space = spaceOfSession(session);
     const sub = `${method} ${parts.slice(3).join("/")}`;
 
-    if (sub === "GET ") return json(res, 200, { session });
+    // The owner's login sees that an application's task is there, and may stop or delete it. Nothing else.
+    if (who.kind === "owner" && closedToOwner(session) && !["GET ", "DELETE ", "POST interrupt"].includes(sub)) {
+      throw new HttpError(403, "this is a task of an application: what was said in it, and its files, are read with the application's own key only", "content_private");
+    }
+
+    if (sub === "GET ") return json(res, 200, { session: seen(session) });
 
     if (sub === "PATCH ") {
       // Any of the settings below. They apply from the next turn.
@@ -1220,6 +1235,7 @@ for (const { meta, running, waiting } of cutShort) {
 const cleanup = async () => {
   try {
     await sweepIdle();
+    for (const a of listApplications()) await sweepSpaces(a.tokenId);
     await sweepOrphans([ownerSpace(), ...(separated() ? listApplications().map((a) => spaceOf({ kind: "client", id: a.tokenId })) : [])]);
   } catch (err) { console.error("cleanup failed:", err); }
 };

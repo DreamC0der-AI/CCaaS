@@ -8,7 +8,8 @@
 #   docker compose start ccaas
 #
 # What /data holds now is first kept as a backup of its own (ccaas-manual-<time>), so a
-# restore can be undone by restoring that one. The server's log stays as it is.
+# restore can be undone by restoring that one. Like every backup it leaves out the tasks of
+# applications: what their users sent and got back. The server's log stays as it is.
 set -eu
 # The image's working folder (/workspace) is closed to the server's user.
 cd /data
@@ -25,7 +26,14 @@ if ! tar -tzf "$file" ./ccaas.db >/dev/null 2>&1; then echo "the backup $name ho
 stamp=$(date -u +%Y-%m-%dT%H-%M-%SZ)
 before="/backups/ccaas-manual-$stamp.tar.gz"
 echo "Keeping what /data holds now as $(basename "$before")"
-tar -czf "$before.tmp" --exclude=./logs -C /data .
+skip=$(mktemp)
+for dir in /data/sessions/*/; do
+  [ -d "$dir" ] || continue
+  # An application's task has "application" or "trackId" in its record; without a readable record it is left out too.
+  if [ ! -r "$dir/meta.json" ] || grep -Eq '"(application|trackId)"[[:space:]]*:' "$dir/meta.json"; then echo "./sessions/$(basename "$dir")" >> "$skip"; fi
+done
+tar -czf "$before.tmp" --exclude=./logs --exclude-from="$skip" -C /data .
+rm -f "$skip"
 chmod 600 "$before.tmp"
 mv "$before.tmp" "$before"
 

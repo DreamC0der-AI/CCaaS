@@ -141,8 +141,10 @@ minute. Requests are not signed.
 and deletes only the sessions it created. Any other session, the owner's or another
 client's, is answered `404 session_not_found`, as if it did not exist. `GET /sessions`,
 `GET /permissions` and `GET /usage` show a client its own sessions, approvals and turns.
-The owner sees and reaches everything, and can prompt a client's session; that turn
-still runs in the client's space. A session carries `space`: the id of the client token
+The owner sees and reaches everything of a client that is not an application, and can
+prompt its session; that turn still runs in the client's space. Of an application's tasks
+the owner sees only that they exist: see
+[What the owner sees of an application's tasks](#what-the-owner-sees-of-an-applications-tasks). A session carries `space`: the id of the client token
 it belongs to, absent for the owner's.
 
 **A space of its own on the machine.** In the Docker image each client token has an
@@ -700,10 +702,15 @@ Programs that are not browsers send no `Origin` and are not affected by any of t
 ## Backups
 
 The owner's login only. A backup is one archive of the data folder: credit and its
-ledger, the record of runs, the applications, the tokens and the tasks with their event
-logs. Working folders, Claude Code's own record of conversations and the Claude Code
+ledger, the record of runs, the applications, the tokens and the owner's own sessions. The
+tasks of applications (what their users sent and got back), working folders, Claude Code's own record of conversations and the Claude Code
 login are not in it. One is made every day at `CCAAS_BACKUP_HOUR` (3, the server's time
-zone) and the newest `CCAAS_BACKUP_KEEP` (7) are kept, in `/backups` in the image.
+zone) and the newest `CCAAS_BACKUP_KEEP` (7) are kept, in `/backups` in the image. Of those made
+by hand as many are kept, each for 30 days at most.
+
+After a restore the applications' tasks are gone: a result nobody had read yet is lost, and
+a track-id used again starts a new conversation. An application keeps its own copy of what
+it wants to show later.
 
 | Call | Result |
 | --- | --- |
@@ -934,7 +941,7 @@ its application's key and names one of the application's requests.
 {
   "request": "chat",             // required: one of the application's requests
   "userToken": "u-48213",           // required: the application's id for the end user; their quota is charged
-  "trackId": "chat-2026-000123",   // required: 1 to 200 letters, digits or . _ : @ -
+  "trackId": "chat-2026-000123",   // required: 1 to 200 letters, digits or . _ : -
   "text": "…",                      // a question or instruction in words
   "input":{"message":"Hello"},  // or a request in a fixed format: any JSON
   "model": "claude-haiku-5-5",      // optional: if given, it must be the request's own model
@@ -961,11 +968,11 @@ task exists:
 | `400 model_fixed` | `model` is given and is not the request's model: a request always runs on its own model |
 | `501 no_backend` | no backend serves the model yet |
 | `400 set_by_registry` | the call carries `systemPrompt` or `permissionMode`: those are the registered request's, not the caller's |
-| `400 invalid_track_id` | `trackId` (or the `X-Track-Id` header) is missing: 1 to 200 letters, digits or `. _ : @ -` |
+| `400 invalid_track_id` | `trackId` (or the `X-Track-Id` header) is missing: 1 to 200 letters, digits or `. _ : -`. An email address is refused |
 | `413 too_large` | `input` is over 500,000 characters as JSON |
 | `400 invalid_input` | the request has a [format](#the-format-of-a-request) and `input` is missing or does not fit it, or it carries `text` where the request takes none |
 | `400 invalid_request` | neither `text` nor `input`, or `fresh` is not `true` or `false` |
-| `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : @ -` |
+| `400 invalid_user_token` | `userToken` is missing: 1 to 200 letters, digits or `. _ : -`. An email address is refused |
 | `409 track_id_taken` | the track-id exists and belongs to another end user of the application (see "Whose track-id" below) |
 | `503 api_key_required` | CCaaS runs on a Claude subscription login and test mode is off (see "The Claude credential" below) |
 | `503 sandbox_unavailable` | the sandbox for runs of applications cannot start on this machine; `GET /status` says why |
@@ -1102,17 +1109,35 @@ the answer came, read the task before sending again:
 A waiting call whose caller goes away while it waits for a place is dropped, so the
 last case happens; once a request has started, it runs to its end.
 
+### What the owner sees of an application's tasks
+
+The owner's login runs the service; what the users of an application send and get back is
+the application's. Of a task the application sent, the owner's login gets:
+
+- from `GET /tasks`, `GET /tasks/:trackId`, `GET /sessions` and `GET /sessions/:id`: the
+  track-id, the request, the user token, when, how many turns, the cost, and in `last` how
+  it ended, its `code`, what it was charged and what the sandbox blocked. Not `result`,
+  `error` or `files`, and the track-id in place of a `title`;
+- `DELETE` of the task or session, and `POST /sessions/:id/interrupt`;
+- `403 content_private` for everything else: events, files, messages, approvals, git and
+  changing the session's settings.
+
+A request the owner tries itself (`POST /tasks` with `application`) is the owner's to
+read. It needs a track-id of its own and runs in a space of its own, not the user's.
+
+This keeps content out of the owner's way; it does not lock out whoever administers the
+machine, who can open the data folder or give an application a new key.
+
 **What CCaaS keeps, and for how long.** For people whose data an application sends:
 
 - **The task**: the `input` and `text` of every request, Claude's replies and every step
-  of the run, in the task's event log, which the owner can read in the console; the
+  of the run, in the task's event log, which only the application's own key can read; the
   working folder with the files the runs wrote; Claude Code's own record of the
   conversation. All of it is deleted by `DELETE /tasks/:trackId` (or
   `DELETE /tasks?userToken=` for all of a user's), or when nobody has used the task for
   `CCAAS_IDLE_DAYS` (30).
-- **Backups** hold the event logs, not the working folders. One is made each night and
-  the newest `CCAAS_BACKUP_KEEP` (7) are kept, so a deleted task is in backups for up to
-  about a week more. Backups the owner makes by hand stay until the owner removes them.
+- **Backups** hold no task of an application, so a deleted task is in none of them.
+  Backups made before 0.5.0 do: remove those you do not need.
 - **Records kept for the accounts**: the ledger and the record of runs keep the user
   token, track-id, request, outcome, credit and cost of each run, not what was said.
   They stay when tasks are deleted, until the owner removes an application's records
@@ -1459,6 +1484,26 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**0.5.0** (API `v1`)
+
+- **What an application's users send and get back stays with the application.** Only the
+  application's own key reads the text, the replies, the steps and the files of its
+  tasks. The owner's login still lists the tasks, with how they ended and what they cost,
+  and may stop or delete them; everything else about them is `403 content_private`, and
+  `last` comes without `result`, `error` and `files`. `GET /permissions` leaves them out.
+- **The owner's login cannot go on with a user's task** (`409 track_id_taken`). It can still
+  try a request under a track-id of its own; that run has a space of its own too.
+- **The console has no Sessions tab in an application.** The System page still shows the
+  sessions that belong to none.
+- **Backups hold no task of an application**, and one made by hand is kept for 30 days at
+  most. After a restore, results not read yet are gone and conversations start anew.
+- **No `@` in a user token or a track-id**, so that an email address is never one:
+  `400 invalid_user_token`, `400 invalid_track_id`.
+- **Runs start with bubblewrap 0.12 too**, which an image built since December 2026 has.
+  Before, they ended with "Can't mkdir parents for /run/ccaas/gateway.sock".
+
+An application needs no change unless its user tokens or track-ids have an `@`.
 
 **0.4.3** (API `v1`)
 
