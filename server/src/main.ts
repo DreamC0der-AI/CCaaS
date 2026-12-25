@@ -1243,7 +1243,7 @@ const cleanup = async () => {
     await sweepOrphans([ownerSpace(), ...(separated() ? listApplications().map((a) => spaceOf({ kind: "client", id: a.tokenId })) : [])]);
   } catch (err) { console.error("cleanup failed:", err); }
 };
-await cleanAfterRestore(listApplications().map((a) => a.tokenId));
+await cleanAfterRestore();
 void cleanup();
 startBackups();
 setInterval(() => void cleanup(), 86_400_000).unref();

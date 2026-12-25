@@ -9,7 +9,7 @@
 // Without a separate user for Claude Code (a development run) there is one space for all.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.js";
 
@@ -101,11 +101,20 @@ export function endUserSpace(tokenId: string, userToken: string): Space {
   return clientSpace(endUserSpaceId(tokenId, userToken), true)!;
 }
 
+/** Whether there is a list of who has which user. Without one, folders that are there belong to nobody known. */
+export const hasSpaceList = (): boolean => existsSync(file());
+
+/** Forgets which user each end user has, so that their folders become strays (takeStraySpaces). */
+export function forgetEndUsers(): void {
+  const a = load();
+  for (const id of Object.keys(a.users)) if (endUserOf(id)) delete a.users[id];
+  save(a);
+}
+
 /**
- * After a restore the list of users is older than the folders: a folder may hold the files of
- * someone the list does not know, and its user would be given to somebody else. Takes those
- * users out of circulation and returns their spaces, to be emptied and then given back
- * (returnUser).
+ * The folders whose user the list gives to nobody, as after a restore, whose list is older
+ * than the folders. Their users are taken out of circulation: a new user must not find what
+ * somebody else left. Once a folder is empty its user is given back with returnUser.
  */
 export function takeStraySpaces(): Space[] {
   if (!separated()) return [];
@@ -121,6 +130,7 @@ export function takeStraySpaces(): Space[] {
     return { id: `stray/${uid}`, user: `c${uid}`, home: join(base, "home"), workspaceRoot: join(base, "work"), tmp: join(base, "tmp") };
   });
 }
+
 /** Gives the user of an emptied stray space back. */
 export function returnUser(space: Space): void {
   const a = load();

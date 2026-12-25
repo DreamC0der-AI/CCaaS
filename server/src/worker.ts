@@ -162,7 +162,14 @@ const ops: Record<string, (a: Args, req: IncomingMessage, res: ServerResponse) =
     const base = dirname(dirs[0]!);
     if (dirs.some((d) => !d || dirname(d) !== base) || base === "/" || !/^c\d+$/.test(basename(base))) throw new FileError(400, "this is not a client space");
     let removed = 0;
-    for (const dir of dirs) for (const f of entries(dir)) { await rm(join(dir, f), { recursive: true, force: true }); removed++; }
+    // Its user may go to somebody else next, so what cannot be listed or removed is an error, not an empty folder.
+    for (const dir of dirs) {
+      let names: string[];
+      try { chmodSync(dir, 0o700); names = readdirSync(dir); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") continue; throw err; }
+      for (const f of names) { await rm(join(dir, f), { recursive: true, force: true }); removed++; }
+      if (readdirSync(dir).length) throw new FileError(500, "the space could not be emptied");
+    }
     return { removed };
   },
 };

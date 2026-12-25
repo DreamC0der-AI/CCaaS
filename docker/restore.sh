@@ -38,8 +38,12 @@ chmod 600 "$before.tmp"
 mv "$before.tmp" "$before"
 
 echo "Restoring $name"
-find /data -mindepth 1 -maxdepth 1 ! -name logs -exec rm -rf {} +
-tar -xzf "$file" -C /data
-# The server empties the folders of end users this backup does not know before it takes requests.
+# The mark goes first, so that a restore cut short leaves it too: at its next start the server
+# empties the folders of end users before it takes requests (cleanup.ts). From here on a
+# failure is exit code 3: /data is not whole.
 touch /data/.restored
+trap 'exit 3' EXIT
+find /data -mindepth 1 -maxdepth 1 ! -name logs ! -name .restored -exec rm -rf {} +
+tar -xzf "$file" -C /data
+trap - EXIT
 echo "Done. Start the server again; to undo, restore $(basename "$before")."

@@ -8,9 +8,10 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.js";
+import { isTask } from "./privacy.js";
 import { isRunningIn, killTurn } from "./runner.js";
 import { claudeIdsOf, clientOf, deleteSession, listSessions, ownFolder, type SessionMeta } from "./store.js";
-import { endUserOf, endUserSpacesOf, releaseSpace, returnUser, type Space, spaceOfSession, takeStraySpaces } from "./spaces.js";
+import { endUserOf, endUserSpacesOf, forgetEndUsers, hasSpaceList, releaseSpace, returnUser, type Space, spaceOfSession, takeStraySpaces } from "./spaces.js";
 import { removeConversations, removeFolder, removeOrphanProjects, removePrompt, stopWorker, wipeSpace } from "./workspace.js";
 
 const complain = (what: string) => (err: unknown) => console.error(`${what}:`, (err as Error)?.message ?? err);
@@ -93,13 +94,19 @@ export async function sweepSpaces(tokenId: string): Promise<void> {
 }
 
 /**
- * The first start after a restore (docker/restore.sh leaves the mark): what end users left in
- * their folders goes before any request is taken, so that nobody is given another's files.
+ * The first start after a restore (docker/restore.sh leaves the mark), before any request is
+ * taken. The restored list of who has which user may be older than the folders, so no end
+ * user keeps a folder: a backup from before 0.5.0 may still hold tasks of applications, which
+ * go, and every end user's folder is emptied. One that cannot be emptied stays out of use.
  */
-export async function cleanAfterRestore(tokenIds: string[]): Promise<void> {
+export async function cleanAfterRestore(): Promise<void> {
   const mark = join(config.dataDir, ".restored");
-  if (!existsSync(mark)) return;
-  for (const id of tokenIds) await sweepSpaces(id);
+  const restored = existsSync(mark);
+  if (!restored && hasSpaceList()) return;
+  if (restored) {
+    for (const s of listSessions().filter(isTask)) deleteSession(s.id);
+    forgetEndUsers();
+  }
   let emptied = 0;
   for (const space of takeStraySpaces()) {
     try { await wipeSpace(space); returnUser(space); emptied++; }
@@ -107,7 +114,7 @@ export async function cleanAfterRestore(tokenIds: string[]): Promise<void> {
     stopWorker(space.id);
   }
   rmSync(mark, { force: true });
-  console.log(`after a restore: emptied ${emptied} folder${emptied === 1 ? "" : "s"} of users the backup does not know`);
+  if (restored) console.log(`after a restore: emptied ${emptied} folder${emptied === 1 ? "" : "s"} of end users`);
 }
 
 /** Removes what Claude Code still keeps of sessions deleted before deleting removed it. */

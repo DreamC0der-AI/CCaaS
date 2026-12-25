@@ -173,6 +173,11 @@ try {
   r = await task({ userToken: "erin", trackId: "t-erin", text: "run:echo erins-secret > ~/note.txt; id -u" });
   const erinUid = /\d{5}/.exec(r.body.result ?? "")?.[0];
   check("erin has a user of her own", r.status === 200 && Boolean(erinUid), r.body);
+  // Another whose folder cannot be emptied: a locked folder inside it.
+  await topUp("ivan", 10);
+  r = await task({ userToken: "ivan", trackId: "t-ivan", text: "run:mkdir ~/locked && echo ivans-secret > ~/locked/x && chmod 000 ~/locked; id -u" });
+  const ivanUid = /\d{5}/.exec(r.body.result ?? "")?.[0];
+  check("ivan has a user of his own", r.status === 200 && Boolean(ivanUid) && ivanUid !== erinUid, r.body);
   await topUp("carol", 25);
   check("carol has 75 now", (await quota("carol")).balance === 75);
   let out = "";
@@ -186,7 +191,11 @@ try {
   check("carol has 50 again, as in the backup", (await quota("carol")).balance === 50, await quota("carol"));
   r = await call("GET", "/backups");
   check("what was there before the restore is kept as a backup", (r.body.backups ?? []).filter((b) => b.kind === "manual").length >= 2, r.body.backups);
-  check("the files erin left after the backup are gone, and her user is free again", inside("ls /data/.restored 2>&1 || true").includes("No such file") && /after a restore: emptied [1-9]/.test(inside("cat /data/logs/server.log")));
+  const log = inside("cat /data/logs/server.log");
+  const list = JSON.parse(inside("cat /data/spaces.json"));
+  check("after the restore the folders of end users were emptied, and the mark is gone", /after a restore: emptied [1-9]/.test(log) && inside("ls /data/.restored 2>&1 || true").includes("No such file"), log.slice(-600));
+  check("erin's emptied folder may be used again", list.free.includes(Number(erinUid)), list);
+  check("ivan's, which could not be emptied, stays out of use", log.includes(`could not empty c${ivanUid}, which stays out of use`) && !list.free.includes(Number(ivanUid)) && list.next > Number(ivanUid), list);
   const kept = (r.body.backups ?? []).find((b) => b.kind === "manual" && b.name !== backup)?.name;
   check("that one too holds the owner's session and no task of an application", holds(kept).includes(owners) && !holds(kept).includes(carols), holds(kept));
   check("after the restore the owner's session is there, carol's task is not", (await call("GET", `/sessions/${owners}`)).status === 200 && (await call("GET", "/tasks/t-carol", { token: key })).status === 404);
@@ -196,7 +205,7 @@ try {
   for (const user of ["frank", "grace", "heidi"]) {
     await topUp(user, 10);
     r = await task({ userToken: user, trackId: `t-${user}`, text: "run:id -u; cat ~/note.txt 2>&1" });
-    check(`${user}, new after the restore, finds nobody's files`, r.status === 200 && !/erins-secret/.test(r.body.result), r.body.result ?? r.body);
+    check(`${user}, new after the restore, finds nobody's files`, r.status === 200 && !r.body.result.includes(ivanUid) && !/erins-secret/.test(r.body.result), r.body.result ?? r.body);
   }
   try { sh(`${dc} run --rm --no-deps -T -u ccaas --entrypoint /opt/ccaas/restore.sh ccaas ccaas-manual-1999-01-01T00-00-00Z.tar.gz`); check("a backup that is not there is refused", false); }
   catch (err) { check("a backup that is not there is refused", /there is no backup/.test(String(err.stderr)), String(err.stderr)); }

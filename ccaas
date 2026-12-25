@@ -223,6 +223,10 @@ case "${1:-help}" in
     dc stop ccaas
     status=0
     dc run --rm --no-deps -T -u ccaas --entrypoint /opt/ccaas/restore.sh ccaas "$2" || status=$?
+    if [ "$status" = 3 ]; then
+      echo "The restore was cut short and CCaaS stays stopped. Run ./ccaas restore again, with $2 or with the copy made just now." >&2
+      exit 3
+    fi
     dc start ccaas
     exit $status
     ;;
