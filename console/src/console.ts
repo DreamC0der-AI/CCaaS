@@ -1,19 +1,20 @@
-// The CCaaS console: the owner's page. At the CCaaS level it shows what the service used
-// in tokens and what that costs, the applications as the way in, and the system. Every
-// working view (requests, users, credit, runs, settings) is inside one application.
-// It uses the HTTP API only. This file is the frame: login, the sidebar, and which page
-// an address leads to.
-import { sessionPage } from "./pages/sessions.js";
-import { api, type Application, get, health, whenLoggedOut } from "./api.js";
-import { at, place } from "./router.js";
-import { $, chip, h, icon, link } from "./ui.js";
-import { appPage } from "./pages/app.js";
+// The CCaaS console: the owner's page. It manages applications and finds exceptions: which
+// application, which request type, which TaskId, how many tokens and dollars. What a task
+// was for, for whom, and what was said in it is the application's business and not here.
+// It uses the HTTP API only. This file is the frame: login, the menu, and which page an
+// address leads to.
+import { api, type Application, get, health as serverHealth, whenLoggedOut } from "./api.js";
+import { forgetCalls, health, type Issue, issuesOf, recentCalls } from "./data.js";
+import { appPage, taskPage } from "./pages/app.js";
+import { costPage } from "./pages/cost.js";
 import { homePage, newAppPage } from "./pages/home.js";
+import { issuePage, issuesPage } from "./pages/issues.js";
 import { requestPage } from "./pages/request.js";
-import { runsPage } from "./pages/runs.js";
+import { sessionPage } from "./pages/sessions.js";
 import { settingsPage } from "./pages/settings.js";
 import { systemPage } from "./pages/system.js";
-import { ledgerPage, userPage, usersPage } from "./pages/users.js";
+import { at, place } from "./router.js";
+import { $, chip, h, icon, link, notice } from "./ui.js";
 
 // Elements written in index.html name their icon in data-icon.
 for (const n of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -28,7 +29,7 @@ function showLogin(): void {
   $("login").hidden = false;
   $<HTMLInputElement>("login-token").focus();
   // Email-link login is offered when the server has it switched on.
-  void health().then((s) => {
+  void serverHealth().then((s) => {
     $("login-email-box").hidden = !s.emailLogin;
     if (s.emailLogin) $<HTMLInputElement>("login-email").focus();
   }).catch(() => {});
@@ -40,7 +41,7 @@ $("login-email-send").addEventListener("click", async () => {
   if (!email) return;
   const note = $("login-email-note");
   await api("POST", "/login/email", { email }).catch(() => {});
-  note.textContent = "If this is the owner's address, a login link is on its way. It works once and expires in 15 minutes.";
+  note.textContent = "如果这是管理员的邮箱，登录链接已经发出，只能用一次，15 分钟内有效。";
   note.hidden = false;
 });
 
@@ -71,102 +72,92 @@ $("login-form").addEventListener("submit", async (e) => {
   }
 });
 
-// ---------- the sidebar ----------
+// ---------- the menu ----------
 
 let claude: { installed?: boolean; loggedIn?: boolean } = {};
 let version = "";
-/** Test mode (CCAAS_TEST_MODE=1): applications may run on a subscription login. Marked in the sidebar. */
+/** Test mode (CCAAS_TEST_MODE=1): applications may run on a subscription login. Marked in the menu. */
 let testMode = false;
 
-function sidebar(apps: Application[], inApp: Application | undefined, tab: string): void {
-  const item = (to: string, text: Node | string, on: boolean, cls = "") => { const a = link(to, text, `nav${on ? " on" : ""}${cls ? ` ${cls}` : ""}`); if (on) a.setAttribute("aria-current", "page"); return a; };
-  const dot = (on: boolean) => { const d = h("span", `dot${on ? " on" : ""}`); d.title = on ? "On" : "Off"; return d; };
+/** The menu is the same on every page. `on`: the entry of this page, an application's as "app:<name>". */
+function menu(apps: Application[], issues: Issue[], on: string): void {
+  const item = (key: string, to: string, ...content: (Node | string | null)[]) => {
+    const a = link(to, h("span", null, ...content), `nav${key === on ? " on" : ""}`);
+    if (key === on) a.setAttribute("aria-current", "page");
+    return a;
+  };
+  const open = issues.filter((i) => i.open).length;
   const nav = $("side-nav");
-  if (inApp) {
-    // Inside an application the sidebar is that application's, and leads back to CCaaS.
-    nav.setAttribute("aria-label", `Application ${inApp.name}`);
-    nav.replaceChildren(
-      item(at.home(), h("span", "navline", icon("back"), "CCaaS"), false, "quiet"),
-      h("div", "side-app",
-        h("div", "side-app-name", dot(inApp.enabled), h("span", "side-app-text", inApp.name)),
-        inApp.title ? Object.assign(h("div", "side-app-line", inApp.title), { title: inApp.title }) : null,
-        h("div", "side-app-line", `counts in $${inApp.name}`)),
-      item(at.app(inApp.name), "Overview", tab === "overview"),
-      item(at.users(inApp.name), "Users", tab === "users"),
-      item(at.runs(inApp.name), "Runs", tab === "runs"),
-      item(at.settings(inApp.name), "Settings", tab === "settings"),
-    );
-  } else {
-    nav.setAttribute("aria-label", "CCaaS");
-    nav.replaceChildren(
-      item(at.home(), "Tokens and price", tab === "home"),
-      item(at.system(), "System", tab === "system"),
-      h("div", "side-label", "Applications"),
-      ...apps.map((a) => item(at.app(a.name), h("span", "navline", dot(a.enabled), a.name), false)),
-      item(at.newApp(), h("span", "navline", icon("plus"), "New application"), tab === "new", "quiet"),
-    );
-  }
+  const seen = nav.scrollLeft;
+  nav.replaceChildren(
+    item("home", at.home(), "总览"),
+    item("issues", at.issues(), "异常", open ? h("i", null, String(open)) : null),
+    h("div", "side-label", "应用"),
+    ...apps.map((a) => { const state = health(a, issues); const dot = h("span", `dot ${state.dot}`); dot.title = state.text; return item(`app:${a.name}`, at.app(a.name), dot, h("span", "name", a.title || a.name)); }),
+    item("new", at.newApp(), "登记新应用"),
+    h("div", "side-label", "服务"),
+    item("cost", at.cost(), "成本和模型价格"),
+    item("system", at.system(), "系统"),
+  );
+  // On a phone the menu is a line that scrolls: it stays where it was, with this page's entry in sight.
+  nav.scrollLeft = seen;
+  const here = nav.querySelector<HTMLElement>(".on");
+  if (here && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = here.offsetLeft - nav.offsetLeft - 60;
   const ok = claude.installed !== false && claude.loggedIn !== false;
-  $("side-status").replaceChildren(
-    testMode ? h("div", "testmode", chip("Test mode", "warn"), h("span", "hint", "applications run on the subscription login")) : "",
-    h("span", `dot${ok ? " on" : " bad"}`), ok ? "Claude Code logged in" : claude.installed === false ? "Claude Code is not installed" : "Claude Code is not logged in",
-    version ? h("div", "hint", `CCaaS ${version}`) : "");
+  $("side-status").replaceChildren(testMode ? chip("测试模式", "warn") : "", h("div", null, h("span", `dot ${ok ? "ok" : "bad"}`), ok ? "Claude 已登录" : claude.installed === false ? "没有安装 Claude" : "Claude 没有登录"), version ? h("div", null, `版本 ${version}`) : "");
 }
 
 // ---------- which page an address leads to ----------
 
 let seq = 0;
+const nowhere = async () => [notice("bad", "没有这个页面。"), link(at.home(), "回到总览")];
 
+function route(): { on: string; page: () => Promise<Node[]> } {
+  const { path, query } = place();
+  const [first, name, what, item] = path;
+  if (!first) return { on: "home", page: () => homePage(query) };
+  if (first === "issues") return { on: "issues", page: () => (name ? issuePage(name) : issuesPage()) };
+  if (first === "cost") return { on: "cost", page: () => costPage(query) };
+  if (first === "new") return { on: "new", page: newAppPage };
+  if (first === "system") return { on: "system", page: () => (name === "sessions" && what ? sessionPage(what) : systemPage()) };
+  if (first === "apps" && name) {
+    const page = !what ? () => appPage(name, query)
+      : what === "tasks" && item ? () => taskPage(name, item)
+        : what === "settings" ? () => settingsPage(name)
+          : what === "requests" && item ? () => requestPage(name, item)
+            : what === "new-request" ? () => requestPage(name, undefined) : nowhere;
+    return { on: `app:${name}`, page };
+  }
+  return { on: "", page: nowhere };
+}
+
+let shownAt = "";
 async function show(): Promise<void> {
   if (location.hash.startsWith("#login=")) return void start();
-  // An address from before pages had their own: the old tabs.
-  if (/^(#(apps|credit|models)?)?$/.test(location.hash)) history.replaceState(null, "", `#${at.home()}`);
+  if (!location.hash) history.replaceState(null, "", `#${at.home()}`);
   const mine = ++seq;
-  const { path, query } = place();
+  const { on, page } = route();
   const body = $("body");
-  let tab = "home";
-  let appName: string | undefined;
-  let page: () => Promise<Node[]>;
-  if (path[0] === "apps" && path[1]) {
-    appName = path[1];
-    const [, name, what, item] = path as [string, string, string | undefined, string | undefined];
-    if (!what) { tab = "overview"; page = () => appPage(name, query); }
-    else if (what === "requests" && item) { tab = "overview"; page = () => requestPage(name, item, query); }
-    else if (what === "new-request") { tab = "overview"; page = () => requestPage(name, undefined, query); }
-    else if (what === "users" && item) { tab = "users"; page = () => userPage(name, item, query); }
-    else if (what === "users") { tab = "users"; page = () => usersPage(name, query); }
-    else if (what === "ledger") { tab = "users"; page = () => ledgerPage(name, query); }
-    else if (what === "runs") { tab = "runs"; page = () => runsPage(name, query); }
-    else if (what === "settings") { tab = "settings"; page = () => settingsPage(name); }
-    else page = async () => [h("div", "notice bad", "There is no such page.")];
-  } else if (path[0] === "system" && path[1] === "sessions" && path[2]) { tab = "system"; const id = path[2]; page = () => sessionPage(id); }
-  else if (path[0] === "system") { tab = "system"; page = systemPage; }
-  else if (path[0] === "new") { tab = "new"; page = newAppPage; }
-  else if (!path.length) page = () => homePage(query);
-  else page = async () => [h("div", "notice bad", "There is no such page.")];
-
-  if (!body.childElementCount) body.replaceChildren(h("div", "hint", "Loading…"));
+  if (!body.childElementCount) body.replaceChildren(h("p", "sub", "正在读取…"));
   body.classList.add("loading");
-  try {
-    const [{ applications }, parts] = await Promise.all([get.applications(), page()]);
-    // A slower answer for a page the owner has left is dropped.
-    if (mine !== seq) return;
-    sidebar(applications, appName ? applications.find((a) => a.name === appName) : undefined, tab);
-    body.replaceChildren(...parts);
-    // Which drawing of the page this is: a test waits for the next one.
-    body.dataset.drawn = String(mine);
-    document.title = appName ? `${appName} · CCaaS console` : "CCaaS console";
-  } catch (err) {
-    if (mine !== seq) return;
-    const { applications } = await get.applications().catch(() => ({ applications: [] as Application[] }));
-    sidebar(applications, undefined, "");
-    body.replaceChildren(h("div", "notice bad", (err as Error).message), link(at.home(), "Back to CCaaS"));
-    body.dataset.drawn = String(mine);
-  } finally { if (mine === seq) body.classList.remove("loading"); }
+  let parts: Node[];
+  try { parts = await page(); } catch (err) { parts = [notice("bad", (err as Error).message), link(at.home(), "回到总览")]; }
+  const [apps, runs] = await Promise.all([get.applications().then((r) => r.applications).catch(() => [] as Application[]), recentCalls().then((c) => c.runs).catch(() => [])]);
+  // A slower answer for a page the owner has left is dropped.
+  if (mine !== seq) return;
+  menu(apps, issuesOf(apps, runs), on);
+  body.replaceChildren(...parts);
+  body.classList.remove("loading");
+  // Another page starts at its top; the same page with another filter stays where it was.
+  const path = place().path.join("/");
+  if (path !== shownAt) { scrollTo(0, 0); shownAt = path; }
+  // Which drawing of the page this is: a test waits for the next one.
+  body.dataset.drawn = String(mine);
+  document.title = `${body.querySelector("h1")?.textContent ?? "控制台"} · CCaaS`;
 }
 
 window.addEventListener("hashchange", () => { if (!$("app").hidden || location.hash.startsWith("#login=")) void show(); });
-$("refresh").addEventListener("click", () => void show());
+$("refresh").addEventListener("click", () => { forgetCalls(); void show(); });
 $("logout").addEventListener("click", async () => { await api("POST", "/logout", {}); showLogin(); });
 
 // ---------- theme ----------
@@ -176,7 +167,7 @@ function applyTheme(): void {
   const theme = localStorage.getItem("ccaas.theme") ?? "auto";
   if (theme === "auto") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  $("theme").title = `Theme: ${theme === "auto" ? "follow the system" : theme}`;
+  $("theme").title = `外观：${theme === "auto" ? "跟随系统" : theme === "light" ? "浅色" : "深色"}`;
   $("theme").setAttribute("aria-label", $("theme").title);
 }
 $("theme").addEventListener("click", () => {

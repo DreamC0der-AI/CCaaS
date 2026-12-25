@@ -63,30 +63,32 @@ export function button(text: string, onClick: () => void | Promise<void>, cls?: 
 }
 
 export function chip(text: string, kind?: "ok" | "warn" | "bad"): HTMLElement {
-  return h("span", `chip${kind ? ` ${kind}` : ""}`, text);
+  return h("span", `pill${kind ? ` ${kind}` : ""}`, text);
 }
 
-export function stat(label: string, value: Child, sub?: Child): HTMLElement {
-  // A figure with its unit ("926 $chat-demo") shows the number large and the unit small beside it, so it never wraps.
-  const parts = typeof value === "string" ? /^(\S+) (\$\S+)$/.exec(value) : null;
-  const shown = parts ? [parts[1]!, " ", h("span", "stat-unit", parts[2]!)] : [value];
-  const box = h("div", "stat-value", ...shown);
-  if (typeof value === "string") box.title = value;
-  return h("div", "stat", h("div", "stat-label", label), box, sub ? h("div", "stat-sub", sub) : null);
-}
+export const stat = (label: string, value: Child, sub?: Child) => h("div", "stat", h("div", null, label), h("div", "stat-value", value), sub ? h("div", null, sub) : null);
 export const stats = (...boxes: Child[]) => h("div", "stats", ...boxes);
 
-/** The line on top of a page: its title, and what can be done on it at the right. */
-export function head(title: Child, ...right: Child[]): HTMLElement {
-  return h("div", "head", h("h1", null, title), h("span", "spacer"), ...right);
+/** The top of a page: where it is, its title, a line about it, and what can be done at the right. */
+export function head(o: { title: Child; sub?: Child; crumb?: Child[]; right?: Child[] }): HTMLElement {
+  const crumb = o.crumb ? h("div", "crumb") : null;
+  o.crumb?.forEach((c, i) => crumb!.append(...(i ? [" / "] : []), c as Node | string));
+  return h("div", "top", h("div", "top-title", crumb, h("h1", null, o.title), o.sub ? h("p", "sub", o.sub) : null), ...(o.right ?? []));
 }
-export function crumbs(...parts: Child[]): HTMLElement {
-  const box = h("div", "crumbs");
-  parts.forEach((p, i) => { if (i) box.append(h("span", "sep", "/")); box.append(p as Node | string); });
+/** A white panel with its heading, a few words beside it, and a link at the right. */
+export function card(o: { title: string; sub?: Child; right?: Child }, ...content: Child[]): HTMLElement {
+  return h("section", "card", h("div", "card-head", h("h2", null, o.title), o.sub ? h("span", "sub", o.sub) : null, o.right ? h("span", "card-right", o.right) : null), ...content);
+}
+/** Links that look like one switch: which of a few views is on. */
+export const segments = (label: string, options: { to: string; text: string; on: boolean }[]) => {
+  const box = h("div", "seg", ...options.map((o) => { const a = link(o.to, o.text, o.on ? "on" : undefined); if (o.on) a.setAttribute("aria-current", "true"); return a; }));
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", label);
   return box;
-}
-export const section = (title: string, ...right: Child[]) => h("div", "section", h("h2", null, title), ...right);
-export const hint = (...text: Child[]) => h("p", "hint", ...text);
+};
+/** Names on the left, values on the right. A row without a value is left out. */
+export const facts = (...rows: [string, Child][]) => h("dl", "facts", ...rows.filter(([, v]) => v !== undefined && v !== null && v !== false && v !== "").flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
+export const hint = (...text: Child[]) => h("p", "sub", ...text);
 export const notice = (kind: "info" | "warn" | "bad", ...content: Child[]) => h("div", `notice ${kind}`, ...content);
 
 // ---------- tables ----------
@@ -101,7 +103,7 @@ export interface Column<T> {
 
 /** A table whose columns are named. With `href`, a whole row leads to that page. */
 export function table<T>(columns: Column<T>[], rows: T[], opts: { href?: (row: T) => string | undefined; onRow?: (row: T) => void; empty?: string } = {}): HTMLElement {
-  if (!rows.length) return h("div", "empty", opts.empty ?? "Nothing here yet.");
+  if (!rows.length) return h("div", "empty", opts.empty ?? "还没有内容。");
   const t = h("table", "table");
   const cls = (c: Column<T>) => [c.num ? "num" : "", c.cls ?? ""].filter(Boolean).join(" ") || null;
   t.append(h("thead", null, h("tr", null, ...columns.map((c) => { const th = h("th", c.num ? "num" : null, c.head); th.scope = "col"; return th; }))));
@@ -120,21 +122,13 @@ export function table<T>(columns: Column<T>[], rows: T[], opts: { href?: (row: T
     body.append(tr);
   }
   t.append(body);
-  return h("div", "table-wrap", t);
-}
-
-export function pager(offset: number, shown: number, total: number, size: number, to: (offset: number) => string): HTMLElement {
-  const prev = link(to(Math.max(0, offset - size)), "Previous", "btn");
-  const next = link(to(offset + size), "Next", "btn");
-  if (offset === 0) prev.classList.add("off");
-  if (offset + shown >= total) next.classList.add("off");
-  return h("div", "pager", h("span", "hint", total ? `${offset + 1} to ${offset + shown} of ${total}` : ""), h("span", "spacer"), prev, next);
+  return h("div", "scroll", t);
 }
 
 // ---------- forms and dialogs ----------
 
 export function field(label: string, control: HTMLElement, help?: Child): HTMLLabelElement {
-  return h("label", "field", h("span", "field-label", label), control, help ? h("span", "hint", help) : null);
+  return h("label", "field", h("span", "field-label", label), control, help ? h("span", "sub", help) : null);
 }
 export function textInput(value = "", placeholder = ""): HTMLInputElement {
   const i = h("input");
@@ -168,7 +162,7 @@ export function openDialog(o: { title: string; body: Child[]; submit: string; da
   error.hidden = true;
   const go = h("button", o.danger ? "danger" : "primary", o.submit);
   go.type = "submit";
-  const cancel = button("Cancel", () => dialog.close());
+  const cancel = button("取消", () => dialog.close());
   const form = h("form", "form", h("h2", null, o.title), ...o.body, error, h("div", "dialog-foot", cancel, go));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -190,15 +184,15 @@ export function showSecret(title: string, text: string, secret: string): void {
   const dialog = h("dialog", "dialog");
   const copyBtn = h("button", "iconbtn", icon("copy"));
   copyBtn.type = "button";
-  copyBtn.title = "Copy";
-  copyBtn.setAttribute("aria-label", "Copy");
+  copyBtn.title = "复制";
+  copyBtn.setAttribute("aria-label", "复制");
   copyBtn.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(secret); copyBtn.replaceChildren(icon("check")); setTimeout(() => copyBtn.replaceChildren(icon("copy")), 1200); }
-    catch { toast("Could not copy"); }
+    catch { toast("没有复制成功，请手动选中"); }
   });
-  const done = button("I have copied it", () => dialog.close(), "primary");
+  const done = button("我已经复制好了", () => dialog.close(), "primary");
   dialog.append(h("div", "form", h("h2", null, title), h("p", null, text), h("div", "secret", h("code", null, secret), copyBtn),
-    hint("Copy it now: it is not shown again."), h("div", "dialog-foot", done)));
+    hint("现在就复制，之后不会再显示。"), h("div", "dialog-foot", done)));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
@@ -207,30 +201,22 @@ export function showSecret(title: string, text: string, secret: string): void {
 
 // ---------- how amounts are written ----------
 
-export const when = (iso?: string) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
-export const ago = (iso?: string) => {
-  if (!iso) return "";
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
-  return new Date(iso).toLocaleDateString([], { dateStyle: "medium" });
+const two = (n: number) => String(n).padStart(2, "0");
+const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+/** The start of the day `back` days ago, on this computer's clock. */
+export const dayStart = (back = 0) => { const d = midnight(new Date()); d.setDate(d.getDate() - back); return d; };
+export const dayName = (d: Date) => `${d.getFullYear() === new Date().getFullYear() ? "" : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日`;
+/** 今天 07:54, 昨天 20:40, 12月21日 03:09 */
+export const when = (time?: string | number) => {
+  if (time === undefined) return "";
+  const d = new Date(time);
+  const day = midnight(d).getTime();
+  return `${day === dayStart().getTime() ? "今天" : day === dayStart(1).getTime() ? "昨天" : dayName(d)} ${two(d.getHours())}:${two(d.getMinutes())}`;
 };
 /** Dollars: cents as they are written, smaller amounts with the digits that tell them apart. */
-export const usd = (n: unknown) => (typeof n === "number" ? `$${n === 0 ? "0.00" : n < 0.01 ? n.toPrecision(2) : n < 1 ? n.toFixed(4).replace(/0{1,2}$/, "") : n.toFixed(2)}` : "");
-/** Each application counts in a credit of its own, written $ and its name. */
-export const unit = (application: string) => `$${application}`;
-const plain = (n: number) => (Number.isInteger(n) ? n.toLocaleString("en-US") : n < 0.01 ? n.toPrecision(2) : n < 10 ? n.toFixed(2).replace(/\.?0+$/, "") : n < 1000 ? n.toFixed(1).replace(/\.0$/, "") : Math.round(n).toLocaleString("en-US"));
-export const credits = (n: unknown, application: string) => (typeof n === "number" ? `${plain(n)} ${unit(application)}` : "");
-export const tokens = (n: unknown) => {
-  if (typeof n !== "number") return "";
-  return n >= 1e6 ? `${(n / 1e6).toFixed(2)} M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)} k` : n.toLocaleString("en-US");
-};
-export const percent = (share: number) => `${Math.round(share * 100)}%`;
-export const seconds = (ms?: number) => (typeof ms === "number" ? `${(ms / 1000).toFixed(1)} s` : "");
+export const usd = (n: unknown) => (typeof n === "number" ? `$${n === 0 ? "0.00" : n < 0.01 ? n.toPrecision(2) : n < 1 ? n.toFixed(3) : n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "");
+export const count = (n: number) => n.toLocaleString("en-US");
+export const tokens = (n: unknown) => (typeof n !== "number" ? "" : n < 1e4 ? count(n) : n < 1e8 ? `${(n / 1e4).toFixed(n < 1e6 ? 1 : 0)} 万` : `${(n / 1e8).toFixed(2)} 亿`);
+export const percent = (share: number) => `${(share * 100).toFixed(share > 0.9995 || share < 0.9 ? 0 : 1)}%`;
+export const seconds = (ms?: number) => (typeof ms !== "number" ? "" : ms < 10_000 ? `${(ms / 1000).toFixed(1)} 秒` : ms < 600_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60_000)} 分钟`);
 export const shortModel = (m: unknown) => String(m ?? "").replace(/^claude-/, "");
-
-/** The choice of how far back a page looks. "0" is everything. */
-export const WINDOWS: [string, string][] = [["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["0", "All time"]];
-export const windowWords = (days: string) => (WINDOWS.find(([v]) => v === days)?.[1] ?? "Last 7 days").toLowerCase();
