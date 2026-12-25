@@ -300,7 +300,7 @@ must answer `"ok":true` with a `result`.
 CCaaS counts credit for each end user (`userToken`) of the application and never adds
 any by itself. There are three ways to give it, and an application may use several:
 
-- **The owner tops up by hand**, in the console (the application, then Users) or with
+- **The owner tops up by hand**, in the console (the application, then 设置) or with
   `POST /quotas` and the owner's token. Enough for a trial with a few known users.
 - **The application sells credit.** The owner makes the application's top-up key once
   (`POST /applications/<name>/topup-key` with the owner's token, or in the console under
@@ -412,8 +412,8 @@ What the application's repository holds:
 3. `env.example` with `CCAAS_APP_KEY=` (and `CCAAS_TOPUP_KEY=` if it sells credit).
 4. A short note for the owner: the application's name, its service name and the port it
    listens on, the public address it should have, and what one credit should be worth
-   in dollars (the owner sets it with `PUT /applications/<name>/credit-rate`, or in the
-   console; it is not part of the application file).
+   in dollars (the owner sets it with `PUT /applications/<name>/credit-rate`; it is not part of
+   the application file).
 
 Check `ccaas/apps/<name>.json` with the `check-apps` command of step 2.
 

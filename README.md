@@ -91,13 +91,15 @@ On a server with direct internet access none of this is needed.
 
 ## What you get
 
-- **Console** at `/`, a page of its own behind the owner's login. At the CCaaS level it
-  shows only what belongs to the whole service: the tokens each model used and what they
-  cost at its price, the applications as the way in, and the system (Claude Code's login,
-  backends). Everything else is inside one application: its requests as forms with price
-  against cost, its users and their credit with each credit line next to the run that
-  caused it, its runs, and its settings (callers, keys, what one credit is worth). Every
-  page has its own address, so Back, a reload and a link work.
+- **Console** at `/`, a page of its own behind the owner's login, in Chinese. It manages
+  applications and finds exceptions. The overview says what needs a look now and how each
+  application is doing; an application's page lists its tasks by TaskId with status,
+  model, tokens, dollars and time; a task shows its calls by request type; the exceptions
+  put the same error of the same request type in one line, with the TaskIds. It shows no
+  user of an application, no balance, no price in credit and no prompt. One page for cost
+  and model prices, one for the system. Every page has its own address, so Back, a reload
+  and a link work. For as long as credit lives in CCaaS, an application's settings have a
+  panel to give or take back some.
 
   ![The console](page-console.png)
 - **Chat demo** in [applications/chat](applications/chat/README.md): an example of an
@@ -341,8 +343,8 @@ Restore asks first, stops the server, saves the current data as a new manual bac
 restore can be undone), puts the chosen one back and starts the server again. The console
 shows the backups on the System page, with a button to make one.
 
-**Top-ups after a payment.** `./ccaas topup-key <application>` (or "Top-up key" in the
-console) makes a second key for an application. The application's own server uses it to
+**Top-ups after a payment.** `./ccaas topup-key <application>` (or 生成充值 key in the
+application's settings in the console) makes a second key for an application. The application's own server uses it to
 add credit once a user has paid: `POST /api/v1/quotas` with `{ userToken, credits,
 paymentId }`. A payment id counts once, and the key can do nothing but top up and read
 balances. `node scripts/topup-test.mjs http://localhost:8787 "$(./ccaas token)"` checks it.
@@ -472,7 +474,8 @@ npm run dev
 `claude` command, storing data in `./.dev`. Outside the container it listens on 127.0.0.1 only and
 uses the `acceptEdits` permission mode, because there is no sandbox around it. The server is in `server/src`, the web
 client is in two parts: the console in `console/` (`src/console.ts` is the frame,
-`src/pages/` has one file per page, `src/api.ts` the shapes of what the API answers), and the example application,
+`src/pages/` has one file per page, `src/data.ts` makes tasks and exceptions of the record of calls,
+`src/api.ts` has the shapes of what the API answers), and the example application,
 the chat demo, in `applications/chat/`, which runs as a server of its own (and in a container of its own with
 `docker compose -f applications/chat/compose.yaml up -d`).
 

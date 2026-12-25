@@ -59,37 +59,31 @@ export interface Application {
   updatedAt: string;
 }
 export interface Tokens { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number }
+/**
+ * One call to an agent. The server's answer also has the user token and the credit; the
+ * console shows neither, so they are not named here.
+ */
 export interface Run {
-  ts: string; application: string; request: string; userToken: string; trackId: string; sessionId: string; model: string; backend: string;
-  outcome: string; overLimit?: string; durationMs?: number; credit: number; charged: number;
+  /** When it ended. */
+  ts: string;
+  application: string;
+  /** The request type: which of the application's registered calls it was. */
+  request: string;
+  /** The TaskId: the application's own name for the task. Never taken apart. */
+  trackId: string;
+  model: string; outcome: string; overLimit?: string; durationMs?: number;
   cost?: { modelCalls?: number; simulatedUsd?: number; tokens?: Tokens; unpriced?: string[] };
   /** What the sandbox refused the run (network_blocked). */
   blocked?: { host: string; port: number; reason: string; count: number }[];
 }
-export interface RunTotals { application: string; model: string; runs: number; completed: number; overLimit: number; timedOut: number; charged: number; costUsd: number; tokens: Tokens }
-export interface RunSummary {
-  application: string; request: string; model: string; runs: number; completed: number; overLimit: number; other: number; creditsCharged: number;
-  cost: { total: number; average: number; median: number; p90: number; max: number } | null; costOfAllRuns: number;
-}
-export interface Quota {
-  application: string; userToken: string; balance: number; reserved: number; available: number; updatedAt?: string;
-  use?: { runs: number; charged: number; costUsd: number; lastRun: string } | null;
-}
-export interface LedgerEntry {
-  id: number; ts: string; kind: "topup" | "spent" | "returned" | "refused"; application: string; userToken: string; credits: number; balance: number;
-  source?: string; note?: string; request?: string; trackId?: string; price?: number; outcome?: string; paymentId?: string; run?: Run;
-}
 export interface PriceLine { model: string; input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number; source: "default" | "owner" }
-export interface QuotaPage { quotas: Quota[]; total: number; totals: { balance: number; reserved: number; available: number } }
-export type LedgerTotals = Record<string, { lines: number; credits: number } | undefined>;
 export interface Session {
   id: string; title: string; model?: string; systemPrompt?: string; application?: string; request?: string; userToken?: string; trackId?: string;
   status?: string; createdAt: string; updatedAt: string; turns?: number; totalCostUsd?: number;
 }
+export interface TaskNow { trackId?: string; status?: string }
 export interface SessionEvent { type: string; seq: number; ts: string; [more: string]: unknown }
 export interface FileProblem { file: string; application?: string; message: string }
-
-const days = (d: string) => (d === "0" ? undefined : d);
 
 /** A backup of the data folder (GET /backups). */
 export interface Backup { name: string; kind: "auto" | "manual"; createdAt: string; bytes: number }
@@ -100,28 +94,20 @@ export const get = {
   application: async (name: string): Promise<Application> => {
     const { applications } = await get.applications();
     const app = applications.find((a) => a.name === name);
-    if (!app) throw new ApiError(404, `There is no application named ${name}.`);
+    if (!app) throw new ApiError(404, `没有叫 ${name} 的应用。`);
     return app;
   },
   prices: () => api<{ prices: PriceLine[] }>("GET", "/prices").then((r) => r.prices),
   backends: () => api<{ backends: { name: string; title: string; agent: boolean }[] }>("GET", "/backends").then((r) => r.backends),
   records: () => api<{ applications: { name: string; registered: boolean }[] }>("GET", "/records").then((r) => r.applications),
   backups: () => api<{ folder: string; keep: number; hour: number; backups: Backup[] }>("GET", "/backups"),
-  runTotals: (q: { application?: string; request?: string; userToken?: string; days: string }) =>
-    api<{ totals: RunTotals[] }>("GET", `/runs/totals${query({ ...q, days: days(q.days), registered: q.application ? undefined : 1 })}`).then((r) => r.totals),
-  runSummary: (application: string, d: string) => api<{ summary: RunSummary[] }>("GET", `/runs/summary${query({ application, days: days(d) })}`).then((r) => r.summary),
-  runs: (q: { application: string; request?: string; userToken?: string; outcome?: string; blocked?: "1"; search?: string; days?: string; limit: number; offset?: number }) =>
-    api<{ runs: Run[]; total: number }>("GET", `/runs${query({ ...q, days: q.days === undefined ? undefined : days(q.days) })}`),
-  users: (q: { application: string; search?: string; sort: string; limit: number; offset: number; days: string }) =>
-    api<QuotaPage>("GET", `/quotas${query({ ...q, days: days(q.days), use: 1 })}`),
-  user: async (application: string, userToken: string): Promise<Quota> =>
-    (await api<{ quotas: Quota[] }>("GET", `/quotas${query({ application, userToken })}`)).quotas[0] ?? { application, userToken, balance: 0, reserved: 0, available: 0 },
-  ledger: (q: { application: string; userToken?: string; search?: string; kind?: string; before?: number; limit: number }) =>
-    api<{ entries: LedgerEntry[] }>("GET", `/quotas/ledger${query({ ...q, runs: 1 })}`).then((r) => r.entries),
+  /** Calls, newest first. Without an application: of every application that is registered. */
+  runs: (q: { application?: string; search?: string; days?: number; limit: number; offset?: number }) =>
+    api<{ runs: Run[]; total: number }>("GET", `/runs${query({ ...q, registered: q.application ? undefined : 1 })}`),
+  /** What runs now, and what waits. */
+  tasks: (application?: string) => api<{ tasks: TaskNow[]; running: number; limit: number; queued: number }>("GET", `/tasks${query({ application })}`),
   /** The sessions that are no application's, latest first. */
   ownSessions: (limit: number) => api<{ sessions: Session[]; nextCursor: string | null }>("GET", `/sessions?limit=${limit}&application=`),
-  ledgerTotals: (q: { application: string; userToken?: string; days?: string }) =>
-    api<{ totals: LedgerTotals }>("GET", `/quotas/totals${query({ ...q, days: q.days === undefined ? undefined : days(q.days) })}`).then((r) => r.totals),
 };
 
 export const put = {
@@ -132,7 +118,6 @@ export const put = {
     api<{ application: Application; key: string }>("POST", "/applications", { ...body, enabled: true }),
   deleteApplication: (name: string) => api("DELETE", `/applications/${e(name)}`),
   dailyCap: (name: string, dailyUsd: number | null) => api("PUT", `/applications/${e(name)}/daily-cap`, { dailyUsd }),
-  rate: (name: string, creditUsd: number | null) => api("PUT", `/applications/${e(name)}/credit-rate`, { creditUsd }),
   newKey: (name: string) => api<{ key: string }>("POST", `/applications/${e(name)}/key`, {}),
   newTopupKey: (name: string) => api<{ key: string }>("POST", `/applications/${e(name)}/topup-key`, {}),
   removeTopupKey: (name: string) => api("DELETE", `/applications/${e(name)}/topup-key`),

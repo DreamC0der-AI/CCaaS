@@ -1,67 +1,100 @@
-// One application's first page: what its runs cost against what its users were charged,
-// its requests with their prices, and its latest runs.
-import { type Application, get, type Run, type RunSummary } from "../api.js";
-import { at, go } from "../router.js";
-import { button, credits, h, head, hint, link, notice, percent, section, seconds, select, stat, stats, table, tokens, unit, usd, when, windowWords, WINDOWS } from "../ui.js";
-import { costIn, creditDialog, margin, marginCell, modelCell, outcomeChip, resultCell, runDialog, sumTokens } from "./shared.js";
+// One application: how it runs, its tasks, and where its errors and dollars come from.
+// And one task: its calls, by request type and number.
+import { get, type Run } from "../api.js";
+import { blockedAddresses, endingChip, endingLabel, endOf, health, isBad, issuesOf, limitName, recentCalls, spentToday, startOf, sumOf, type Task, taskFailed, tasksOf, taskStatus, tokensIn, tokensOut } from "../data.js";
+import { columns, completedShare, daysOf, daysSwitch, issueList, perDay, searchField, sumTable, taskTable } from "../parts.js";
+import { at } from "../router.js";
+import { button, card, chip, count, dayStart, h, head, hint, link, notice, seconds, segments, shortModel, stat, stats, table, toast, tokens, usd, when } from "../ui.js";
+import { cutNotice } from "./home.js";
 
-export const runColumns = (app: Application, withRequest = true) => [
-  { head: "When", cell: (r: Run) => when(r.ts) },
-  ...(withRequest ? [{ head: "Request", cell: (r: Run) => (app.requests[r.request] ? link(at.request(app.name, r.request), r.request) : r.request) }] : []),
-  { head: "User token", cell: (r: Run) => link(at.user(app.name, r.userToken), r.userToken, "mono") },
-  { head: "Result", cell: (r: Run) => resultCell(r) },
-  { head: "Took", num: true, cell: (r: Run) => seconds(r.durationMs) },
-  { head: "Tokens", num: true, cell: (r: Run) => (r.cost?.tokens ? tokens(sumTokens(r.cost.tokens)) : "") },
-  { head: "Cost", num: true, cell: (r: Run) => costIn(app, r.cost?.simulatedUsd) },
-  { head: "Charged", num: true, cell: (r: Run) => credits(r.charged, app.name) },
-];
+/** Running or settings: the two views of an application. */
+export const views = (name: string, on: "run" | "set") => segments("这个应用的页面", [{ to: at.app(name), text: "运行情况", on: on === "run" }, { to: at.settings(name), text: "设置", on: on === "set" }]);
+
+const STEP = 20;
 
 export async function appPage(name: string, query: URLSearchParams): Promise<Node[]> {
-  const days = query.get("days") ?? "7";
-  const [app, summary, totals, held, ledger, { runs }] = await Promise.all([
-    get.application(name), get.runSummary(name, days), get.runTotals({ application: name, days }),
-    get.users({ application: name, sort: "recent", limit: 1, offset: 0, days }), get.ledgerTotals({ application: name, days }),
-    get.runs({ application: name, limit: 8 }),
+  const days = daysOf(query);
+  const show = query.get("show") === "bad" ? "bad" : "all", search = query.get("search") ?? "";
+  const [app, calls] = await Promise.all([get.application(name), recentCalls()]);
+  const from = dayStart(days - 1).getTime();
+  const runs = calls.runs.filter((r) => r.application === name && endOf(r) >= from);
+  const tasks = tasksOf(runs), failed = tasks.filter(taskFailed), sum = sumOf(runs), today = spentToday(calls.runs, name);
+  const issues = issuesOf([app], calls.runs), open = issues.filter((i) => i.open), state = health(app, issues);
+  const here = (q: Record<string, string | undefined>) => at.app(name, { days: days === 7 ? undefined : String(days), show: show === "all" ? undefined : show, search, ...q });
+
+  const found = tasks.filter((t) => (show === "all" || taskFailed(t) || t.retried || t.blocked) && t.id.toLowerCase().includes(search.toLowerCase()));
+  let shown = 10;
+  const list = h("div");
+  const draw = () => list.replaceChildren(taskTable(found.slice(0, shown), tasks.length ? "没有符合的任务。" : "这段时间没有任务。"),
+    found.length > shown ? h("div", "row", button(`再看 ${STEP} 个`, () => { shown += STEP; draw(); }), h("span", "sub", `共 ${count(found.length)} 个`)) : "");
+  draw();
+
+  const wrong = [...new Set(runs.filter((r) => isBad(r.outcome)).map((r) => r.outcome))].map((o) => ({ label: endingLabel(o), runs: runs.filter((r) => r.outcome === o) }));
+  const blocked = runs.filter((r) => r.blocked?.length);
+  if (blocked.length) wrong.push({ label: "访问被挡", runs: blocked });
+  return [
+    head({ title: app.title || app.name, sub: h("span", null, `${app.name} · `, chip(state.text, state.dot || undefined)), right: [views(name, "run"), daysSwitch(days)] }),
+    ...cutNotice(calls),
+    ...(app.enabled ? [] : [notice("warn", "这个应用已停用，它的 key 现在不能用。")]),
+    ...(open.length ? [card({ title: "现在要看的", sub: `${open.length} 件` }, issueList(open, ""))] : []),
+    card({ title: "运行情况", sub: `最近 ${days} 天` },
+      stats(stat("任务", count(tasks.length), `${failed.length} 个没完成`), stat("完成率", completedShare(tasks, failed.length), "没有出错的任务占比"),
+        stat("token", tokens(sum.in + sum.out), `输入 ${tokens(sum.in)}，输出 ${tokens(sum.out)}`), stat("成本", usd(sum.usd), tasks.length ? `平均每个任务 ${usd(sum.usd / tasks.length)}` : "按 API 价格算"),
+        stat("今天已用", usd(today), app.dailyUsd ? `每日上限 ${usd(app.dailyUsd)}` : link(at.settings(name), "没有设每日上限"))),
+      columns([{ name: "完成", color: "var(--blue)", values: perDay(tasks.filter((t) => !taskFailed(t)), days, (t) => t.end) }, { name: "没完成", color: "var(--red)", values: perDay(failed, days, (t) => t.end) }], (n) => String(Math.round(n * 10) / 10))),
+    card({ title: "任务", sub: "点一行看用量" },
+      h("div", "row tools", segments("哪些任务", [{ to: here({ show: undefined }), text: "全部", on: show === "all" }, { to: here({ show: "bad" }), text: "有问题的", on: show === "bad" }]),
+        searchField("搜 TaskId", search, (text) => here({ search: text }))), list),
+    h("div", "two",
+      card({ title: "错误类型", sub: "按调用算" }, table([
+        { head: "错误", cls: "strong", cell: (w: { label: string; runs: Run[] }) => w.label },
+        { head: "调用", num: true, cell: (w) => count(w.runs.length) },
+        { head: "最近一次", cell: (w) => when(w.runs[0]!.ts) },
+      ], wrong, { empty: "没有错误。" })),
+      card({ title: "按模型" }, sumTable("模型", runs, (r) => shortModel(r.model)))),
+    card({ title: "按 request type", sub: "应用登记过的调用方式" }, sumTable("request type", runs, (r) => r.request, Object.keys(app.requests))),
+  ];
+}
+
+export async function taskPage(name: string, id: string): Promise<Node[]> {
+  // The search finds parts of a TaskId; the task is the exact one.
+  const [app, found, live] = await Promise.all([get.application(name), get.runs({ application: name, search: id, limit: 1000 }), get.tasks(name)]);
+  const task: Task | undefined = tasksOf(found.runs.filter((r) => r.trackId === id))[0];
+  const now = live.tasks.find((t) => t.trackId === id)?.status;
+  const crumb = [link(at.app(name), app.title || app.name), "任务"];
+  const running = now === "running" ? chip("正在跑", "warn") : null;
+  if (!task) return [head({ title: id, crumb, sub: running }), notice("info", running ? "第一次调用还没有结束，结束后这里才有用量。" : "没有这个 TaskId 的记录。")];
+  const start = task.start, span = Math.max(1, task.end - start);
+  // Calls close together lie on one time line; a task that goes on for hours shows only how long each took.
+  const line = span <= 30 * 60_000;
+  const longest = Math.max(1, ...task.calls.map((r) => r.durationMs ?? 0));
+  const bar = (r: Run) => {
+    const b = h("span", "bar");
+    if (line) b.style.marginLeft = `${((startOf(r) - start) / span) * 100}%`;
+    b.style.width = `${Math.max(1, ((r.durationMs ?? 0) / (line ? span : longest)) * 100)}%`;
+    return h("span", "bar-line", h("span", null, b), seconds(r.durationMs));
+  };
+  const said = task.calls.flatMap((r, i) => [
+    ...(isBad(r.outcome) ? [`第 ${i + 1} 次调用（${r.request}）：${endingLabel(r.outcome)}${r.overLimit ? `，到了${limitName(r.overLimit)}上限` : ""}。`] : []),
+    ...(r.blocked?.length ? [`第 ${i + 1} 次调用（${r.request}）：访问 ${blockedAddresses([r]).join("、")} 被沙箱挡住。`] : []),
   ]);
-  const sum = totals.reduce((s, t) => ({ runs: s.runs + t.runs, completed: s.completed + t.completed, over: s.over + t.overLimit, timed: s.timed + t.timedOut, charged: s.charged + t.charged, usd: s.usd + t.costUsd, tokens: s.tokens + sumTokens(t.tokens) }),
-    { runs: 0, completed: 0, over: 0, timed: 0, charged: 0, usd: 0, tokens: 0 });
-  const m = margin(app, sum.charged, sum.usd);
-  const refused = ledger.refused?.lines ?? 0;
-
-  const pick = select(WINDOWS, days, "Time");
-  pick.addEventListener("change", () => go(at.app(name, { days: pick.value === "7" ? undefined : pick.value })));
-  const parts: Node[] = [head("Overview", pick, button("Give credit", () => creditDialog(app), "primary"))];
-  if (!app.enabled) parts.push(notice("warn", "This application is switched off: its key is refused until it is on again. ", link(at.settings(name), "Settings")));
-  if (!app.creditUsd) parts.push(notice("info", `${unit(name)} has no rate yet, so costs are shown in dollars and there is no margin. `, link(at.settings(name), "Set what 1 credit is worth")));
-
-  parts.push(stats(
-    stat("Runs", String(sum.runs), `${sum.completed} completed · ${sum.over} over limit · ${sum.timed} timed out`),
-    stat("Charged to users", credits(sum.charged, name), app.creditUsd ? `${usd(sum.charged * app.creditUsd)} at ${usd(app.creditUsd)} per ${unit(name)}` : "what completed runs took from their credit"),
-    stat("Cost of runs", costIn(app, sum.usd), app.creditUsd ? `${usd(sum.usd)} at API prices` : "at API prices"),
-    stat("Margin", m === undefined ? "–" : marginCell(m), "what is charged, less the cost"),
-    stat("Credit users hold", credits(held.totals.available, name), link(at.users(name), `${held.total} ${held.total === 1 ? "user" : "users"}`)),
-    stat("Refused for no credit", String(refused), refused ? link(at.ledger(name, { kind: "refused" }), "see the calls") : "calls that never ran"),
-  ));
-
-  // One row per request, on its one model; runs from before a request changed its model, or of requests that are gone, come after.
-  interface Row { request: string; current: boolean; s?: RunSummary }
-  const rows: Row[] = Object.keys(app.requests).map((request) => ({ request, current: true, s: summary.find((x) => x.request === request && x.model === app.requests[request]!.model) }));
-  for (const s of summary) if (!rows.some((r) => r.s === s)) rows.push({ request: s.request, current: false, s });
-  const filed = app.source === "file";
-  parts.push(section("Requests", h("span", "hint", "what this application may ask for; each runs on one model at one price"), h("span", "spacer"), filed ? null : link(at.newRequest(name), "Add request", "btn")));
-  parts.push(table<Row>([
-    { head: "Request", cell: (r) => (r.current ? link(at.request(name, r.request), r.request, "strong") : h("div", null, r.request, h("div", "hint", app.requests[r.request] ? `earlier runs on ${r.s!.model.replace(/^claude-/, "")}` : "no longer a request"))) },
-    { head: "Model", cell: (r) => modelCell(r.current ? app.requests[r.request]!.model : r.s!.model) },
-    { head: "Price", num: true, cell: (r) => (r.current ? credits(app.requests[r.request]!.credit, name) : "") },
-    { head: "Runs", num: true, cell: (r) => String(r.s?.runs ?? 0) },
-    { head: "Completed", num: true, cell: (r) => (r.s?.runs ? percent(r.s.completed / r.s.runs) : "") },
-    { head: "Average cost", num: true, cls: "strong", cell: (r) => costIn(app, r.s?.cost?.average) },
-    { head: "Highest cost", num: true, cell: (r) => costIn(app, r.s?.cost?.max) },
-    { head: "Margin", num: true, cell: (r) => (r.current && r.s?.cost ? marginCell(margin(app, app.requests[r.request]!.credit, r.s.cost.average)) : "") },
-  ], rows, { href: (r) => (r.current ? at.request(name, r.request) : undefined) }));
-  parts.push(hint(`Cost is what a completed run would cost through the API at the model's price${app.creditUsd ? `, shown in ${unit(name)} at ${usd(app.creditUsd)} each` : ""}. Margin is the price less the average cost, as a share of the price. Numbers are for the ${windowWords(days)}.`));
-
-  parts.push(section("Latest runs", h("span", "spacer"), link(at.runs(name), "All runs")));
-  parts.push(table<Run>(runColumns(app), runs, { onRow: (r) => runDialog(app, r), empty: "No runs yet." }));
-  return parts;
+  const unpriced = [...new Set(task.calls.flatMap((r) => r.cost?.unpriced ?? []))];
+  return [
+    head({ title: h("span", "id", id), crumb, sub: h("span", null, `${when(start)} · `, running ?? taskStatus(task)), right: [button("复制 TaskId", async () => { await navigator.clipboard.writeText(id); toast("已复制。"); })] }),
+    card({ title: "用量" }, stats(stat("token", tokens(task.sum.in + task.sum.out), `输入 ${tokens(task.sum.in)}，输出 ${tokens(task.sum.out)}`), stat("成本", usd(task.sum.usd), "按 API 价格算"),
+      stat("用时", seconds(task.busyMs), `${count(task.calls.length)} 次调用`))),
+    card({ title: "调用", sub: "只有 request type 的代号，没有内容" }, table<Run>([
+      { head: "次序", cell: (r) => String(task.calls.indexOf(r) + 1) },
+      { head: "request type", cls: "strong", cell: (r) => r.request },
+      { head: "模型", cell: (r) => shortModel(r.model) },
+      ...(line ? [] : [{ head: "开始", cell: (r: Run) => when(startOf(r)) }]),
+      { head: line ? "时间线" : "用时", cls: "bar-cell", cell: bar },
+      { head: "输入 token", num: true, cell: (r) => tokens(tokensIn(r.cost?.tokens)) },
+      { head: "输出 token", num: true, cell: (r) => tokens(tokensOut(r.cost?.tokens)) },
+      { head: "美元", num: true, cell: (r) => usd(r.cost?.simulatedUsd) },
+      { head: "结果", cell: (r) => h("span", "pills", endingChip(r.outcome), r.blocked?.length ? chip("访问被挡", "warn") : null) },
+    ], task.calls)),
+    ...(said.length ? [card({ title: "错误" }, ...said.map((s) => h("p", null, s)))] : []),
+    ...(unpriced.length ? [hint(`这些模型没有价格，按 $0 算：${unpriced.join("、")}。`)] : []),
+  ];
 }

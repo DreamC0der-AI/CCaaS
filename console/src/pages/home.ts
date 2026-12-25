@@ -1,145 +1,91 @@
-// The CCaaS level: what the whole service used in tokens, what that costs at each
-// model's price, and the applications as the way in. Everything else is inside an application.
-import { type Application, get, type PriceLine, put, type RunTotals, type Tokens } from "../api.js";
+// The first page: what needs a look now, and how each application is doing.
+import { type Application, get, put } from "../api.js";
+import { endOf, forgetCalls, health, issuesOf, recentCalls, spentToday, sumOf, taskFailed, tasksOf } from "../data.js";
+import { completedShare, daysOf, daysSwitch, issueList, perDay, sparkline } from "../parts.js";
 import { at, go } from "../router.js";
-import { button, chip, credits, field, h, head, hint, link, notice, openDialog, section, select, stat, stats, table, textInput, tokens, usd, windowWords, WINDOWS } from "../ui.js";
-import { sumTokens } from "./shared.js";
+import { card, chip, count, dayStart, field, h, head, hint, link, notice, select, stat, stats, table, textInput, tokens, usd } from "../ui.js";
 
-const PRICE_FIELDS: [keyof Omit<PriceLine, "model" | "source">, string][] = [
-  ["input", "Input"], ["output", "Output"], ["cacheRead", "Read from cache"], ["cacheWrite5m", "Written to cache, kept 5 minutes"], ["cacheWrite1h", "Written to cache, kept 1 hour"],
-];
+/** Said when there are more calls than the page reads, so that no sum passes for the whole. */
+export const cutNotice = (c: { runs: unknown[]; total: number }) => (c.total > c.runs.length ? [notice("info", `最近 30 天有 ${count(c.total)} 次调用，这里只算了最新的 ${count(c.runs.length)} 次。`)] : []);
 
-function priceDialog(line?: PriceLine): void {
-  const model = textInput(line?.model ?? "", "for example gemini-3-pro");
-  model.disabled = Boolean(line);
-  const inputs = PRICE_FIELDS.map(([key, label]) => {
-    const i = textInput(line ? String(line[key]) : "");
-    i.inputMode = "decimal";
-    return { key, label, i };
-  });
-  openDialog({
-    title: line ? `Price of ${line.model}` : "Price of another model",
-    body: [
-      field("Model", model, line ? undefined : "A model name also covers longer names that start with it."),
-      hint("US dollars per million tokens."),
-      h("div", "grid2", ...inputs.map(({ label, i }, n) => field(label, i, n > 1 && !line ? "Left empty, it follows from the input price." : undefined))),
-    ],
-    submit: "Save",
-    focus: line ? inputs[0]!.i : model,
-    run: async () => {
-      if (!model.value.trim()) throw new Error("Enter the model's name.");
-      const body: Record<string, number> = {};
-      for (const { key, label, i } of inputs) {
-        if (!i.value.trim()) continue;
-        const n = Number(i.value);
-        if (!Number.isFinite(n) || n < 0) throw new Error(`${label}: enter a number of dollars from 0.`);
-        body[key] = n;
-      }
-      await put.price(model.value.trim(), body);
-      go(location.hash.slice(1) || "/");
-    },
-  });
-}
+export const todayOfCap = (app: Application, today: number) => h("span", null, app.dailyUsd && today >= app.dailyUsd * 0.8 ? h("span", "minus", usd(today)) : usd(today), app.dailyUsd ? ` / ${usd(app.dailyUsd)}` : " / 没设");
 
 export async function homePage(query: URLSearchParams): Promise<Node[]> {
-  const days = query.get("days") ?? "7";
-  const [{ applications, files }, prices, totals] = await Promise.all([get.applications(), get.prices(), get.runTotals({ days })]);
-
-  // A run names its model with or without a date at its end: the longest price line it starts with is its line.
-  const lineOf = (model: string) => prices.filter((p) => model.startsWith(p.model)).sort((a, b) => b.model.length - a.model.length)[0]?.model ?? model;
-  const empty = (): Tokens => ({ input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 });
-  const add = (into: Tokens, t: Tokens) => { for (const k of Object.keys(into) as (keyof Tokens)[]) into[k] += t[k]; };
-  interface Sum { runs: number; costUsd: number; charged: number; tokens: Tokens }
-  const sumOf = (rows: RunTotals[]): Sum => {
-    const s: Sum = { runs: 0, costUsd: 0, charged: 0, tokens: empty() };
-    for (const r of rows) { s.runs += r.runs; s.costUsd += r.costUsd; s.charged += r.charged; add(s.tokens, r.tokens); }
-    return s;
-  };
-  const all = sumOf(totals);
-
-  const pick = select(WINDOWS, days, "Time");
-  pick.addEventListener("change", () => go(at.home({ days: pick.value === "7" ? undefined : pick.value })));
-  const parts: Node[] = [head("Tokens and price", pick)];
-  for (const p of files?.problems ?? []) parts.push(notice("warn", `Application file ${p.file}${p.application ? ` (${p.application})` : ""}: ${p.message}`));
-
-  parts.push(stats(
-    stat("Tokens used", tokens(sumTokens(all.tokens)), `${tokens(all.tokens.input)} input · ${tokens(all.tokens.output)} output · ${tokens(all.tokens.cacheRead)} read from cache`),
-    stat("Cost at API prices", usd(all.costUsd), "tokens times the prices below"),
-    stat("Runs", String(all.runs), `${windowWords(days)}, ${applications.length} ${applications.length === 1 ? "application" : "applications"}`),
+  const days = daysOf(query);
+  const [{ applications, files }, calls, status, now] = await Promise.all([get.applications(), recentCalls(), get.status(), get.tasks()]);
+  const from = dayStart(days - 1).getTime();
+  const runs = calls.runs.filter((r) => endOf(r) >= from);
+  const issues = issuesOf(applications, calls.runs);
+  const open = issues.filter((i) => i.open);
+  const tasks = tasksOf(runs), failed = tasks.filter(taskFailed).length, sum = sumOf(runs);
+  const rows = applications.map((app) => {
+    const mine = tasks.filter((t) => t.app === app.name);
+    return { app, mine, failed: mine.filter(taskFailed), sum: sumOf(runs.filter((r) => r.application === app.name)), health: health(app, issues), today: spentToday(calls.runs, app.name) };
+  });
+  const works = status.claude?.installed !== false && status.claude?.loggedIn !== false;
+  const parts: Node[] = [head({ title: "总览", sub: `${applications.length} 个应用，${works ? "服务正常运行" : "服务有问题，请看系统页"}`, right: [daysSwitch(days)] }), ...cutNotice(calls)];
+  for (const p of files?.problems ?? []) parts.push(notice("warn", `应用文件 ${p.file}${p.application ? `（${p.application}）` : ""}有问题：${p.message}`));
+  parts.push(card({ title: "现在要看的", sub: `${open.length} 件`, right: link(at.issues(), "全部异常") }, issueList(open, "没有异常。")));
+  parts.push(card({ title: "应用", sub: "点一行看这个应用的任务", right: link(at.newApp(), "登记新应用") }, table<(typeof rows)[number]>([
+    { head: "应用", cell: (r) => h("div", null, link(at.app(r.app.name), r.app.title || r.app.name, "strong"), r.app.title ? h("small", null, r.app.name) : null) },
+    { head: "状态", cell: (r) => chip(r.health.text, r.health.dot || undefined) },
+    { head: "每天的任务", cell: (r) => sparkline(perDay(r.mine.filter((t) => !taskFailed(t)), days, (t) => t.end), perDay(r.failed, days, (t) => t.end)) },
+    { head: "任务", num: true, cell: (r) => count(r.mine.length) },
+    { head: "完成率", num: true, cell: (r) => completedShare(r.mine, r.failed.length) },
+    { head: "token", num: true, cell: (r) => tokens(r.sum.in + r.sum.out) },
+    { head: "成本", num: true, cell: (r) => usd(r.sum.usd) },
+    { head: "今天 / 每日上限", num: true, cell: (r) => todayOfCap(r.app, r.today) },
+  ], rows, { href: (r) => at.app(r.app.name), empty: "还没有应用。登记一个，它才能发任务。" })));
+  parts.push(h("div", "two",
+    card({ title: "合计", sub: `最近 ${days} 天`, right: link(at.cost(), "成本和模型价格") }, stats(stat("任务", count(tasks.length), `${failed} 个没完成`), stat("成本", usd(sum.usd), "按 API 价格算"))),
+    card({ title: "服务", right: link(at.system(), "系统") }, stats(stat("正在跑", `${now.running} / ${now.limit}`, "个位子在用"), stat("排队", count(now.queued), "个在等"))),
   ));
-
-  // Every model with a price, and every model that ran without one.
-  const models = [...new Set([...prices.map((p) => p.model), ...totals.map((t) => lineOf(t.model))])].sort();
-  const modelRows = models.map((model) => ({ model, price: prices.find((p) => p.model === model), sum: sumOf(totals.filter((t) => lineOf(t.model) === model)) }));
-  parts.push(section("By model", h("span", "spacer"), button("Add a model", () => priceDialog())));
-  parts.push(table<(typeof modelRows)[number]>([
-    { head: "Model", cell: (r) => h("div", null, h("strong", null, r.model), r.price?.source === "owner" ? h("div", "hint", "price set by you") : !r.price ? h("div", "hint minus", "no price: its runs count as $0") : null) },
-    { head: "Runs", num: true, cell: (r) => String(r.sum.runs) },
-    { head: "Input tokens", num: true, cell: (r) => tokens(r.sum.tokens.input) },
-    { head: "Output tokens", num: true, cell: (r) => tokens(r.sum.tokens.output) },
-    { head: "Read from cache", num: true, cell: (r) => tokens(r.sum.tokens.cacheRead) },
-    { head: "Written to cache", num: true, cell: (r) => tokens(r.sum.tokens.cacheWrite5m + r.sum.tokens.cacheWrite1h) },
-    { head: "Price, input", num: true, cell: (r) => (r.price ? `$${r.price.input}` : "") },
-    { head: "Price, output", num: true, cell: (r) => (r.price ? `$${r.price.output}` : "") },
-    { head: "Cost", num: true, cls: "strong", cell: (r) => usd(r.sum.costUsd) },
-    { head: "", cell: (r) => h("div", "acts",
-      button(r.price ? "Edit price" : "Set price", () => priceDialog(r.price ?? { model: r.model, input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, source: "owner" })),
-      r.price?.source === "owner" ? button("Reset", async () => { await put.resetPrice(r.model).catch(() => {}); go(location.hash.slice(1) || "/"); }) : null) },
-  ], modelRows));
-  parts.push(hint("Prices are US dollars per million tokens. The cost is what the same tokens would cost through the API; on a Claude subscription it is not what you are billed."));
-
-  parts.push(section("Applications", h("span", "spacer"), link(at.newApp(), "New application", "btn primary")));
-  const appRows = applications.map((app: Application) => ({ app, sum: sumOf(totals.filter((t) => t.application === app.name)) }));
-  parts.push(table<(typeof appRows)[number]>([
-    { head: "Application", cell: (r) => h("div", null, link(at.app(r.app.name), r.app.name, "strong"), r.app.title ? h("div", "hint", r.app.title) : null) },
-    { head: "Status", cell: (r) => (r.app.enabled ? chip("On", "ok") : chip("Off")) },
-    { head: "Requests", num: true, cell: (r) => String(Object.keys(r.app.requests).length) },
-    { head: "Runs", num: true, cell: (r) => String(r.sum.runs) },
-    { head: "Tokens", num: true, cell: (r) => tokens(sumTokens(r.sum.tokens)) },
-    { head: "Cost", num: true, cell: (r) => usd(r.sum.costUsd) },
-    { head: "Charged to users", num: true, cell: (r) => h("div", null,
-      r.app.creditUsd ? usd(r.sum.charged * r.app.creditUsd) : credits(r.sum.charged, r.app.name),
-      h("div", "hint", r.app.creditUsd ? `${credits(r.sum.charged, r.app.name)} at ${usd(r.app.creditUsd)}` : "no rate set, so not in dollars")) },
-  ], appRows, { href: (r) => at.app(r.app.name), empty: "No applications yet. Register one to let it send tasks." }));
-  parts.push(hint("Users, credit, requests and runs are inside each application. Each application counts in its own credit, so nothing here adds one application's credit to another's."));
   return parts;
 }
 
-// Kept next to the home page: the form for a new application is the other way in.
 export async function newAppPage(): Promise<Node[]> {
   const prices = await get.prices();
-  const name = textInput("", "for example chat-demo");
-  const title = textInput("", "optional");
+  const name = textInput("", "例如 chat-demo");
+  const title = textInput("", "例如 聊天演示");
   const domain = textInput("172.16.0.0/12");
-  const request = textInput("", "for example reading");
-  const model = select(prices.map((p): [string, string] => [p.model, p.model]), prices.find((p) => p.model.includes("haiku"))?.model ?? prices[0]?.model ?? "", "Model");
-  const price = textInput("1");
-  price.inputMode = "numeric";
+  const cap = textInput("", "例如 10");
+  cap.inputMode = "decimal";
+  const request = textInput("", "例如 chat");
+  const model = select(prices.map((p): [string, string] => [p.model, p.model]), prices.find((p) => p.model.includes("haiku"))?.model ?? prices[0]?.model ?? "", "模型");
+  const each = textInput("0.05");
+  each.inputMode = "decimal";
   const error = h("p", "error");
   error.hidden = true;
-  const save = h("button", "primary", "Register");
+  const save = h("button", "primary", "登记并生成 key");
   save.type = "submit";
-  const form = h("form", "form card",
-    h("div", "grid2", field("Name", name, "Small letters, digits and . _ - . It is part of every call and of the credit's name, so it cannot be changed later."), field("Title", title)),
-    field("Allowed callers", domain, "Where its calls may come from, separated by commas: IP addresses, ranges such as 10.0.0.0/8, domain names of a deployed site, or * for anywhere. From this machine, calls reach the container as 172.16.0.0/12."),
-    h("h2", null, "Its first request"),
-    hint("An application needs at least one request. The prompt, tools and limits are set on the request's own page afterwards."),
-    h("div", "grid3", field("Request name", request), field("Model", model), field("Price of one call, in credits", price)),
-    error, h("div", "dialog-foot", link(at.home(), "Cancel", "btn"), save));
+  const form = h("form", null,
+    h("div", "two",
+      card({ title: "接入" }, field("代号", name, "小写字母、数字和 . _ -，之后不能改。"), field("名字", title, "只在控制台里显示。"),
+        field("从哪里调用", domain, "IP、地址段或域名，用逗号隔开。从这台机器调用，地址是 172.16.0.0/12。")),
+      card({ title: "花费上限" }, field("每天最多花（美元）", cap, "必填。到了就拒绝新的调用，直到第二天。"))),
+    card({ title: "第一个 request type", sub: "没登记的调用，CCaaS 直接拒绝" },
+      h("div", "grid3", field("代号", request), field("模型", model), field("每次调用最多花（美元）", each)),
+      hint("提示词、工具和能访问的地址，登记以后在这个 request type 的页面里填。")),
+    error, h("div", "row", save, link(at.home(), "取消", "btn")));
+  const dollars = (input: HTMLInputElement, what: string) => { const n = Number(input.value.trim().replace(/^\$/, "")); if (!Number.isFinite(n) || n <= 0) throw new Error(`${what}：请填一个大于 0 的数。`); return n; };
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     error.hidden = true;
+    save.disabled = true;
     try {
-      const credit = Number(price.value);
-      if (!request.value.trim()) throw new Error("Give the first request a name.");
-      if (!Number.isInteger(credit) || credit < 0) throw new Error("The price is a whole number of credits from 0.");
+      const daily = dollars(cap, "每天最多花"), costUsd = dollars(each, "每次调用最多花");
+      if (!request.value.trim()) throw new Error("请填第一个 request type 的代号。");
       const made = await put.newApplication({
         name: name.value.trim(), title: title.value.trim() || undefined, domain: domain.value.split(",").map((s) => s.trim()).filter(Boolean),
-        requests: { [request.value.trim()]: { credit, model: model.value, tools: [], limits: { modelCalls: 5, costUsd: 0.05, minutes: 3 } } },
+        // The price in credits is the application's business and leaves CCaaS with the balances; until then 0 charges nobody.
+        requests: { [request.value.trim()]: { credit: 0, model: model.value, tools: [], limits: { modelCalls: 5, costUsd, minutes: 3 } } },
       });
       sessionStorage.setItem("ccaas.newKey", JSON.stringify({ name: made.application.name, key: made.key }));
+      try { await put.dailyCap(made.application.name, daily); }
+      catch (err) { sessionStorage.setItem("ccaas.newKeyNote", `应用已登记，但是每日上限没有存上：${(err as Error).message}`); }
+      forgetCalls();
       go(at.settings(made.application.name));
-    } catch (err) { error.textContent = (err as Error).message; error.hidden = false; }
+    } catch (err) { error.textContent = (err as Error).message; error.hidden = false; } finally { save.disabled = false; }
   });
-  return [head("New application"), form];
+  return [head({ title: "登记新应用", sub: "登记以后拿到一个 key，应用用它发任务" }), form];
 }

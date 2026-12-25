@@ -2,7 +2,7 @@
 // is narrowed to. So Back, a reload and a link all lead to the same page.
 
 export interface Place {
-  /** The parts of the path, decoded: ["apps", "chat", "users", "alice@example.com"]. */
+  /** The parts of the path, decoded: ["apps", "chat", "tasks", "t-1"]. */
   path: string[];
   query: URLSearchParams;
 }
@@ -25,17 +25,17 @@ const withQuery = (path: string, q?: Record<string, string | number | undefined>
 /** The addresses of the pages. */
 export const at = {
   home: (q?: Record<string, string | undefined>) => withQuery("/", q),
+  issues: () => "/issues",
+  issue: (id: string) => `/issues/${e(id)}`,
+  cost: (q?: Record<string, string | undefined>) => withQuery("/cost", q),
   system: () => "/system",
+  session: (id: string) => `/system/sessions/${e(id)}`,
   newApp: () => "/new",
   app: (name: string, q?: Record<string, string | undefined>) => withQuery(`/apps/${e(name)}`, q),
-  request: (app: string, request: string, q?: Record<string, string | undefined>) => withQuery(`/apps/${e(app)}/requests/${e(request)}`, q),
-  newRequest: (app: string) => `/apps/${e(app)}/new-request`,
-  users: (app: string, q?: Record<string, string | number | undefined>) => withQuery(`/apps/${e(app)}/users`, q),
-  user: (app: string, token: string, q?: Record<string, string | undefined>) => withQuery(`/apps/${e(app)}/users/${e(token)}`, q),
-  ledger: (app: string, q?: Record<string, string | undefined>) => withQuery(`/apps/${e(app)}/ledger`, q),
-  runs: (app: string, q?: Record<string, string | number | undefined>) => withQuery(`/apps/${e(app)}/runs`, q),
-  session: (id: string) => `/system/sessions/${e(id)}`,
+  task: (app: string, taskId: string) => `/apps/${e(app)}/tasks/${e(taskId)}`,
   settings: (app: string) => `/apps/${e(app)}/settings`,
+  request: (app: string, request: string) => `/apps/${e(app)}/requests/${e(request)}`,
+  newRequest: (app: string) => `/apps/${e(app)}/new-request`,
 };
 
 /** Goes to a page. `replace`: without a step in the history, for a filter that changes as it is typed. */
