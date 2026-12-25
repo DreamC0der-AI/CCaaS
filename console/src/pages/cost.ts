@@ -1,6 +1,6 @@
 // What everything cost, per day, application and model, and the prices it is counted at.
 import { get, type PriceLine, put } from "../api.js";
-import { costOf, endOf, forgetCalls, recentCalls, spentToday, sumOf, tokensIn, tokensOut } from "../data.js";
+import { costOf, endOf, forgetCalls, recentCalls, sumOf, tokensIn, tokensOut } from "../data.js";
 import { columns, daysOf, daysSwitch, perDay } from "../parts.js";
 import { at, go } from "../router.js";
 import { button, card, count, dayStart, field, h, head, hint, link, openDialog, percent, stat, stats, table, textInput, tokens, usd } from "../ui.js";
@@ -55,7 +55,7 @@ export async function costPage(query: URLSearchParams): Promise<Node[]> {
   return [
     head({ title: "成本和模型价格", sub: "成本按 API 价格算，用订阅登录时不等于实际账单", right: [daysSwitch(days)] }), ...cutNotice(calls),
     card({ title: "合计", sub: `最近 ${days} 天` },
-      stats(stat("成本", usd(all.usd), "所有应用"), stat("token", tokens(all.in + all.out), `输入 ${tokens(all.in)}，输出 ${tokens(all.out)}`), stat("今天", usd(applications.reduce((n, a) => n + spentToday(calls.runs, a.name), 0)), "所有应用")),
+      stats(stat("成本", usd(all.usd), "所有应用"), stat("token", tokens(all.in + all.out), `输入 ${tokens(all.in)}，输出 ${tokens(all.out)}`), stat("今天", usd(applications.reduce((n, a) => n + a.spentTodayUsd, 0)), "所有应用")),
       series.length ? columns(series, usd) : null),
     card({ title: "按应用" }, table<(typeof rows)[number]>([
       { head: "应用", cell: (r) => link(at.app(r.app.name), r.app.title || r.app.name, "strong") },
@@ -63,7 +63,7 @@ export async function costPage(query: URLSearchParams): Promise<Node[]> {
       { head: "token", num: true, cell: (r) => tokens(r.sum.in + r.sum.out) },
       { head: "成本", num: true, cell: (r) => usd(r.sum.usd) },
       { head: "占比", num: true, cell: (r) => (all.usd ? percent(r.sum.usd / all.usd) : "") },
-      { head: "今天 / 每日上限", num: true, cell: (r) => todayOfCap(r.app, spentToday(calls.runs, r.app.name)) },
+      { head: "今天 / 每日上限", num: true, cell: (r) => todayOfCap(r.app) },
     ], rows, { href: (r) => at.app(r.app.name), empty: "还没有应用。" })),
     card({ title: "按模型", sub: "价格是每百万 token 的输入和输出", right: button("加一个模型", () => priceDialog(), "text") }, table<(typeof models)[number]>([
       { head: "模型", cell: (m) => h("div", null, h("b", null, m.model), m.price?.source === "owner" ? h("small", null, "你改过价格") : !m.price ? h("small", "minus", "没有价格，按 $0 算") : null) },

@@ -1,6 +1,6 @@
 // One application's settings: who may call it, its request types, its daily limit, its
-// keys, and deleting it. Credit is the application's business and is on its way out of
-// CCaaS: until the balances have moved, the last panel is the one place to give some.
+// keys, and deleting it. Credit is the application's business: only for an application whose
+// balances CCaaS still keeps, a panel is the one place to give some.
 import { type Application, get, put, type RequestDef } from "../api.js";
 import { forgetCalls, health, issuesOf, recentCalls } from "../data.js";
 import { at, go } from "../router.js";
@@ -10,6 +10,8 @@ import { views } from "./app.js";
 /** What a request type may reach on the network, in a few words. */
 export const reach = (r: RequestDef) => [r.network?.publicInternet ? "整个公网" : "", ...(r.network?.allow ?? [])].filter(Boolean).join("、") || "不能访问";
 const limitsOf = (r: RequestDef) => [r.limits?.costUsd && usd(r.limits.costUsd), r.limits?.minutes && `${r.limits.minutes} 分钟`, r.limits?.modelCalls && `${r.limits.modelCalls} 次模型调用`].filter(Boolean).join("，");
+
+const listOf = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
 
 function creditDialog(app: Application, take: boolean): void {
   const user = textInput("", "应用给这个用户的编号");
@@ -31,7 +33,7 @@ function creditDialog(app: Application, take: boolean): void {
 export async function settingsPage(name: string): Promise<Node[]> {
   const [app, calls] = await Promise.all([get.application(name), recentCalls()]);
   const filed = app.source === "file";
-  const state = health(app, issuesOf([app], calls.runs));
+  const state = health(app, issuesOf([app], calls));
   const again = () => { forgetCalls(); go(at.settings(name)); };
 
   // The key of an application that was just registered is shown here, once.
@@ -44,10 +46,11 @@ export async function settingsPage(name: string): Promise<Node[]> {
 
   const title = textInput(app.title ?? "", "只在控制台里显示");
   const domain = textInput(app.domain.join(", "));
+  const origins = textInput((app.origins ?? []).join(", "), "没有");
   const enabled = checkbox("启用。关掉以后，它的 key 不能用。", app.enabled);
-  if (filed) for (const c of [title, domain, enabled.input]) c.disabled = true;
+  if (filed) for (const c of [title, domain, origins, enabled.input]) c.disabled = true;
   const save = button("保存", async () => {
-    await put.application(app, { title: title.value.trim() || undefined, enabled: enabled.input.checked, domain: domain.value.split(",").map((s) => s.trim()).filter(Boolean) });
+    await put.application(app, { title: title.value.trim() || undefined, enabled: enabled.input.checked, domain: listOf(domain.value), origins: listOf(origins.value) });
     toast("已保存。");
     again();
   }, "primary");
@@ -68,7 +71,7 @@ export async function settingsPage(name: string): Promise<Node[]> {
   if (note) parts.push(notice("warn", note));
   if (filed) parts.push(notice("info", app.fileMissing ? "登记这个应用的文件已经不在了。它还按原来的样子工作，可以在这里删除。" : "这个应用登记在文件里。名字、来源地址、request type 和 key 在文件里改，改完重启 CCaaS。每日上限在这里改。"));
   parts.push(h("div", "two",
-    card({ title: "接入" }, facts(["代号", app.name], ["登记于", dayName(new Date(app.createdAt))]), field("名字", title), field("从哪里调用", domain, "IP、地址段或域名，用逗号隔开。* 是任何地方。"), enabled.box,
+    card({ title: "接入" }, facts(["代号", app.name], ["登记于", dayName(new Date(app.createdAt))]), field("名字", title), field("从哪里调用", domain, "IP、地址段或域名，用逗号隔开。* 是任何地方。"), field("哪些网页可以直接调用", origins, "网页的域名，用逗号隔开。只从服务器调用就留空。"), enabled.box,
       h("div", "row", filed ? null : save, filed ? null : newKey("换一个 key", "现在的 key 马上失效，用它的程序都要换成新的。任务不受影响。", () => put.newKey(name), "应用每次调用时，用它做 Bearer token。"))),
     card({ title: "花费上限", sub: "按应用算" }, field("每天最多花（美元）", cap, "到了就拒绝新的调用，直到第二天（按服务器的时间）。"), h("div", "row", saveCap),
       hint("每次调用的上限在各个 request type 里设。"))));
@@ -84,7 +87,7 @@ export async function settingsPage(name: string): Promise<Node[]> {
   filed ? null : h("div", "row", link(at.newRequest(name), "加一个 request type", "btn")),
   h("p", "note", "提示词跟着 request type 登记，这里只显示代号，不显示内容。")));
 
-  parts.push(card({ title: "credit", sub: "临时保留，余额搬到应用以后去掉" },
+  if (app.balances !== "application") parts.push(card({ title: "credit", sub: "临时保留，余额搬到应用以后去掉" },
     hint("这里只能给用户加或收回 credit，不显示谁有多少。新的 request type 不收 credit。"),
     h("div", "row", button("加 credit", () => creditDialog(app, false)), button("收回 credit", () => creditDialog(app, true)),
       filed ? null : button("改每次收多少 credit", () => {

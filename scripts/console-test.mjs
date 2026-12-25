@@ -126,6 +126,11 @@ try {
   call("task-retried", "reading", "failed", 20, 10); call("task-retried", "reading", "completed", 19, 30); call("task-retried", "tidy", "completed", 19, 45);
   call("task-blocked", "reading", "completed", 12, 8, [{ host: "fonts.example.com", port: 443, reason: "not_listed", count: 2 }]);
   call("task-restart", "reading", "server_restarted", 5 * 1440, 6);
+  // A task whose calls are numbered: call 1 failed and was tried again, call 2 of the same request type did not come right.
+  const numbered = db.prepare("INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, duration_ms, credit, charged, model_calls, simulated_usd, call_id) VALUES (?, 'memo', 'reading', '', 'task-numbered', ?, 'claude-haiku-5-5', 'claude-code', ?, 5000, 0, 0, 1, 0.01, ?)");
+  for (const [minutesAgo, outcome, callId] of [[9, "failed", "part-1"], [8, "timed_out", "part-2"], [7, "completed", "part-1"]]) numbered.run(new Date(now - minutesAgo * 60_000).toISOString(), `s-numbered-${minutesAgo}`, outcome, callId);
+  const refuse = db.prepare("INSERT INTO refusals (application, day, code, count, last_at) VALUES (?,?,?,?,?)");
+  for (const [code, count, ago] of [["domain_not_allowed", 7, 60_000], ["invalid_input", 3, 5 * 86_400_000]]) { const at = new Date(now - ago).toISOString(); refuse.run("memo", at.slice(0, 10), code, count, at); }
   db.prepare("INSERT INTO ledger (ts, kind, application, user_token, credits, balance, request, track_id, price) VALUES (?,?,?,?,?,?,?,?,?)").run(new Date(now).toISOString(), "refused", "chat", "user:bob", 0, 1, "chat-opus", "trk_refused", 40);
   db.close();
 
@@ -144,7 +149,7 @@ try {
     check("a wrong time is refused", (await api("GET", "/runs?since=yesterday")).status === 400);
     const totals = (await api("GET", "/runs/totals?registered=1")).body.totals;
     const sum = totals.reduce((n, t) => n + t.runs, 0);
-    check("totals count every run, by application and model", sum === 85 && totals.length === 3 && totals.every((t) => t.tokens.input > 0 && t.costUsd > 0), totals.map((t) => [t.application, t.model, t.runs]));
+    check("totals count every run, by application and model", sum === 88 && totals.length === 3 && totals.every((t) => t.tokens.input > 0 && t.costUsd > 0), totals.map((t) => [t.application, t.model, t.runs]));
     const use = (await api("GET", "/quotas?application=chat&limit=10&use=1")).body.quotas;
     check("users come with their runs", use.length === 3 && use.every((u) => u.use?.runs === 20), use.map((u) => u.use));
     const ledger = (await api("GET", "/quotas/ledger?application=chat&userToken=user%3Aalice&runs=1&limit=5")).body.entries;
@@ -199,6 +204,7 @@ try {
   const issues = await text("#body");
   check("an address the sandbox refused is an exception", issues.includes("Memo：1 个任务访问了没有允许的地址") && issues.includes("fonts.example.com:443"), issues);
   check("a restart is over once later calls completed", /已过去[\s\S]*Memo：1 个任务被服务重启打断/.test(issues), issues);
+  check("calls from an unknown address are an exception, refusals of days ago are not", issues.includes("Memo：7 次调用被拒绝") && issues.includes("来源地址没有登记") && !issues.includes("输入格式不对"), issues);
   await shot("exceptions");
   await after(() => page.locator("#body .issue", { hasText: "没有允许的地址" }).click());
   check("an exception names the request type and lists its tasks", (await text("#body")).includes("reading") && (await text("#body .table")).includes("task-blocked"));
@@ -217,6 +223,9 @@ try {
   check("a list of ten can be made longer", (await taskRows.count()) === 10);
   await page.getByRole("button", { name: "再看 20 个" }).click();
   check("and is", (await taskRows.count()) > 10);
+  check("with numbered calls each number has to come right", /超时/.test(await taskRows.filter({ hasText: "task-numbered" }).innerText()), await taskRows.filter({ hasText: "task-numbered" }).innerText());
+  const refusedCard = await page.locator("#body .card", { hasText: "被拒绝的调用" }).last().innerText();
+  check("refused calls are counted by reason", /来源地址没有登记\s+7/.test(refusedCard) && /输入格式不对\s+3/.test(refusedCard), refusedCard);
   const sums = await page.locator("#body .card", { hasText: "应用登记过的调用方式" }).innerText();
   check("sums per request type include one that is no longer registered", ["reading", "tidy"].every((w) => sums.includes(w)));
   await clean("application");
@@ -234,6 +243,11 @@ try {
   check("Back leads to the search again", (await page.locator("#body input[type=search]").inputValue()) === "retried");
   await open("/apps/memo/tasks/task-");
   check("a part of a TaskId is not a task", (await text("#body")).includes("没有这个 TaskId 的记录"));
+  await open("/apps/memo/tasks/task-numbered");
+  check("a numbered call shows its number", (await text("#body .table")).includes("part-2"));
+  // The browser reports the 404 of the unknown task as an error of the page; it is the point here.
+  const at404 = errors.findIndex((e) => /status of 404/.test(String(e)));
+  check("the server knows no such task (404)", at404 >= 0 && errors.splice(at404, 1).length === 1);
   await open("/apps/chat?show=bad&days=30");
   check("only the tasks with a problem can be shown", (await taskRows.count()) > 0 && (await taskRows.locator(".pill").allInnerTexts()).every((t) => t !== "完成"));
 
@@ -255,6 +269,9 @@ try {
   await open("/apps/memo/settings");
   await clean("settings");
   await shot("settings");
+  await page.locator("label.field", { hasText: "哪些网页可以直接调用" }).locator("input").fill("notes.example.com");
+  await after(() => page.getByRole("button", { name: "保存", exact: true }).click());
+  check("web pages that may call are saved", (await appNow("memo")).origins?.join() === "notes.example.com", (await appNow("memo")).origins);
   await page.locator("label.field", { hasText: "每天最多花" }).locator("input").fill("0.01");
   await after(() => page.getByRole("button", { name: "保存上限" }).click());
   check("the daily limit can be set", (await appNow("memo")).dailyUsd === 0.01);
@@ -287,6 +304,10 @@ try {
   const had = await held();
   await dialogSubmit();
   check("credit can still be given while it lives in CCaaS", (await held()) === had + 25);
+  check("the web pages stay when something else is saved", (await appNow("memo")).origins?.join() === "notes.example.com");
+  await api("PUT", "/applications/memo/balances", { balances: "application" });
+  await open("/apps/memo/settings");
+  check("an application that keeps its balances has nothing about credit", !(await text("#body")).includes("credit"));
   const oldKey = (await appNow("chat")).tokenId;
   await open("/apps/chat/settings");
   await page.getByRole("button", { name: "换一个 key" }).click();

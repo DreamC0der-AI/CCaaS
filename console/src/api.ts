@@ -47,6 +47,12 @@ export interface Application {
   name: string;
   title?: string;
   domain: string[];
+  /** Web pages that may call the API themselves, by host name. */
+  origins?: string[];
+  /** "application": the application keeps its users' balances itself, and CCaaS takes no credit for it. */
+  balances?: "application";
+  /** What its calls cost since midnight on the server's clock: what the daily limit is held against. */
+  spentTodayUsd: number;
   /** What one credit is worth in US dollars, when the owner has set it. */
   creditUsd?: number;
   dailyUsd?: number;
@@ -71,6 +77,8 @@ export interface Run {
   request: string;
   /** The TaskId: the application's own name for the task. Never taken apart. */
   trackId: string;
+  /** The application's own number for this call within the task, when it gives one. */
+  callId?: string;
   model: string; outcome: string; overLimit?: string; durationMs?: number;
   cost?: { modelCalls?: number; simulatedUsd?: number; tokens?: Tokens; unpriced?: string[] };
   /** What the sandbox refused the run (network_blocked). */
@@ -81,7 +89,13 @@ export interface Session {
   id: string; title: string; model?: string; systemPrompt?: string; application?: string; request?: string; userToken?: string; trackId?: string;
   status?: string; createdAt: string; updatedAt: string; turns?: number; totalCostUsd?: number;
 }
-export interface TaskNow { trackId?: string; status?: string }
+/** What a task used and what of it runs now (GET /tasks/:trackId/usage). Calls are newest first. */
+export interface TaskUsage {
+  running: { callId: string | null; request: string; startedAt: string }[];
+  calls: (Pick<Run, "request" | "model" | "outcome" | "overLimit" | "blocked"> & { callId: string | null; endedAt: string; durationMs: number | null; cost: Run["cost"] | null })[];
+}
+/** Calls that were refused before they ran, by reason. */
+export interface Refusal { application: string; code: string; count: number; lastAt: string }
 export interface SessionEvent { type: string; seq: number; ts: string; [more: string]: unknown }
 export interface FileProblem { file: string; application?: string; message: string }
 
@@ -104,16 +118,21 @@ export const get = {
   /** Calls, newest first. Without an application: of every application that is registered. */
   runs: (q: { application?: string; search?: string; days?: number; limit: number; offset?: number }) =>
     api<{ runs: Run[]; total: number }>("GET", `/runs${query({ ...q, registered: q.application ? undefined : 1 })}`),
-  /** What runs now, and what waits. */
-  tasks: (application?: string) => api<{ tasks: TaskNow[]; running: number; limit: number; queued: number }>("GET", `/tasks${query({ application })}`),
+  /** Refused calls of so many days; the server counts them by day (UTC), so the first day is whole. */
+  refusals: (days: number) => api<{ refusals: Refusal[] }>("GET", `/refusals${query({ days })}`).then((r) => r.refusals),
+  /** One task of an application, by its exact TaskId; undefined when there is none. */
+  usage: (application: string, trackId: string) => api<{ usage: TaskUsage }>("GET", `/tasks/${e(trackId)}/usage${query({ application })}`)
+    .then((r): TaskUsage | undefined => r.usage, (err) => { if (err instanceof ApiError && err.status === 404) return undefined; throw err; }),
+  /** How much runs now, and what waits. */
+  tasks: () => api<{ running: number; limit: number; queued: number }>("GET", "/tasks"),
   /** The sessions that are no application's, latest first. */
   ownSessions: (limit: number) => api<{ sessions: Session[]; nextCursor: string | null }>("GET", `/sessions?limit=${limit}&application=`),
 };
 
 export const put = {
   /** Replaces what an application is: its title, callers, requests and whether it is on. */
-  application: (app: Application, change: Partial<Pick<Application, "title" | "domain" | "requests" | "enabled">>) =>
-    api<{ application: Application }>("PUT", `/applications/${e(app.name)}`, { title: app.title, domain: app.domain, requests: app.requests, enabled: app.enabled, ...change }),
+  application: (app: Application, change: Partial<Pick<Application, "title" | "domain" | "origins" | "requests" | "enabled">>) =>
+    api<{ application: Application }>("PUT", `/applications/${e(app.name)}`, { title: app.title, domain: app.domain, origins: app.origins, requests: app.requests, enabled: app.enabled, ...change }),
   newApplication: (body: { name: string; title?: string; domain: string[]; requests: Record<string, RequestDef> }) =>
     api<{ application: Application; key: string }>("POST", "/applications", { ...body, enabled: true }),
   deleteApplication: (name: string) => api("DELETE", `/applications/${e(name)}`),

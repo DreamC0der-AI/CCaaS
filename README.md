@@ -95,11 +95,11 @@ On a server with direct internet access none of this is needed.
   applications and finds exceptions. The overview says what needs a look now and how each
   application is doing; an application's page lists its tasks by TaskId with status,
   model, tokens, dollars and time; a task shows its calls by request type; the exceptions
-  put the same error of the same request type in one line, with the TaskIds. It shows no
+  put the same error of the same request type in one line, with the TaskIds, and count the calls that were refused. It shows no
   user of an application, no balance, no price in credit and no prompt. One page for cost
   and model prices, one for the system. Every page has its own address, so Back, a reload
-  and a link work. For as long as credit lives in CCaaS, an application's settings have a
-  panel to give or take back some.
+  and a link work. Only for an application whose balances CCaaS keeps, the settings have a
+  panel to give or take back credit.
 
   ![The console](page-console.png)
 - **Chat demo** in [applications/chat](applications/chat/README.md): an example of an
