@@ -438,10 +438,11 @@ async function api(req, res, url) {
     await readJson(req);
     const order = db.prepare("SELECT * FROM orders WHERE id = ? AND user_id = ?").get(parts[2], user.id);
     if (!order) throw new Refusal(404, "No such order.", "not_found");
+    if (order.status === "paid") return json(res, 200, { ok: true, credits: await creditsOf(user), added: 0 });
     // The order's id is the payment id: if this runs again, nothing is added the second time.
     const credits = await topUp(user, order.credits, order.id, `${order.pack} pack, simulated payment`);
-    if (order.status !== "paid") db.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ?").run(now(), order.id);
-    return json(res, 200, { ok: true, credits, added: order.status === "paid" ? 0 : order.credits });
+    db.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ?").run(now(), order.id);
+    return json(res, 200, { ok: true, credits, added: order.credits });
   }
 
   throw new Refusal(404, "not found", "not_found");

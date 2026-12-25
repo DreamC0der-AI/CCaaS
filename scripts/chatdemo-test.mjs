@@ -89,6 +89,13 @@ try {
   d.step("resume");
   check("everybody has what they had", await ann.me() === 9 && await ben.me() === 10);
 
+  const paid = db.prepare("SELECT id FROM orders WHERE user_id = 1 AND status = 'paid'").get().id;
+  r = await d.call("POST", `/orders/${paid}/pay`, ann.cookie, {});
+  check("an order paid before the move adds nothing when it is paid again", r.status === 200 && r.body.added === 0 && await ann.me() === 9, r.body);
+  db.prepare("UPDATE orders SET status = 'pending' WHERE id = ?").run(paid);
+  await d.call("POST", `/orders/${paid}/pay`, ann.cookie, {});
+  check("not even when its answer had been lost: the ledger knows the payment", await ann.me() === 9);
+
   section("The demo charges itself");
   r = await ann.say(talk, "how many prompts before this one?");
   check("the old conversation goes on, for one credit", r.status === 200 && r.body.reply === "1" && r.body.charged === 1 && r.body.credits === 8, r.body);

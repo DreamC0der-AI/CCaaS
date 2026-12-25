@@ -43,7 +43,8 @@ export async function step(db, what, { url, key }) {
   db.exec("BEGIN IMMEDIATE");
   try {
     const add = db.prepare("INSERT OR IGNORE INTO ledger (user_id, at, kind, credits, ref) VALUES (?, ?, ?, ?, ?)");
-    for (const e of [...entries].reverse()) if (id.has(e.userToken) && e.credits) add.run(id.get(e.userToken), e.ts, e.kind, e.credits, `ccaas:${e.id}`);
+    // A payment keeps its id, so that paying the same order again still counts once.
+    for (const e of [...entries].reverse()) if (id.has(e.userToken) && e.credits) add.run(id.get(e.userToken), e.ts, e.kind, e.credits, e.paymentId ?? `ccaas:${e.id}`);
     for (const u of users) {
       const q = quotas.find((x) => x.userToken === u.user_token);
       const balance = q?.balance ?? 0;
