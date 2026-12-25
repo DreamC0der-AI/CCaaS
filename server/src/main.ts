@@ -900,8 +900,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       }
       // A track-id belongs to the end user who first used it: another user's request never
       // goes on with that conversation, nor takes the task over.
-      // A conversation from before the application took its users over goes on under its track-id.
-      if (!byTask && session?.userToken && session.userToken !== userToken) {
+      // A task made while the application kept its users itself has "" here and is nobody's: after
+      // a switch back it is refused to every user, since CCaaS cannot tell whose it was.
+      if (!byTask && session?.userToken !== undefined && session.userToken !== userToken) {
         throw new HttpError(409, `the track-id ${trackId} belongs to another end user of ${app.name}; use a track-id of this user's own`, "track_id_taken");
       }
       // Nor does the owner's login go on with an application's task (it would read the user's

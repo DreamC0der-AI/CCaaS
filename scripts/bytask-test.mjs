@@ -138,6 +138,8 @@ try {
   check("the owner tries a request", r.status === 200 && /trial/.test(r.body.result), r.body);
   r = await call("PUT", `/applications/${APP}/balances`, { body: { balances: "ccaas" } });
   check("back to CCaaS", r.status === 200 && !r.body.application?.balances, r.body);
+  r = await task({ trackId: "talk", userToken: "u1", text: "how many prompts before this one?" });
+  check("a conversation without a known user goes to nobody: 409", refused(r, 409, "track_id_taken"), r.body);
   r = await task({ trackId: "again", userToken: "u1", text: "hi" });
   check("it charges again, from the balance as it was", r.status === 200 && r.body.charged === 3 && r.body.creditLeft === 1, r.body);
 } catch (err) {
