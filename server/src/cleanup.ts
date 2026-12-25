@@ -5,10 +5,12 @@
 //
 // The idle cleanup deletes the sessions nobody has used for CCAAS_IDLE_DAYS (30 by
 // default), when the server starts and once a day.
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { config } from "./config.js";
 import { isRunningIn, killTurn } from "./runner.js";
 import { claudeIdsOf, clientOf, deleteSession, listSessions, ownFolder, type SessionMeta } from "./store.js";
-import { endUserOf, endUserSpacesOf, releaseSpace, type Space, spaceOfSession } from "./spaces.js";
+import { endUserOf, endUserSpacesOf, releaseSpace, returnUser, type Space, spaceOfSession, takeStraySpaces } from "./spaces.js";
 import { removeConversations, removeFolder, removeOrphanProjects, removePrompt, stopWorker, wipeSpace } from "./workspace.js";
 
 const complain = (what: string) => (err: unknown) => console.error(`${what}:`, (err as Error)?.message ?? err);
@@ -88,6 +90,24 @@ export async function sweepIdle(now = Date.now()): Promise<number> {
  */
 export async function sweepSpaces(tokenId: string): Promise<void> {
   for (const space of endUserSpacesOf(tokenId)) await retireIfUnused(space);
+}
+
+/**
+ * The first start after a restore (docker/restore.sh leaves the mark): what end users left in
+ * their folders goes before any request is taken, so that nobody is given another's files.
+ */
+export async function cleanAfterRestore(tokenIds: string[]): Promise<void> {
+  const mark = join(config.dataDir, ".restored");
+  if (!existsSync(mark)) return;
+  for (const id of tokenIds) await sweepSpaces(id);
+  let emptied = 0;
+  for (const space of takeStraySpaces()) {
+    try { await wipeSpace(space); returnUser(space); emptied++; }
+    catch (err) { complain(`could not empty ${space.user}, which stays out of use`)(err); }
+    stopWorker(space.id);
+  }
+  rmSync(mark, { force: true });
+  console.log(`after a restore: emptied ${emptied} folder${emptied === 1 ? "" : "s"} of users the backup does not know`);
 }
 
 /** Removes what Claude Code still keeps of sessions deleted before deleting removed it. */

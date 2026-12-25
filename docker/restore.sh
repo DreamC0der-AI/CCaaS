@@ -40,4 +40,6 @@ mv "$before.tmp" "$before"
 echo "Restoring $name"
 find /data -mindepth 1 -maxdepth 1 ! -name logs -exec rm -rf {} +
 tar -xzf "$file" -C /data
+# The server empties the folders of end users this backup does not know before it takes requests.
+touch /data/.restored
 echo "Done. Start the server again; to undo, restore $(basename "$before")."

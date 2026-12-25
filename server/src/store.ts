@@ -48,6 +48,8 @@ export interface SessionMeta {
   application?: string;
   request?: string;
   userToken?: string;
+  /** The owner's login sent this task itself, to try a request, in a space apart from the user's (privacy.ts). */
+  ownerTrial?: true;
   /**
    * The track-id of the task this session is the conversation of (POST /tasks). A
    * track-id names one session within its space; requests with the same track-id
@@ -211,6 +213,7 @@ export interface SessionOptions {
   application?: string;
   request?: string;
   userToken?: string;
+  ownerTrial?: true;
   /** A folder chosen for the session, instead of one of its own. */
   cwd?: string;
 }
@@ -240,6 +243,7 @@ export function createSession(opts: SessionOptions): SessionMeta {
     application: opts.application,
     request: opts.request,
     userToken: opts.userToken,
+    ownerTrial: opts.ownerTrial,
     status: "idle",
     createdAt: now,
     updatedAt: now,

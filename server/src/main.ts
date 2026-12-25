@@ -10,7 +10,7 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, rotateClientToken, setClientTokenSecret,
 } from "./auth.js";
 import { BackupError, listBackups, makeBackup, startBackups } from "./backup.js";
-import { purgeSession, purgeSpace, sweepIdle, sweepOrphans, sweepSpaces } from "./cleanup.js";
+import { cleanAfterRestore, purgeSession, purgeSpace, sweepIdle, sweepOrphans, sweepSpaces } from "./cleanup.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { outcomeOf } from "./outcomes.js";
 import { applicationsWithRecords, costSince, forgetApplication, ledgerTotals, useByUser } from "./db.js";
@@ -162,15 +162,18 @@ const checkedPrompt = (v: unknown): string | undefined => {
   return text || undefined;
 };
 
+/** What a new id may be; and what one from before 0.5.0 may be, which can still be read and deleted. */
+const ID = /^[\w.:-]{1,200}$/, OLDER_ID = /^[\w.:@-]{1,200}$/;
+
 /** A user token: the id an application gives one of its own end users. Letters, digits and . _ : - , up to 200: no @, so that an email address is never one. */
-const checkedUserToken = (v: unknown): string => {
-  if (typeof v !== "string" || !/^[\w.:-]{1,200}$/.test(v)) throw new HttpError(400, "userToken is required: the application's id for the end user, 1 to 200 letters, digits or . _ : - (no email address)", "invalid_user_token");
+const checkedUserToken = (v: unknown, older = false): string => {
+  if (typeof v !== "string" || !(older ? OLDER_ID : ID).test(v)) throw new HttpError(400, "userToken is required: the application's id for the end user, 1 to 200 letters, digits or . _ : - (no email address)", "invalid_user_token");
   return v;
 };
 
 /** A track-id: the caller's own name for a task. Letters, digits and . _ : - , up to 200: no @, so that an email address is never one. */
-const checkedTrackId = (v: unknown): string => {
-  if (typeof v !== "string" || !/^[\w.:-]{1,200}$/.test(v)) throw new HttpError(400, "trackId is required: 1 to 200 letters, digits or . _ : - (no email address)", "invalid_track_id");
+const checkedTrackId = (v: unknown, older = false): string => {
+  if (typeof v !== "string" || !(older ? OLDER_ID : ID).test(v)) throw new HttpError(400, "trackId is required: 1 to 200 letters, digits or . _ : - (no email address)", "invalid_track_id");
   return v;
 };
 
@@ -791,7 +794,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (route === "DELETE /tasks") {
       // Everything of one end user of an application: each task whose last request was for that user token.
       if (!scope) throw new HttpError(400, "application is required: the name of a registered application", "application_required");
-      const userToken = checkedUserToken(url.searchParams.get("userToken") ?? undefined);
+      const userToken = checkedUserToken(url.searchParams.get("userToken") ?? undefined, true);
       const theirs = listSessions().filter((s) => mine(scope)(s) && s.userToken === userToken);
       for (const s of theirs) await purgeSession(s);
       return json(res, 200, { ok: true, application: scope.name, userToken, deletedTasks: theirs.length });
@@ -846,7 +849,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       }
       // Nor does the owner's login go on with an application's task (it would read the user's
       // conversation in the reply), or the application with one the owner's login tried.
-      if (session && (session.createdBy?.id === "owner") !== (who.kind === "owner")) {
+      if (session && closedToOwner(session) !== (who.kind !== "owner")) {
         throw new HttpError(409, who.kind === "owner" ? `the track-id ${trackId} is a task of ${app.name} itself; use another one to try a request` : `the track-id ${trackId} was used by the owner's login to try a request; use another one`, "track_id_taken");
       }
       // Requests of applications are for end users, and a subscription login is for the owner's own use.
@@ -884,6 +887,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
           session = createSession({
             title: title ?? trackId, ...settings, createdBy: by,
             space: separated() ? space.id : app.tokenId, client: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
+            ownerTrial: who.kind === "owner" ? true : undefined,
           });
           try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
         } else updateMeta(session.id, settings);
@@ -1011,7 +1015,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
     if (parts[2] && parts.length === 3) {
       let trackId: string;
-      try { trackId = checkedTrackId(decodeURIComponent(parts[2])); } catch { throw new HttpError(404, "no such task", "task_not_found"); }
+      try { trackId = checkedTrackId(decodeURIComponent(parts[2]), true); } catch { throw new HttpError(404, "no such task", "task_not_found"); }
       const session = find(scope, trackId);
       if (!session) throw new HttpError(404, "no such task", "task_not_found");
       res.setHeader("X-Track-Id", trackId);
@@ -1239,6 +1243,7 @@ const cleanup = async () => {
     await sweepOrphans([ownerSpace(), ...(separated() ? listApplications().map((a) => spaceOf({ kind: "client", id: a.tokenId })) : [])]);
   } catch (err) { console.error("cleanup failed:", err); }
 };
+await cleanAfterRestore(listApplications().map((a) => a.tokenId));
 void cleanup();
 startBackups();
 setInterval(() => void cleanup(), 86_400_000).unref();

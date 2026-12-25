@@ -9,7 +9,7 @@
 // Without a separate user for Claude Code (a development run) there is one space for all.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.js";
 
@@ -99,6 +99,33 @@ function clientSpace(tokenId: string, create: boolean): Space | undefined {
 export function endUserSpace(tokenId: string, userToken: string): Space {
   if (!separated()) return ownerSpace();
   return clientSpace(endUserSpaceId(tokenId, userToken), true)!;
+}
+
+/**
+ * After a restore the list of users is older than the folders: a folder may hold the files of
+ * someone the list does not know, and its user would be given to somebody else. Takes those
+ * users out of circulation and returns their spaces, to be emptied and then given back
+ * (returnUser).
+ */
+export function takeStraySpaces(): Space[] {
+  if (!separated()) return [];
+  const a = load();
+  const known = new Set(Object.values(a.users));
+  const stray = readdirSync(config.spacesDir).map((d) => Number(/^c(\d+)$/.exec(d)?.[1] ?? NaN))
+    .filter((uid) => uid >= FIRST_CLIENT_UID && uid <= LAST_CLIENT_UID && !known.has(uid));
+  a.free = (a.free ?? []).filter((uid) => !stray.includes(uid));
+  a.next = Math.max(a.next, ...stray.map((uid) => uid + 1));
+  save(a);
+  return stray.map((uid) => {
+    const base = join(config.spacesDir, `c${uid}`);
+    return { id: `stray/${uid}`, user: `c${uid}`, home: join(base, "home"), workspaceRoot: join(base, "work"), tmp: join(base, "tmp") };
+  });
+}
+/** Gives the user of an emptied stray space back. */
+export function returnUser(space: Space): void {
+  const a = load();
+  (a.free ??= []).push(Number(space.user!.slice(1)));
+  save(a);
 }
 
 /** The end users' spaces of an application token that have a user now. */
