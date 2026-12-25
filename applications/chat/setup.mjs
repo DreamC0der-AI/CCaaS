@@ -1,11 +1,11 @@
 // Sets the chat demo up against a CCaaS server: registers the application described in
-// application.json, makes its top-up key, and writes both keys to applications/chat/.env
-// (which git ignores). Run it once, with the owner's token:
+// application.json, tells CCaaS that the demo keeps its users' balances itself, and writes
+// its key to applications/chat/.env (which git ignores). Run it once, with the owner's token:
 //
 //   node applications/chat/setup.mjs http://localhost:8787 "$(./ccaas token)"
 //
-// Run again, it replaces the application's definition and its top-up key, and keeps the
-// application key it wrote before.
+// Run again, it replaces the application's definition and keeps the key it wrote before. A demo
+// whose balances are still in CCaaS keeps them there, and its top-up key: see balances.mjs.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,13 +44,14 @@ else if (r.status === 409) {
   }
 } else fail("could not register the application", r);
 
-// What one credit sells for in this demo (10 for $1.00), so the console shows its costs in its own credits.
-const rate = await call("PUT", `/applications/${definition.name}/credit-rate`, { creditUsd: 0.1 });
-if (rate.status !== 200) fail("could not set the credit rate", rate);
+// A new demo keeps its users' balances itself. One that has users in CCaaS is moved with balances.mjs.
+const quotas = await call("GET", `/quotas?application=${definition.name}`);
+if (quotas.status === 200 && !quotas.data.quotas.length) {
+  r = await call("PUT", `/applications/${definition.name}/balances`, { balances: "application" });
+  if (r.status !== 200) fail("could not say that the demo keeps its balances (this needs CCaaS 0.6)", r);
+}
 
-r = await call("POST", `/applications/${definition.name}/topup-key`, {});
-if (r.status !== 201) fail("could not make the top-up key", r);
-
-writeFileSync(envFile, `# Written by setup.mjs. Keep this file on the server: the browser never gets these keys.\nCCAAS_URL=${url}\nCCAAS_APP_KEY=${appKey}\nCCAAS_TOPUP_KEY=${r.data.key}\n`, { mode: 0o600 });
-console.log(`The application ${definition.name} is registered, and its two keys are in ${envFile}.`);
+const topup = /^CCAAS_TOPUP_KEY=(.+)$/m.exec(before)?.[1];
+writeFileSync(envFile, `# Written by setup.mjs. Keep this file on the server: the browser never gets the key.\nCCAAS_URL=${url}\nCCAAS_APP_KEY=${appKey}\n${topup ? `CCAAS_TOPUP_KEY=${topup}\n` : ""}`, { mode: 0o600 });
+console.log(`The application ${definition.name} is registered, and its key is in ${envFile}.`);
 console.log("Start the demo with: node applications/chat/server.mjs");

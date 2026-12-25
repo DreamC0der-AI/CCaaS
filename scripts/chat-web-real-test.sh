@@ -36,8 +36,8 @@ docker run -d --name "$name" --network "container:$real" --init \
   "$image" >/dev/null || exit 1
 for _ in $(seq 60); do docker exec "$name" curl -sf --noproxy '*' http://127.0.0.1:8786/api/v1/health >/dev/null 2>&1 && break; sleep 1; done
 
-# Register the chat demo there from its application.json, as setup.mjs does, and keep the two keys in memory.
-keys=$(DEF="$(cat applications/chat/application.json)" docker exec -i -u ccaas -e DEF "$name" node --input-type=module - http://127.0.0.1:8786 "$token" "$model" <<'EOF'
+# Register the chat demo there from its application.json, as setup.mjs does, and keep the key in memory.
+appkey=$(DEF="$(cat applications/chat/application.json)" docker exec -i -u ccaas -e DEF "$name" node --input-type=module - http://127.0.0.1:8786 "$token" "$model" <<'EOF'
 const [base, owner, model] = process.argv.slice(2);
 const def = JSON.parse(process.env.DEF);
 if (model) for (const r of Object.values(def.requests)) r.model = model;
@@ -47,17 +47,16 @@ const call = async (method, path, body) => {
 };
 const made = await call("POST", "/applications", def);
 if (made.status !== 201) { console.error("could not register:", JSON.stringify(made.data)); process.exit(1); }
-const topup = await call("POST", `/applications/${def.name}/topup-key`, {});
-if (topup.status !== 201) { console.error("no top-up key:", JSON.stringify(topup.data)); process.exit(1); }
-process.stdout.write(`${made.data.key} ${topup.data.key}`);
+const moved = await call("PUT", `/applications/${def.name}/balances`, { balances: "application" });
+if (moved.status !== 200) { console.error("could not switch the balances:", JSON.stringify(moved.data)); process.exit(1); }
+process.stdout.write(made.data.key);
 EOF
 ) || exit 1
-read -r appkey topupkey <<<"$keys"
 
 docker run -d --name "$chat" --network "container:$real" --init --user 1000:1000 --read-only --cap-drop ALL \
   --tmpfs /data:size=64m,uid=1000 --entrypoint node -w /app -v "$PWD/applications/chat:/app:ro" \
   -e CHAT_HOST=127.0.0.1 -e CHAT_PORT=8785 -e CHAT_DATA_DIR=/data -e CCAAS_URL=http://127.0.0.1:8786 \
-  -e CCAAS_APP_KEY="$appkey" -e CCAAS_TOPUP_KEY="$topupkey" \
+  -e CCAAS_APP_KEY="$appkey" \
   "$image" server.mjs >/dev/null || exit 1
 for _ in $(seq 30); do docker exec "$chat" node -e 'fetch("http://127.0.0.1:8785/api/health").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' 2>/dev/null && break; sleep 1; done
 

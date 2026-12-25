@@ -126,14 +126,14 @@ function chooser() {
     b.addEventListener("click", () => { nextMode = m.id; showMode(); showMessages([]); $("text").focus(); });
     cards.append(b);
   }
-  box.append(cards, el("p", "muted small", "Each reply costs credits, counted by CCaaS for your account in this application."));
+  box.append(cards, el("p", "muted small", "Each reply costs credits, counted for your account here."));
   return box;
 }
 function showMessages(messages) {
   const box = $("messages");
   if (!messages.length) {
     if (!current && modes.length > 1) return box.replaceChildren(chooser());
-    return box.replaceChildren(el("div", "empty muted", "Ask something. Each reply costs credits, counted by CCaaS for your account in this application."));
+    return box.replaceChildren(el("div", "empty muted", "Ask something. Each reply costs credits, counted for your account here."));
   }
   box.replaceChildren(...messages.map((m) => bubble(m.role, m.text, m.role === "assistant" ? creditWord(m.charged) : undefined, m.blocked)));
   box.scrollTop = box.scrollHeight;
