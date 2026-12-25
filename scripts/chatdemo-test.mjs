@@ -54,6 +54,7 @@ async function demo(data, env) {
 
 try {
   const def = JSON.parse(readFileSync("applications/chat/application.json", "utf8"));
+  def.requests.web.limits.minutes = 0.05;
   const made = await ccaas("POST", "/applications", { ...def, name: APP, domain: ["*"] });
   const key = made.body.key;
   const topup = (await ccaas("POST", `/applications/${APP}/topup-key`, {})).body.key;
@@ -101,8 +102,10 @@ try {
   check("the old conversation goes on, for one credit", r.status === 200 && r.body.reply === "1" && r.body.charged === 1 && r.body.credits === 8, r.body);
   r = await ann.say(talk, "fail on purpose");
   check("a reply that did not come costs nothing", r.status === 502 && await ann.me() === 8, r.body);
+  r = await ann.say(await ann.talk("web"), "sleep 8");
+  check("one that used up its limits does, and says so", r.status === 502 && r.body.code === "over_limit" && /used 3 credits/.test(r.body.error) && await ann.me() === 5, r.body);
   r = await ann.buy();
-  check("a payment adds to its own ledger", r.status === 200 && r.body.credits === 18, r.body);
+  check("a payment adds to its own ledger", r.status === 200 && r.body.credits === 15, r.body);
   db.prepare("INSERT INTO ledger (user_id, at, kind, credits, ref) VALUES (2, '', 'spent', -9, 'spent')").run();
   const two = [await ben.talk(), await ben.talk()];
   const got = await Promise.all(two.map((id) => ben.say(id, "sleep 1")));

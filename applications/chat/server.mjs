@@ -5,7 +5,8 @@
 //      (the conversation, a random id) and the call, never a user.
 //   2. It holds the key CCaaS gave the application, which sends tasks. The browser never gets it.
 //   3. It keeps its users' credit itself, in its own ledger: it takes the payment (here a
-//      simulated one: no money moves), sets its own prices, and charges for a reply that came.
+//      simulated one: no money moves), sets its own prices, and charges for a reply
+//      that came, or for a run that used up its limits.
 //
 // A demo set up before CCaaS 0.6 has its users' balances in CCaaS until balances.mjs moved
 // them here; until then CCaaS charges, by user token, and the top-up key adds credit.
@@ -146,6 +147,8 @@ function open() {
 }
 /** What one message of each kind costs, in credits. */
 const PRICES = { [REQUEST]: 1, ...(WEB_REQUEST ? { [WEB_REQUEST]: 3 } : {}) };
+/** Endings without a reply that are charged all the same: the run used up what its request allows. */
+const USED_UP = new Set(["over_limit", "turn_timed_out"]);
 /** What messages on their way will cost, by user: credit that cannot be spent twice. */
 const held = new Map();
 const hold = (user, credits) => held.set(user.id, (held.get(user.id) ?? 0) + credits);
@@ -385,12 +388,15 @@ async function api(req, res, url) {
         if (status === 402) throw noCredit();
         if (status !== 200 || !data.ok) {
           console.error(`CCaaS did not answer a message: ${status} ${data.code ?? ""} ${data.error ?? ""}`);
-          throw new Refusal(502, noReply(data), data.code ?? "no_reply");
+          // A run stopped at its limits did the work and is charged, or it could be repeated for nothing.
+          const used = mine && USED_UP.has(data.code) ? price : 0;
+          if (used) record(user, "spent", -used, `${trackId}/${callId}`);
+          throw new Refusal(502, noReply(mine ? { ...data, charged: used } : data), data.code ?? "no_reply");
         }
         const at = now(), reply = String(data.result ?? ""), charged = mine ? price : data.charged ?? 0;
         // The sites the sandbox refused for this reply (network_blocked), to show under it.
         const blocked = Array.isArray(data.blocked) && data.blocked.length ? data.blocked : undefined;
-        // The reply and its price are written together: a reply that did not come costs nothing.
+        // The reply and its price are written together.
         db.exec("BEGIN");
         try {
           const insert = db.prepare("INSERT INTO messages (conversation_id, role, text, charged, blocked, created_at) VALUES (?, ?, ?, ?, ?, ?)");

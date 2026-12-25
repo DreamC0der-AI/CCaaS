@@ -14,7 +14,7 @@ its own server, and a simulated payment. Use it as a pattern for a real applicat
 | A message | `server.mjs` | `POST /tasks` to CCaaS with the conversation's request, the conversation as the task (`trackId`), an id of its own for the message (`callId`) and `continue`, so that each message goes on with the same conversation. No user is named |
 | Two kinds of conversation | `application.json` | `chat` has no tools. `web` (Chat with web access) has one tool, WebFetch, and may reach only the sites its `network` lists (example.com and en.wikipedia.org). A new conversation picks one; it keeps it |
 | The sandbox at work | `server.mjs`, `app.js` | When the sandbox of CCaaS refuses a site (`network_blocked`), the task's reply says so in `blocked`; the demo keeps it and shows it under the reply |
-| Credit | `server.mjs` | The demo's own ledger. A balance is the sum of its lines; a message on its way sets its price aside, and only a reply that came is charged. The prices are the demo's own |
+| Credit | `server.mjs` | The demo's own ledger. A balance is the sum of its lines; a message on its way sets its price aside, and it is charged when the reply came, or when the run used up the limits of its request; a run that failed costs nothing. The prices are the demo's own |
 | Payment | `server.mjs` | Simulated: no money moves. An order is made, the user "pays", and the credit goes into the ledger under the order's id, so that it counts once |
 
 In a real application the payment step is the payment provider's signed message to
