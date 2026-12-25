@@ -1,11 +1,11 @@
 # The chat demo in its own container, beside CCaaS: the way an application is deployed.
-# It joins the network of the CCaaS container and calls it there with its two keys.
+# It joins the network of the CCaaS container and calls it there with its key.
 #
-#   node applications/chat/setup.mjs http://localhost:8787 "$(./ccaas token)"   # once: registers it, writes the keys to .env here
+#   node applications/chat/setup.mjs http://localhost:8787 "$(./ccaas token)"   # once: registers it, writes the key to .env here
 #   docker compose -f applications/chat/compose.yaml up -d
 #   open http://localhost:8790
 #
-# The keys are read from the .env file in this folder by server.mjs itself. Users,
+# The key is read from the .env file in this folder by server.mjs itself. Users,
 # conversations and orders are kept in ./data (CHAT_DATA names another folder).
 #
 # This is the setup for trying it on one machine: the page is published on this machine's
@@ -29,7 +29,7 @@ services:
       CHAT_HOST: 0.0.0.0
       CHAT_PORT: "8790"
       CHAT_DATA_DIR: /data
-      CHAT_SHOP: ${CHAT_SHOP:-on}         # off: no buying credits; the owner tops users up
+      CHAT_SHOP: ${CHAT_SHOP:-on}         # off: no buying credits
       CCAAS_URL: ${CHAT_CCAAS_URL:-http://ccaas:8787/api/v1}
     ports:
       - "${CHAT_BIND:-127.0.0.1}:${CHAT_PUBLIC_PORT:-8790}:8790"
