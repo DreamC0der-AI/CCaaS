@@ -67,6 +67,8 @@ async function run() {
   section("Version in the path");
   const health = await call("GET", "/health", { token: null });
   check("GET /api/v1/health answers and names apiVersion v1", health.status === 200 && health.body.apiVersion === "v1", health.body);
+  const released = JSON.parse((await import("node:fs")).readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+  check("the server names the version in package.json", health.body.version === released, [health.body.version, released]);
   const oldHealth = await call("GET", "", { token: null, url: `${base}/api/health` });
   check("the old path /api/health still answers the same", oldHealth.status === 200 && oldHealth.body.version === health.body.version, oldHealth.body);
   const status = await call("GET", "/status");
