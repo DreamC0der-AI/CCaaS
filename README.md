@@ -103,12 +103,10 @@ On a server with direct internet access none of this is needed.
 - **Chat demo** in [applications/chat](applications/chat/README.md): an example of an
   application beside CCaaS. Its own small server holds the application's two keys, has
   its own users and makes their user tokens, and adds credit after a simulated payment.
-- **Sessions**, a tab inside each application in the console: the conversation behind
-  every track id, to read. Each request the application sent, the steps Claude took
-  (one line per tool call, which opens to its input and what the tool answered), the
-  reply, and how the turn ended with its tokens and cost. A run in the console links to
-  its session. Nothing is started or changed there: work starts only from an application.
-  Sessions that belong to no application are listed on the System page.
+- **What users say stays with the application.** The console and the owner's login show
+  that a task ran, how it ended and what it cost, not what was said in it: only the
+  application's own key reads that. Sessions that belong to no application are the owner's
+  own and are listed, to read, on the System page.
 - **HTTP API** under `/api/v1`: create sessions, send prompts, stream events (SSE),
   resume. The console uses only this API, and other clients (another front end, a
   CLI, an agent) can use all of it: each gets a token of its own (`./ccaas add-token
@@ -200,8 +198,8 @@ Different track-ids run in parallel, one per 1.5 GB of the container's memory (2
 their turn instead of failing. A later request with the same track-id continues that
 conversation; a track-id belongs to the end user who first used it. A request can be words (`text`) or a fixed format (`input`, any JSON);
 how it is treated is the registered request's `systemPrompt`. Each application's
-track-ids and files are its own. Every task is also a session, so you can read it in
-the console's Sessions tab. See [Applications](docs/API.md#applications), [Quotas](docs/API.md#quotas) and
+track-ids and files are its own. What was said in a
+task is read with the application's key only. See [Applications](docs/API.md#applications), [Quotas](docs/API.md#quotas) and
 [Tasks by track-id](docs/API.md#tasks-by-track-id), and
 [Dispatch](docs/API.md#dispatch-backends-limits-cost-and-the-record-of-runs). The whole
 plan, with the API backends that come next, is in [docs/DESIGN.md](docs/DESIGN.md).
@@ -319,8 +317,8 @@ browser in for 30 days. Only that one address can get a link. The login token ke
 
 Once a day (at 3 by the server's clock) the server writes a backup of `/data` to the
 `ccaas_backups` volume and keeps the newest 7. A backup holds credit and its ledger, the
-record of runs, the applications, the tokens, and the tasks with their event logs. It does
-not hold the working folders, Claude Code's own conversation files or the Claude Code
+record of runs, the applications, the tokens and your own sessions. It does not hold the
+tasks of applications (what their users sent and got back), the working folders, Claude Code's own conversation files or the Claude Code
 login; those are in `ccaas_spaces` and `ccaas_home`. The backups are on the same machine,
 so copy them elsewhere if the machine itself may be lost.
 
@@ -335,6 +333,9 @@ so copy them elsewhere if the machine itself may be lost.
 ```bash
 ./ccaas restore ccaas-auto-2026-12-14T03-00-00Z.tar.gz
 ```
+
+A backup made by hand is kept for 30 days at most. After a restore the tasks of
+applications are gone: results not read yet are lost, and conversations start anew.
 
 Restore asks first, stops the server, saves the current data as a new manual backup (so a
 restore can be undone), puts the chosen one back and starts the server again. The console
@@ -403,7 +404,8 @@ Your own sessions and sessions of client tokens are not in the sandbox.
 - Each client token has a Linux user, a home and a workspace of its own
   (`/spaces/c20001`, ...), closed to everyone else, and the API shows a client only the
   sessions it created. A turn of one client cannot read another client's or your
-  working folders, uploads or conversations. You see all sessions. Clients still share
+  working folders, uploads or conversations. You see all sessions, those of applications
+  without what was said in them. Clients still share
   your Claude account's usage, the machine's resources, the network and the process
   list (not each other's prompts or environment).
 - `docker exec` enters the container as root (with only the capabilities above, so it

@@ -211,7 +211,7 @@ try {
     r = await call("GET", `/tasks/${t}`, { token: keyA });
     check("the task names its application and request", r.body.task?.application === A && r.body.task.request === "calc", r.body.task);
     r = await call("GET", `/tasks/${t}?application=${A}`);
-    check("the owner reads it by naming the application", r.status === 200 && r.body.task?.trackId === t, r);
+    check("the owner finds it by naming the application, without its result", r.status === 200 && r.body.task?.trackId === t && r.body.task.last?.outcome === "completed" && !("result" in r.body.task.last), r);
     r = await call("GET", "/tasks");
     check("the owner's list of all tasks holds it, with its application", r.body.tasks?.some((x) => x.trackId === t && x.application === A), r.body.tasks?.map((x) => [x.trackId, x.application]));
     r = await call("POST", "/tasks", { token: keyA, body: { trackId: t, request: "again", userToken: "tester", text: "What is 2 + 3? Reply in one short English sentence, not JSON." } });

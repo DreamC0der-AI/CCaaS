@@ -9,7 +9,7 @@
 // Without a separate user for Claude Code (a development run) there is one space for all.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.js";
 
@@ -99,6 +99,43 @@ function clientSpace(tokenId: string, create: boolean): Space | undefined {
 export function endUserSpace(tokenId: string, userToken: string): Space {
   if (!separated()) return ownerSpace();
   return clientSpace(endUserSpaceId(tokenId, userToken), true)!;
+}
+
+/** Whether there is a list of who has which user. Without one, folders that are there belong to nobody known. */
+export const hasSpaceList = (): boolean => existsSync(file());
+
+/** Forgets which user each end user has, so that their folders become strays (takeStraySpaces). */
+export function forgetEndUsers(): void {
+  const a = load();
+  for (const id of Object.keys(a.users)) if (endUserOf(id)) delete a.users[id];
+  save(a);
+}
+
+/**
+ * The folders whose user the list gives to nobody, as after a restore, whose list is older
+ * than the folders. Their users are taken out of circulation: a new user must not find what
+ * somebody else left. Once a folder is empty its user is given back with returnUser.
+ */
+export function takeStraySpaces(): Space[] {
+  if (!separated()) return [];
+  const a = load();
+  const known = new Set(Object.values(a.users));
+  const stray = readdirSync(config.spacesDir).map((d) => Number(/^c(\d+)$/.exec(d)?.[1] ?? NaN))
+    .filter((uid) => uid >= FIRST_CLIENT_UID && uid <= LAST_CLIENT_UID && !known.has(uid));
+  a.free = (a.free ?? []).filter((uid) => !stray.includes(uid));
+  a.next = Math.max(a.next, ...stray.map((uid) => uid + 1));
+  save(a);
+  return stray.map((uid) => {
+    const base = join(config.spacesDir, `c${uid}`);
+    return { id: `stray/${uid}`, user: `c${uid}`, home: join(base, "home"), workspaceRoot: join(base, "work"), tmp: join(base, "tmp") };
+  });
+}
+
+/** Gives the user of an emptied stray space back. */
+export function returnUser(space: Space): void {
+  const a = load();
+  (a.free ??= []).push(Number(space.user!.slice(1)));
+  save(a);
 }
 
 /** The end users' spaces of an application token that have a user now. */

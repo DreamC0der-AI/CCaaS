@@ -1,8 +1,8 @@
 // What several pages of one application share: how a run's ending is written, the run's
 // own dialog, the dialog that gives credit, and the sums of margin.
 import { type Application, type LedgerEntry, put, type Run } from "../api.js";
-import { chip, credits, field, h, hint, link, openDialog, seconds, shortModel, textInput, toast, tokens, unit, usd, when } from "../ui.js";
-import { at, go, place } from "../router.js";
+import { chip, credits, field, h, hint, openDialog, seconds, shortModel, textInput, toast, tokens, unit, usd, when } from "../ui.js";
+import { go, place } from "../router.js";
 import { type Outcome, type OutcomeName, OUTCOMES } from "../../../server/src/outcomes.js";
 
 /** A run's ending, in the words the server uses for it too (server/src/outcomes.ts). */
@@ -55,8 +55,6 @@ export function runDialog(app: Application, run: Run, entry?: LedgerEntry): void
   const close = h("button", "primary", "Close");
   close.type = "button";
   close.addEventListener("click", () => dialog.close());
-  const session = link(at.session(app.name, run.sessionId), "read the conversation");
-  session.addEventListener("click", () => dialog.close());
   dialog.append(h("div", "form",
     h("h2", null, `${run.request} for ${run.userToken}`),
     h("div", "kvs",
@@ -69,7 +67,7 @@ export function runDialog(app: Application, run: Run, entry?: LedgerEntry): void
       row("Models without a price", run.cost?.unpriced?.join(", ")),
       row("Price", credits(run.credit, app.name)), row("Charged", credits(run.charged, app.name)),
       row("Balance after", entry && credits(entry.balance, app.name)),
-      row("Track id", h("code", null, run.trackId)), row("Session", run.sessionId && session),
+      row("Track id", h("code", null, run.trackId)),
     ),
     h("div", "dialog-foot", close)));
   dialog.addEventListener("close", () => dialog.remove());

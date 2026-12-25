@@ -5,10 +5,13 @@
 //
 // The idle cleanup deletes the sessions nobody has used for CCAAS_IDLE_DAYS (30 by
 // default), when the server starts and once a day.
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { config } from "./config.js";
+import { isTask } from "./privacy.js";
 import { isRunningIn, killTurn } from "./runner.js";
 import { claudeIdsOf, clientOf, deleteSession, listSessions, ownFolder, type SessionMeta } from "./store.js";
-import { endUserOf, endUserSpacesOf, releaseSpace, type Space, spaceOfSession } from "./spaces.js";
+import { endUserOf, endUserSpacesOf, forgetEndUsers, hasSpaceList, releaseSpace, returnUser, type Space, spaceOfSession, takeStraySpaces } from "./spaces.js";
 import { removeConversations, removeFolder, removeOrphanProjects, removePrompt, stopWorker, wipeSpace } from "./workspace.js";
 
 const complain = (what: string) => (err: unknown) => console.error(`${what}:`, (err as Error)?.message ?? err);
@@ -80,6 +83,41 @@ export async function sweepIdle(now = Date.now()): Promise<number> {
   for (const s of old) await purgeSession(s);
   if (old.length) console.log(`cleanup: deleted ${old.length} session${old.length === 1 ? "" : "s"} nobody used for ${config.idleDays} days`);
   return old.length;
+}
+
+/**
+ * Empties the spaces of an application's end users that have no task any more: after a
+ * restore, whose backup holds no tasks of applications, their files are still there.
+ */
+export async function sweepSpaces(tokenId: string): Promise<void> {
+  for (const space of endUserSpacesOf(tokenId)) await retireIfUnused(space);
+}
+
+/**
+ * The first start after a restore (docker/restore.sh leaves the mark), before any request is
+ * taken. The restored list of who has which user may be older than the folders, so no end
+ * user keeps a folder: a backup from before 0.5.0 may still hold tasks of applications, which
+ * go, and every end user's folder is emptied. One that cannot be emptied stays out of use.
+ */
+export async function cleanAfterRestore(): Promise<void> {
+  if (existsSync(join(config.dataDir, ".restoring"))) {
+    throw new Error(`a restore was cut short, so ${config.dataDir} is not whole: restore a backup again before starting (./ccaas restore <name>)`);
+  }
+  const mark = join(config.dataDir, ".restored");
+  const restored = existsSync(mark);
+  if (!restored && hasSpaceList()) return;
+  if (restored) {
+    for (const s of listSessions().filter(isTask)) deleteSession(s.id);
+    forgetEndUsers();
+  }
+  let emptied = 0;
+  for (const space of takeStraySpaces()) {
+    try { await wipeSpace(space); returnUser(space); emptied++; }
+    catch (err) { complain(`could not empty ${space.user}, which stays out of use`)(err); }
+    stopWorker(space.id);
+  }
+  rmSync(mark, { force: true });
+  if (restored) console.log(`after a restore: emptied ${emptied} folder${emptied === 1 ? "" : "s"} of end users`);
 }
 
 /** Removes what Claude Code still keeps of sessions deleted before deleting removed it. */

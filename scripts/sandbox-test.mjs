@@ -132,7 +132,7 @@ try {
   check("a name not listed is refused by the proxy (403)", /403/.test(out(r).split("\n")[0]), out(r));
   check("going around the proxy reaches nothing (the run has no network of its own)", !out(r).includes("neighbour-says-hi") && /Could not resolve|Failed to connect|Couldn't connect|Network is unreachable/i.test(out(r)), out(r));
   check("the refusal comes back with the task, as network_blocked / not_listed", (r.body.blocked ?? []).some((b) => b.host === "example.com" && b.port === 443 && b.reason === "not_listed"), r.body.blocked);
-  const events = (await call("GET", `/sessions/${r.body.sessionId}/events`)).body.events ?? [];
+  const events = (await call("GET", `/sessions/${r.body.sessionId}/events`, { token: key })).body.events ?? [];
   check("and is in the task's events", events.some((e) => e.type === "blocked" && e.code === "network_blocked" && e.host === "example.com"), events.filter((e) => e.type === "blocked"));
   r = await run("bob", "closed", "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'x-api-key: nothing' http://127.0.0.1:8788/v1/models 2>&1");
   check("the model's gateway is still reached (it answers, and refuses a call without a run's key)", /^4\d\d$/.test(out(r)), out(r));

@@ -127,7 +127,7 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
 Check, before anything is started:
 
 ```bash
-docker run --rm -v "$PWD/ccaas/apps:/apps:ro" ghcr.io/dreamc0der-ai/ccaas:0.4 node /opt/ccaas/server.js check-apps
+docker run --rm -v "$PWD/ccaas/apps:/apps:ro" ghcr.io/dreamc0der-ai/ccaas:0.5 node /opt/ccaas/server.js check-apps
 ```
 
 It prints `ok` for each file and ends with status 0, or says what is wrong with which
@@ -145,7 +145,7 @@ In `compose.yaml`:
 2. In the `ccaas` service, the key variable must carry the application's name:
    `CCAAS_APP_KEY_<NAME>`, the name in capitals with `_` for every other sign
    (`myapp` gives `CCAAS_APP_KEY_MYAPP`, `my-app` gives `CCAAS_APP_KEY_MY_APP`).
-3. Pin the image to the version you test with (`:0.4`, or `:0.4.0` for one exact build).
+3. Pin the image to the version you test with (`:0.5`, or `:0.5.0` for one exact build).
    Do not deploy `:latest`.
 
 ## Step 4. Make the secrets
@@ -334,7 +334,9 @@ until it has a key again.
 ## Backups and restarts
 
 CCaaS backs up its data every night to the `ccaas-backups` volume and keeps the last 7.
-Copy that volume off the machine now and then. To make one or put one back:
+They hold no
+tasks: what your users sent and got back is the application's to keep. A backup made by
+hand is kept for 30 days at most. Copy that volume off the machine now and then. To make one or put one back:
 
 ```bash
 docker compose exec ccaas sh -c 'curl -sS -X POST -H "Authorization: Bearer $CCAAS_TOKEN" http://127.0.0.1:8787/api/v1/backups'
@@ -356,7 +358,9 @@ docker compose run --rm --no-deps -u ccaas --entrypoint /opt/ccaas/restore.sh cc
 docker compose start ccaas
 ```
 
-The restore first saves the data it replaces as a new backup, so it can be undone.
+The restore first saves the data it replaces as a new backup, so it can be undone. Tasks are
+in neither: after a restore, results your application had not read yet are gone, and a
+track-id used again starts a new conversation.
 
 On `docker compose restart` or a new version, CCaaS stops taking new runs (`503
 server_stopping`; the application may retry), lets the running ones finish for up to 100

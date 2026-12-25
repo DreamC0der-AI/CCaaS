@@ -6,7 +6,7 @@ import { sessionColumns } from "./sessions.js";
 import { button, chip, h, head, hint, notice, openDialog, section, table, when } from "../ui.js";
 
 export async function systemPage(): Promise<Node[]> {
-  const [status, backends, { files }, records, loose, backups] = await Promise.all([get.status(), get.backends(), get.applications(), get.records(), get.sessions("", 200), get.backups()]);
+  const [status, backends, { files }, records, loose, backups] = await Promise.all([get.status(), get.backends(), get.applications(), get.records(), get.ownSessions(200), get.backups()]);
   const claude = status.claude ?? {};
   const row = (label: string, value: Node | string) => h("div", "kv", h("span", "hint", label), h("span", null, value));
   const credential: Record<string, string> = {
@@ -50,14 +50,14 @@ export async function systemPage(): Promise<Node[]> {
   }
 
   parts.push(section("Sessions outside applications"));
-  if (!loose.sessions.length) parts.push(hint("None. Every session on this server belongs to an application and is read there, under Sessions."));
+  if (!loose.sessions.length) parts.push(hint("None. Every session on this server belongs to an application. What was said in those is read by the application only, not here."));
   else {
     parts.push(hint("These sessions were started with the owner's login, not by an application, so no user was charged for them. They can be read here."));
-    parts.push(table(sessionColumns(undefined), loose.sessions, { href: (s) => at.session(undefined, s.id) }));
+    parts.push(table(sessionColumns, loose.sessions, { href: (s) => at.session(s.id) }));
   }
 
   parts.push(section("Backups"));
-  parts.push(hint(`A backup holds the credit and its ledger, the record of runs, the applications, the tokens and the tasks. ${backups.keep ? `One is made every day at ${backups.hour}:00 (the server's time) and the newest ${backups.keep} are kept` : "Automatic backups are off (CCAAS_BACKUP_KEEP=0)"}, in ${backups.folder} on the server. To put one back: ./ccaas restore <name>.`));
+  parts.push(hint(`A backup holds the credit and its ledger, the record of runs, the applications and the tokens. What applications' users sent and got back is not in it. ${backups.keep ? `One is made every day at ${backups.hour}:00 (the server's time) and the newest ${backups.keep} are kept` : "Automatic backups are off (CCAAS_BACKUP_KEEP=0)"}, in ${backups.folder} on the server. To put one back: ./ccaas restore <name>.`));
   parts.push(h("div", "acts", button("Make a backup now", async () => { await put.backup(); go(at.system()); })));
   if (backups.backups.length) {
     parts.push(table<(typeof backups.backups)[number]>([

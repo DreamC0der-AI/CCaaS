@@ -41,7 +41,7 @@ const SESSION = "11111111-1111-4111-8111-111111111111", LOOSE = "22222222-2222-4
     writeFileSync(join(root, "data", "sessions", id, "events.jsonl"), events.map((e, i) => JSON.stringify({ ...e, seq: i + 1, ts })).join("\n") + "\n");
   };
   const said = (content) => ({ type: "claude", message: { type: "assistant", message: { role: "assistant", content } } });
-  put(SESSION, { title: "trk_1000", trackId: "trk_1000", application: "chat", request: "chat-haiku", userToken: "alice@example.com", model: "claude-haiku-5-5", systemPrompt: "Be brief." }, [
+  put(SESSION, { title: "trk_1000", trackId: "trk_1000", application: "chat", request: "chat-haiku", userToken: "user:alice", model: "claude-haiku-5-5", systemPrompt: "Be brief." }, [
     { type: "prompt", text: "What is in the notes folder?", trackId: "trk_1000" },
     said([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls notes" } }]),
     { type: "claude", message: { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "plan.md" }] } } },
@@ -96,7 +96,7 @@ try {
     await api("POST", "/applications", { name, title: a.title, domain: ["127.0.0.1"], requests: a.requests, enabled: true });
     await api("PUT", `/applications/${name}/credit-rate`, { creditUsd: a.rate });
   }
-  const users = { chat: ["alice@example.com", "bob@example.com", "carol@example.com"], memo: ["u_1", "u_2"] };
+  const users = { chat: ["user:alice", "user:bob", "user:carol"], memo: ["u_1", "u_2"] };
   for (const [app, list] of Object.entries(users)) for (const u of list) await api("POST", "/quotas", { application: app, userToken: u, credits: 500, note: "welcome" });
   // Runs cannot be made without a model, so they and their ledger lines are written into this server's own database.
   const db = new DatabaseSync(join(root, "data", "ccaas.db"));
@@ -120,7 +120,7 @@ try {
     db.prepare("INSERT INTO ledger (ts, kind, application, user_token, credits, balance, request, track_id, price, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)")
       .run(ts, charged ? "spent" : "returned", app, user, -charged, balance, request, track, charged ? null : def.credit, charged ? null : outcome);
   }
-  db.prepare("INSERT INTO ledger (ts, kind, application, user_token, credits, balance, request, track_id, price) VALUES (?,?,?,?,?,?,?,?,?)").run(new Date(now).toISOString(), "refused", "chat", "bob@example.com", 0, 1, "chat-opus", "trk_refused", 40);
+  db.prepare("INSERT INTO ledger (ts, kind, application, user_token, credits, balance, request, track_id, price) VALUES (?,?,?,?,?,?,?,?,?)").run(new Date(now).toISOString(), "refused", "chat", "user:bob", 0, 1, "chat-opus", "trk_refused", 40);
   db.close();
 
   // ---------- the API the pages read ----------
@@ -141,7 +141,7 @@ try {
     check("totals count every run, by application and model", sum === 80 && totals.length === 3 && totals.every((t) => t.tokens.input > 0 && t.costUsd > 0), totals.map((t) => [t.application, t.model, t.runs]));
     const use = (await api("GET", "/quotas?application=chat&limit=10&use=1")).body.quotas;
     check("users come with their runs", use.length === 3 && use.every((u) => u.use?.runs === 20), use.map((u) => u.use));
-    const ledger = (await api("GET", "/quotas/ledger?application=chat&userToken=alice%40example.com&runs=1&limit=5")).body.entries;
+    const ledger = (await api("GET", "/quotas/ledger?application=chat&userToken=user%3Aalice&runs=1&limit=5")).body.entries;
     check("a spent line comes with its run", ledger.some((e) => e.kind === "spent" && e.run?.trackId === e.trackId && e.run?.request === e.request), ledger[0]);
     const refused = (await api("GET", "/quotas/ledger?application=chat&kind=refused")).body.entries;
     check("the ledger can be narrowed to a kind", refused.length === 1 && refused[0].kind === "refused", refused.length);
@@ -181,7 +181,7 @@ try {
   check("the sidebar lists the applications as the way in", (await text("#side-nav")).includes("chat") && (await text("#side-nav")).includes("memo") && (await text("#side-nav")).includes("System"));
   check("every model with a price has a row", (await page.locator("#body table").first().locator("tbody tr").count()) >= 4);
   check("the cost of all runs is shown in dollars", /^\$\d/.test(await text(".stat:nth-child(2) .stat-value")), await text(".stat:nth-child(2) .stat-value"));
-  check("no user or run is listed at the CCaaS level", !(await text("#body")).includes("alice@example.com") && !(await text("#body")).includes("trk_"));
+  check("no user or run is listed at the CCaaS level", !(await text("#body")).includes("user:alice") && !(await text("#body")).includes("trk_"));
   await shot("ccaas");
   await page.locator("#body table").first().locator("tbody tr", { hasText: "claude-haiku-5-5" }).getByRole("button", { name: "Edit price" }).click();
   await page.locator("dialog[open] input").nth(1).fill("0.2");
@@ -199,7 +199,7 @@ try {
   await after(() => page.locator("#body table").nth(1).locator("a", { hasText: "chat" }).click());
   check("an application opens at its own address", page.url().endsWith("#/apps/chat") && (await text("#body h1")) === "Overview", page.url());
   const side = await text("#side-nav");
-  check("its sidebar is its own: Overview, Users, Runs, Sessions, Settings, and the way back", ["CCaaS", "Overview", "Users", "Runs", "Sessions", "Settings"].every((w) => side.includes(w)) && !side.includes("memo"), side);
+  check("its sidebar is its own: Overview, Users, Runs, Settings, and the way back", ["CCaaS", "Overview", "Users", "Runs", "Settings"].every((w) => side.includes(w)) && !side.includes("memo") && !side.includes("Sessions"), side);
   check("requests are listed with price and margin", (await text("#body table >> nth=0")).includes("chat-opus") && /\d+%/.test(await text("#body table >> nth=0")));
   await shot("application");
   await after(() => page.goBack());
@@ -213,9 +213,9 @@ try {
   await after(() => page.press("#body input[type=search]", "Enter"));
   check("a search narrows the list and is in the address", (await page.locator("#body tbody tr").count()) === 1 && page.url().includes("search=ali"), page.url());
   await after(() => page.locator("#body tbody tr").first().click());
-  check("a row opens the user's own page", page.url().endsWith("/users/alice%40example.com") && (await text("#body h1")).includes("alice@example.com"), page.url());
+  check("a row opens the user's own page", page.url().endsWith("/users/user%3Aalice") && (await text("#body h1")).includes("user:alice"), page.url());
   await after(() => page.reload());
-  check("a reload stays on the user's page", (await text("#body h1")).includes("alice@example.com"));
+  check("a reload stays on the user's page", (await text("#body h1")).includes("user:alice"));
   await page.waitForSelector("#body .moves table");
   const activity = await text("#body .moves");
   check("the user's activity joins credit lines with their runs", activity.includes("spent") && activity.includes("completed in") && activity.includes("trk_"), activity.slice(0, 200));
@@ -307,25 +307,25 @@ try {
     const mine = await api("GET", "/sessions?application=chat"), none = await api("GET", "/sessions?application=");
     check("sessions can be asked for by application, or for those of none", mine.body.sessions?.length === 1 && mine.body.sessions[0].id === SESSION && none.body.sessions?.length === 1 && none.body.sessions[0].id === LOOSE, { mine: mine.body.sessions?.length, none: none.body.sessions?.length });
   }
-  await open("/apps/chat/sessions");
-  check("an application has a Sessions tab with its own sessions only", (await text("#side-nav")).includes("Sessions") && (await text("#body table")).includes("trk_1000") && !(await text("#body")).includes("The owner tried"));
-  await after(() => page.locator("#body table tbody tr").first().click());
-  const talk = await text("#body .talk");
-  check("a session opens as the conversation: request, step, reply, how it ended", page.url().endsWith(`#/apps/chat/sessions/${SESSION}`) && ["What is in the notes folder?", "Bash", "One file: plan.md <b>not markup</b>", "completed", "2 model calls"].every((w) => talk.includes(w)), talk);
-  await page.locator("#body .talk details.step summary").click();
-  check("a step opens to what the tool was given and what it answered", (await text("#body .talk details.step")).includes("ls notes") && (await text("#body .talk details.step")).includes("plan.md"));
-  check("a session is only read: nothing to type into, nothing to press", (await page.locator("#body textarea, #body input, #body button").count()) === 0);
-  await shot("session");
-  await open(`/apps/memo/sessions/${SESSION}`);
-  check("a session is not shown under another application", (await text("#body")).includes("does not belong to memo"));
+  await open("/apps/chat");
+  check("an application has no Sessions tab", !(await text("#side-nav")).includes("Sessions"));
+  for (const path of [`/apps/chat/sessions/${SESSION}`, "/apps/chat/sessions", `/system/sessions/${SESSION}`]) {
+    await open(path);
+    check(`${path.replace(SESSION, ":id")} shows nothing of an application's session`, !/notes folder|plan\.md/.test(await text("#body")), await text("#body"));
+  }
+  // The browser reports the refusal (403) of the last one as an error of the page; it is the point here.
+  const at403 = errors.findIndex((e) => /status of 403/.test(String(e)));
+  check("the server refuses the page its content (403)", at403 >= 0 && errors.splice(at403, 1).length === 1);
   await open("/apps/chat/runs?search=trk_1000&days=0");
   await page.locator("#body table tbody tr").first().click();
-  await after(() => page.locator("dialog[open] a", { hasText: "read the conversation" }).click());
-  check("a run leads to its session", page.url().endsWith(`#/apps/chat/sessions/${SESSION}`) && (await text("#body .talk")).includes("plan.md"), page.url());
+  check("a run's dialog leads to no conversation", (await text("dialog[open]")).includes("trk_1000") && (await page.locator("dialog[open] a").count()) === 0);
+  await page.keyboard.press("Escape");
   await open("/system");
   check("System lists the sessions that belong to no application", (await text("#body")).includes("The owner tried something") && !(await text("#body")).includes("trk_1000"));
   await after(() => page.locator("#body tr", { hasText: "The owner tried something" }).click());
   check("and opens them to read", page.url().endsWith(`#/system/sessions/${LOOSE}`) && (await text("#body .talk")).includes("Hello back"));
+  check("a session is only read: nothing to type into, nothing to press", (await page.locator("#body textarea, #body input, #body button").count()) === 0);
+  await shot("session");
   {
     const old = await fetch(`${BASE}/apps/workbench/`, { redirect: "manual" });
     check("the old session page's address leads to the console", old.status === 302 && old.headers.get("location") === "/", old.status);

@@ -1,43 +1,18 @@
-// Sessions: the conversations behind an application's runs, to read. A session is one
-// track id: every request an application sent with it, what Claude did, and what it answered.
-// Nothing here writes: work starts only from an application.
-import { api, get, type Application, type Session, type SessionEvent } from "../api.js";
-import { at, go } from "../router.js";
-import { ago, chip, crumbs, h, head, hint, link, notice, seconds, shortModel, table, textInput, tokens, usd, when, type Column } from "../ui.js";
+// The sessions the owner started without an application, to read. What was said in an
+// application's tasks is not here: only the application's own key reads that.
+import { api, type Session, type SessionEvent } from "../api.js";
+import { at } from "../router.js";
+import { ago, chip, crumbs, h, head, hint, link, notice, seconds, shortModel, tokens, usd, when, type Column } from "../ui.js";
 import { outcomeChip } from "./shared.js";
 
-const LIMIT = 200;
-
-export const sessionColumns = (app: Application | undefined): Column<Session>[] => [
+export const sessionColumns: Column<Session>[] = [
   { head: "Last active", cell: (s) => { const t = h("span", null, ago(s.updatedAt)); t.title = when(s.updatedAt); return t; } },
-  { head: app ? "Track id" : "Title", cls: app ? "mono strong" : "strong", cell: (s) => s.trackId ?? s.title },
-  ...(app ? [
-    { head: "User", cls: "mono", cell: (s: Session) => s.userToken ?? "" },
-    { head: "Last request", cell: (s: Session) => s.request ?? "" },
-  ] : []),
+  { head: "Title", cls: "strong", cell: (s) => s.title },
   { head: "Model", cell: (s) => shortModel(s.model) },
   { head: "Turns", cls: "num", cell: (s) => String(s.turns ?? 0) },
   { head: "Cost", cls: "num", cell: (s) => usd(s.totalCostUsd ?? 0) },
   { head: "", cell: (s) => (s.status === "running" ? chip("running", "warn") : "") },
 ];
-
-export async function sessionsPage(name: string, query: URLSearchParams): Promise<Node[]> {
-  const search = (query.get("search") ?? "").trim();
-  const [app, page] = await Promise.all([get.application(name), get.sessions(name, LIMIT)]);
-  const needle = search.toLowerCase();
-  const rows = needle ? page.sessions.filter((s) => `${s.trackId ?? ""} ${s.userToken ?? ""} ${s.title}`.toLowerCase().includes(needle)) : page.sessions;
-  const box = textInput(search, "User token or track id");
-  box.type = "search";
-  box.classList.add("search");
-  box.setAttribute("aria-label", "User token or track id");
-  box.addEventListener("change", () => go(at.sessions(name, { search: box.value.trim() })));
-  return [
-    head("Sessions"),
-    h("div", "bar", box, h("span", "spacer"), h("span", "hint", `${rows.length} ${rows.length === 1 ? "session" : "sessions"}${page.nextCursor ? ` of the latest ${LIMIT}` : ""}`)),
-    table(sessionColumns(app), rows, { href: (s) => at.session(name, s.id), empty: search ? "No session matches." : "No sessions yet. One appears when the application sends its first request." }),
-    hint("A session is the conversation behind one track id: every request the application sent with it and what Claude answered. A row opens it to read. Sessions cannot be started or changed here; work starts only from the application. Cost is in dollars at API prices."),
-  ];
-}
 
 // ---------- one session, read only ----------
 
@@ -98,25 +73,25 @@ export function conversation(events: SessionEvent[]): HTMLElement {
   return box;
 }
 
-/** One session. `name`: the application it is read under; none for a session that belongs to no application. */
-export async function sessionPage(name: string | undefined, id: string): Promise<Node[]> {
-  const back = name ? link(at.sessions(name), "Sessions") : link(at.system(), "System");
+/** One session that belongs to no application. */
+export async function sessionPage(id: string): Promise<Node[]> {
+  const back = link(at.system(), "System");
   let got: { session: Session; events: SessionEvent[]; hasMore: boolean };
   try { got = await api("GET", `/sessions/${encodeURIComponent(id)}/events?limit=2000`); }
-  catch { return [crumbs(back, "Session"), notice("info", "This session is no longer on the server. Its runs and what they cost are still in the record of runs.")]; }
+  catch (err) {
+    return [crumbs(back, "Session"), notice("info", (err as { status?: number }).status === 403
+      ? "This session belongs to an application. What was said in it is read by the application only."
+      : "This session is no longer on the server.")];
+  }
   const s = got.session;
-  if ((s.application ?? undefined) !== name) return [crumbs(back, "Session"), notice("bad", name ? `This session does not belong to ${name}.` : "This session belongs to an application; open it there.")];
   const row = (label: string, value: Node | string | undefined | false) => (value ? h("div", "kv", h("span", "hint", label), h("span", null, value)) : null);
   return [
-    crumbs(back, s.trackId ?? s.title),
-    head(s.trackId ?? s.title, s.status === "running" ? chip("running", "warn") : ""),
+    crumbs(back, s.title),
+    head(s.title, s.status === "running" ? chip("running", "warn") : ""),
     h("div", "card kvs",
-      row("User", name && s.userToken ? link(at.user(name, s.userToken), s.userToken) : undefined),
-      row("Last request", name && s.request ? link(at.request(name, s.request), s.request) : undefined),
       row("Model", s.model), row("Turns", String(s.turns ?? 0)), row("Cost at API prices", usd(s.totalCostUsd ?? 0)),
       row("Started", when(s.createdAt)), row("Last active", when(s.updatedAt)),
       row("Instructions", s.systemPrompt ? h("span", "wrap", s.systemPrompt) : undefined),
-      row("Runs", name && s.trackId ? link(at.runs(name, { search: s.trackId, days: "0" }), "the runs of this track id") : undefined),
     ),
     conversation(got.events),
     got.hasMore ? hint("Only the first 2,000 events are shown.") : null,

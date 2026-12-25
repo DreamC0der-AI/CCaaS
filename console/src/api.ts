@@ -118,8 +118,8 @@ export const get = {
     (await api<{ quotas: Quota[] }>("GET", `/quotas${query({ application, userToken })}`)).quotas[0] ?? { application, userToken, balance: 0, reserved: 0, available: 0 },
   ledger: (q: { application: string; userToken?: string; search?: string; kind?: string; before?: number; limit: number }) =>
     api<{ entries: LedgerEntry[] }>("GET", `/quotas/ledger${query({ ...q, runs: 1 })}`).then((r) => r.entries),
-  /** The sessions of one application, latest first; of none, with an empty name. */
-  sessions: (application: string, limit: number) => api<{ sessions: Session[]; nextCursor: string | null }>("GET", `/sessions?limit=${limit}&application=${encodeURIComponent(application)}`),
+  /** The sessions that are no application's, latest first. */
+  ownSessions: (limit: number) => api<{ sessions: Session[]; nextCursor: string | null }>("GET", `/sessions?limit=${limit}&application=`),
   ledgerTotals: (q: { application: string; userToken?: string; days?: string }) =>
     api<{ totals: LedgerTotals }>("GET", `/quotas/totals${query({ ...q, days: q.days === undefined ? undefined : days(q.days) })}`).then((r) => r.totals),
 };

@@ -113,7 +113,7 @@ export const config = {
   idleDays: count(env.CCAAS_IDLE_DAYS, 30),
   /**
    * Backups of the data folder (credit and its ledger, the record of runs, applications,
-   * tokens, tasks): one a day at CCAAS_BACKUP_HOUR (0-23, the server's time zone, TZ) and
+   * tokens, the owner's sessions; no tasks): one a day at CCAAS_BACKUP_HOUR (0-23, the server's time zone, TZ) and
    * on request (./ccaas backup). The newest CCAAS_BACKUP_KEEP automatic ones are kept;
    * 0 turns the automatic ones off.
    */

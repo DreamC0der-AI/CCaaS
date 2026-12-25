@@ -192,7 +192,10 @@ export interface RunNet {
 export async function startRunNet(rules: NetworkRules | undefined, onBlocked: (b: Blocked) => void): Promise<RunNet> {
   refreshOwn();
   const dir = join(ROOT, randomBytes(16).toString("hex"));
-  mkdirSync(dir, { mode: 0o711 });
+  // Readable for the run's user: bubblewrap 0.12 opens the folder to mount inside it. Its name
+  // is random and ROOT cannot be listed, so other runs still do not find it.
+  mkdirSync(dir, { mode: 0o755 });
+  await chmod(dir, 0o755);
   // Where the gateway's socket is bound in: a mount needs something to cover.
   writeFileSync(join(dir, "gateway.sock"), "", { mode: 0o644 });
   const refused = new Map<string, Blocked>();
