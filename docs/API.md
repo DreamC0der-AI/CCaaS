@@ -260,8 +260,7 @@ fixed reference material goes into `systemPrompt`, or into the `input` of each c
 it is larger. The model reads it on every call, so it counts toward the cost of every run.
 
 What one credit is worth in dollars is the owner's setting, not part of the definition,
-so it can be set also for an application from a file. With it the console shows what
-each request costs in the application's credit next to its price. `tools`, `subAgents`
+so it can be set also for an application from a file. The console does not use it. `tools`, `subAgents`
 and `limits` say what a run of the request may do; the
 [dispatch manager](#dispatch-backends-limits-cost-and-the-record-of-runs) enforces them.
 
