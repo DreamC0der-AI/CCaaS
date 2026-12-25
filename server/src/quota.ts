@@ -140,6 +140,13 @@ export function setAside(application: string, userToken: string, price: number, 
   };
 }
 
+/** For an application that keeps its users' balances itself: nothing is set aside, charged or written down. */
+export function noHold(application: string): Hold {
+  let done: { charged: number } | undefined;
+  const settle = () => { done ??= { charged: 0 }; return { application, userToken: "", balance: 0, reserved: 0, available: 0 }; };
+  return { price: 0, settled: () => done, spend: settle, giveBack: settle };
+}
+
 /** The newest ledger lines first, of one application or user token or of all. */
 export const readLedger = readLedgerRows;
 

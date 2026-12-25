@@ -127,7 +127,7 @@ Edit `ccaas/apps/<name>.json`. Use the application's own name for `<name>` and f
 Check, before anything is started:
 
 ```bash
-docker run --rm -v "$PWD/ccaas/apps:/apps:ro" ghcr.io/dreamc0der-ai/ccaas:0.5 node /opt/ccaas/server.js check-apps
+docker run --rm -v "$PWD/ccaas/apps:/apps:ro" ghcr.io/dreamc0der-ai/ccaas:0.6 node /opt/ccaas/server.js check-apps
 ```
 
 It prints `ok` for each file and ends with status 0, or says what is wrong with which
@@ -145,7 +145,7 @@ In `compose.yaml`:
 2. In the `ccaas` service, the key variable must carry the application's name:
    `CCAAS_APP_KEY_<NAME>`, the name in capitals with `_` for every other sign
    (`myapp` gives `CCAAS_APP_KEY_MYAPP`, `my-app` gives `CCAAS_APP_KEY_MY_APP`).
-3. Pin the image to the version you test with (`:0.5`, or `:0.5.0` for one exact build).
+3. Pin the image to the version you test with (`:0.6`, or `:0.6.0` for one exact build).
    Do not deploy `:latest`.
 
 ## Step 4. Make the secrets

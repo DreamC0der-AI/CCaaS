@@ -28,5 +28,8 @@ export function forOwner(s: SessionMeta): SessionMeta {
   return { ...s, title: s.trackId ?? s.id, last: withoutContent(s.last) as SessionMeta["last"] };
 }
 
+/** What stands for the user when an application names none: the task, so that no task reaches another's files. */
+export const spaceOfTask = (trackId: string): string => `@task/${trackId}`;
+
 /** The user a task of the owner's login runs as. "@" is in no user token, so this is never a real user's space. */
 export const ownersTrial = (userToken: string): string => `@owner/${userToken}`;

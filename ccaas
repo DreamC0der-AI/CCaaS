@@ -188,6 +188,14 @@ case "${1:-help}" in
     fi
     api POST /quotas "{\"application\":\"$2\",\"userToken\":\"$3\",\"credits\":$4}"
     ;;
+  balances)
+    # ./ccaas balances mingli application   the application keeps its users' balances itself: the ones here are frozen; ccaas gives them back to CCaaS
+    need_docker
+    if ! printf '%s' "${2:-}" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,39}$' || ! printf '%s' "${3:-}" | grep -Eq '^(application|ccaas)$'; then
+      echo "Usage: ./ccaas balances <application> <application|ccaas>" >&2; exit 1
+    fi
+    api PUT "/applications/$2/balances" "{\"balances\":\"$3\"}"
+    ;;
   daily-cap)
     # ./ccaas daily-cap mingli 50     the most the application's runs may cost in a day, in dollars at API prices; ./ccaas daily-cap mingli off clears it
     need_docker
@@ -287,6 +295,7 @@ Usage: ./ccaas <command>
   records [remove <name>]     applications with records; remove a deleted one's credit, ledger and runs
   quotas [application]        the credit each end user has left
   topup <application> <user token> <credits>   add credit for an end user
+  balances <application> <application|ccaas>   who keeps the balances of its users
   daily-cap <application> <dollars|off>   the most an application's runs may cost in a day
   topup-key <application> [remove]   the key the application's server tops up with after a payment; printed once
   prices                      the price table (dollars per million tokens per model)

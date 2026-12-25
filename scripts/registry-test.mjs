@@ -180,7 +180,14 @@ try {
   check("an address range that holds it passes too", passesDomain(r), r);
   await call("PUT", `/applications/${A}`, { body: definition({ domain: ["app.example.test"] }) });
   r = await task({ request: "none" }, { token: keyA, headers: { Origin: "https://app.example.test" } });
-  check("a domain name: a page of that domain passes", passesDomain(r), r);
+  check("a name in the domain is not met by an Origin that names it: anybody can write one", refused(r, 403, "domain_not_allowed"), r);
+  r = await call("GET", `/refusals?application=${A}`);
+  check("GET /refusals counts it for the application", (r.body.refusals ?? []).some((x) => x.code === "domain_not_allowed" && x.count >= 1), r.body);
+  r = await call("PUT", `/applications/${A}`, { body: definition({ domain: ["app.example.test"], origins: ["https://app.example.test"] }) });
+  check("a page in origins is a host name: 400 for an address", r.status === 400, r);
+  await call("PUT", `/applications/${A}`, { body: definition({ domain: ["app.example.test"], origins: ["app.example.test"] }) });
+  r = await task({ request: "none" }, { token: keyA, headers: { Origin: "https://app.example.test" } });
+  check("listed in origins, a page of that host passes", passesDomain(r), r);
   r = await task({ request: "none" }, { token: keyA, headers: { Origin: "https://evil.example.test" } });
   check("a page of another domain: 403 domain_not_allowed", refused(r, 403, "domain_not_allowed"), r);
   r = await task({ request: "none" }, { token: keyA });

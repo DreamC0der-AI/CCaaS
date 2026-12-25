@@ -56,6 +56,12 @@ export interface SessionMeta {
    * continue it.
    */
   trackId?: string;
+  /**
+   * The caller's number of the call this session is of, or last was of. `oneCall`: the
+   * session is of that call only and no conversation, so it is deleted after RESULT_DAYS.
+   */
+  callId?: string;
+  oneCall?: true;
   status: "idle" | "running";
   /** Requests accepted for this session that wait for a free place and have not started. */
   pending?: number;
@@ -83,7 +89,7 @@ export interface TurnSummary {
   outcome: string; result: string | null; endedAt: string;
   code?: string; error?: string;
   cost?: unknown; files?: unknown; blocked?: unknown;
-  request?: string; credit?: number; charged?: number; creditLeft?: number;
+  callId?: string; request?: string; credit?: number; charged?: number; creditLeft?: number;
 }
 
 /** The `error` of a turn that did not complete: the same words a waiting call answers with. */
@@ -214,6 +220,8 @@ export interface SessionOptions {
   request?: string;
   userToken?: string;
   ownerTrial?: true;
+  callId?: string;
+  oneCall?: true;
   /** A folder chosen for the session, instead of one of its own. */
   cwd?: string;
 }
@@ -244,6 +252,8 @@ export function createSession(opts: SessionOptions): SessionMeta {
     request: opts.request,
     userToken: opts.userToken,
     ownerTrial: opts.ownerTrial,
+    callId: opts.callId,
+    oneCall: opts.oneCall,
     status: "idle",
     createdAt: now,
     updatedAt: now,

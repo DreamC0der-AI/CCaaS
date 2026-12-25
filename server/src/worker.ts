@@ -164,10 +164,11 @@ const ops: Record<string, (a: Args, req: IncomingMessage, res: ServerResponse) =
     let removed = 0;
     // Its user may go to somebody else next, so what cannot be listed or removed is an error, not an empty folder.
     const own = new Set(dirs.map((d) => basename(d)));
-    for (const f of readdirSync(base)) {
-      // Anything beside the three folders, and a link in the place of one.
-      if (!own.has(f) || !lstatSync(join(base, f)).isDirectory()) { await rm(join(base, f), { recursive: true, force: true }); removed++; }
-    }
+    // Anything beside the three folders, and a link in the place of one.
+    const strange = () => readdirSync(base).filter((f) => !own.has(f) || !lstatSync(join(base, f), { throwIfNoEntry: false })?.isDirectory());
+    for (const f of strange()) { await rm(join(base, f), { recursive: true, force: true }); removed++; }
+    // Such as a name that is not UTF-8, which cannot be removed by the name read here.
+    if (strange().length) throw new FileError(500, "the space could not be emptied");
     for (const dir of dirs) {
       let names: string[];
       try { chmodSync(dir, 0o700); names = readdirSync(dir); }

@@ -65,8 +65,17 @@ export interface RequestDef {
 export interface Application {
   name: string;
   title?: string;
-  /** Where calls may come from: IP addresses, address ranges (10.0.0.0/8), domain names, or "*" for anywhere. */
+  /**
+   * Where calls may come from: IP addresses, address ranges (10.0.0.0/8), names (met by a
+   * caller whose address the name points to), or "*" for anywhere.
+   */
   domain: string[];
+  /**
+   * Browser pages that may call the API themselves, by host name (their Origin). Apart from
+   * `domain`, because any program can write an Origin: for an application whose server makes
+   * the calls, it must not open the door.
+   */
+  origins?: string[];
   /** The models of its requests, each once. Kept from the definition of each request. */
   models: string[];
   /**
@@ -82,6 +91,12 @@ export interface Application {
    * the definition, like creditUsd.
    */
   dailyUsd?: number;
+  /**
+   * Who keeps the balances of the application's users. "application": the application does,
+   * and its calls name a task and no user; CCaaS charges nothing, and the balances it still
+   * holds are frozen. Unset: CCaaS does. Set by the owner, kept apart from the definition.
+   */
+  balances?: "application";
   requests: Record<string, RequestDef>;
   enabled: boolean;
   /** The client token that is this application's key. */
@@ -254,11 +269,23 @@ function checkedRequest(name: string, v: unknown, models: string[] | undefined):
   return def;
 }
 
-type Definition = Pick<Application, "title" | "domain" | "models" | "requests" | "enabled">;
+/** The browser pages that may call the API: host names, without http:// and without a port. */
+function checkedOrigins(list: unknown): string[] | undefined {
+  if (list === undefined || list === null) return undefined;
+  if (!Array.isArray(list) || list.length > 50) throw bad("origins is a list of up to 50 host names of browser pages");
+  const names = list.map((raw) => {
+    const host = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (!HOST.test(host)) throw bad(`origins: ${JSON.stringify(raw)} is not a host name. It is written without http:// and without a port`);
+    return host;
+  });
+  return names.length ? [...new Set(names)] : undefined;
+}
+
+type Definition = Pick<Application, "title" | "domain" | "origins" | "models" | "requests" | "enabled">;
 
 /** Checks what the owner sent for an application. Every part is required except title and enabled. */
 function checkedDefinition(body: Record<string, unknown>): Definition {
-  const known = ["name", "title", "domain", "models", "requests", "enabled"];
+  const known = ["name", "title", "domain", "origins", "models", "requests", "enabled"];
   const extra = Object.keys(body).find((k) => !known.includes(k));
   if (extra) throw bad(`${extra} is not a setting of an application (${known.join(", ")})`);
   if (body.title !== undefined && body.title !== null && (typeof body.title !== "string" || body.title.length > 120)) throw bad("title must be text of up to 120 characters");
@@ -273,7 +300,7 @@ function checkedDefinition(body: Record<string, unknown>): Definition {
   const models = [...new Set(Object.values(requests).map((r) => r.model))];
   return {
     title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined,
-    domain: checkedDomain(body.domain), models, requests, enabled: body.enabled !== false,
+    domain: checkedDomain(body.domain), origins: checkedOrigins(body.origins), models, requests, enabled: body.enabled !== false,
   };
 }
 
@@ -312,6 +339,17 @@ export function setCreditRate(name: string, usd: number | undefined): Applicatio
   if (!app) throw new RegistryError(404, "no such application", "application_not_found");
   if (usd !== undefined && (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0 || usd > 1_000_000)) throw bad("creditUsd must be a number of dollars above 0, or null to clear it");
   if (usd === undefined) delete app.creditUsd; else app.creditUsd = usd;
+  app.updatedAt = new Date().toISOString();
+  save();
+  return app;
+}
+
+/** Says who keeps the balances of the application's users: CCaaS, or the application itself. */
+export function setBalances(name: string, keeper: "application" | "ccaas"): Application {
+  const app = getApplication(name);
+  if (!app) throw new RegistryError(404, "no such application", "application_not_found");
+  if (keeper !== "application" && keeper !== "ccaas") throw bad('balances must be "application" or "ccaas"');
+  if (keeper === "ccaas") delete app.balances; else app.balances = "application";
   app.updatedAt = new Date().toISOString();
   save();
   return app;
@@ -415,7 +453,7 @@ export function syncApplicationFiles(dir: string, setKey: (name: string, key: st
         throw err;
       }
       // The top-up key is made by the owner, not written in the file: it stays with the application.
-      const next = { ...def, tokenId, source: "file" as const, ...(have?.topupTokenId ? { topupTokenId: have.topupTokenId } : {}), ...(have?.creditUsd ? { creditUsd: have.creditUsd } : {}), ...(have?.dailyUsd ? { dailyUsd: have.dailyUsd } : {}) };
+      const next = { ...def, tokenId, source: "file" as const, ...(have?.topupTokenId ? { topupTokenId: have.topupTokenId } : {}), ...(have?.creditUsd ? { creditUsd: have.creditUsd } : {}), ...(have?.dailyUsd ? { dailyUsd: have.dailyUsd } : {}), ...(have?.balances ? { balances: have.balances } : {}) };
       if (!have) {
         list.push({ name, ...next, createdAt: now, updatedAt: now });
         dirty = true;
@@ -560,13 +598,14 @@ const hostOf = (origin: string | undefined): string | undefined => {
 
 /**
  * Whether a call may come from here for this application. An address or range in the
- * domain list must hold the caller's address. A domain name is met by a browser page
- * of that domain (its Origin), or by a caller whose address the name points to.
+ * domain list must hold the caller's address; a name must point to it. A browser page is
+ * let in by its Origin only when the application lists it in `origins`.
  */
 export async function comesFromDomain(app: Application, address: string, origin: string | undefined): Promise<boolean> {
   const version = isIP(address);
   const family = version === 4 ? "ipv4" : "ipv6";
   const page = hostOf(origin);
+  if (page && app.origins?.includes(page)) return true;
   for (const entry of app.domain) {
     if (entry === "*") return true;
     const net = subnet(entry);
@@ -580,7 +619,7 @@ export async function comesFromDomain(app: Application, address: string, origin:
       const one = new BlockList();
       one.addAddress(entry, isIP(entry) === 4 ? "ipv4" : "ipv6");
       if (one.check(address, family)) return true;
-    } else if (page === entry || (version && ((await addressesOf(entry)).includes(address) || (await addressesOf(entry, true)).includes(address)))) return true;
+    } else if ((version && ((await addressesOf(entry)).includes(address) || (await addressesOf(entry, true)).includes(address)))) return true;
   }
   return false;
 }
@@ -589,5 +628,5 @@ export async function comesFromDomain(app: Application, address: string, origin:
 export function originIsRegistered(origin: string): boolean {
   const page = hostOf(origin);
   if (!page) return false;
-  try { return load().some((a) => a.enabled && a.domain.includes(page)); } catch { return false; }
+  try { return load().some((a) => a.enabled && a.origins?.includes(page)); } catch { return false; }
 }
