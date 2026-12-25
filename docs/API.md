@@ -1527,6 +1527,11 @@ Things a client author should know about the current version:
 
 ## Changes
 
+**0.6.2** (API `v1`)
+
+- The console keeps an application's `origins` when it saves it, and shows what an application
+  that keeps its balances itself needs. The API is the same. (0.6.1 was not published.)
+
 **0.6.0** (API `v1`)
 
 - **An application can keep its users' balances itself**: its calls then name a task and a

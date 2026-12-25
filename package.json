@@ -1,6 +1,6 @@
 {
   "name": "ccaas",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "description": "Claude Code as a Service: Claude Code in a Docker sandbox, behind an HTTP API and a web chat client.",
   "type": "module",
