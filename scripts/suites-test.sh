@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the API, quota, top-up, registry, privacy and by-task suites, which need no Claude, against
+# Runs the API, quota, top-up, registry, privacy, by-task and chat demo suites, which need no Claude, against
 # a CCaaS server of their own: built from dist/ (npm run build), on port 8799, with
 # folders of its own that are removed afterwards, and scripts/fake-claude.mjs as the
 # claude command. For CI and for a quick check on this machine. The gateway suite needs
@@ -24,7 +24,7 @@ trap cleanup EXIT
 for _ in $(seq 30); do curl -sf --noproxy '*' "http://127.0.0.1:$port/api/v1/health" >/dev/null && break; sleep 0.5; done
 
 status=0
-for suite in api quota topup registry privacy bytask; do
+for suite in api quota topup registry privacy bytask chatdemo; do
   echo; echo "== $suite"
   node "scripts/$suite-test.mjs" "http://127.0.0.1:$port" "$token" | tail -n 25 || status=1
 done

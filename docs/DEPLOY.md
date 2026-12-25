@@ -297,7 +297,13 @@ must answer `"ok":true` with a `result`.
 
 ## Credit for the end users
 
-CCaaS counts credit for each end user (`userToken`) of the application and never adds
+**A new application keeps its users' balances itself**, as the chat demo does: it has its own
+ledger and prices, its calls name a task and no user, and CCaaS knows the application only.
+The owner says so once: `./ccaas balances <application> application`. See
+[API.md](API.md#an-application-that-keeps-the-balances-itself). The rest of this section is
+for an application whose balances are still in CCaaS.
+
+There CCaaS counts credit for each end user (`userToken`) of the application and never adds
 any by itself. There are three ways to give it, and an application may use several:
 
 - **The owner tops up by hand**, in the console (the application, then 设置) or with
@@ -311,8 +317,7 @@ any by itself. There are three ways to give it, and an application may use sever
   `{ "userToken", "credits", "paymentId" }`. A payment id counts once, so the call can be
   sent again safely. The top-up key can do nothing else.
 - **A welcome gift**: the same call at sign-up, with a payment id of the application's
-  own making such as `welcome:<userToken>`, so it counts once per user. The chat demo
-  does this with `CHAT_FREE_CREDITS`.
+  own making such as `welcome:<userToken>`, so it counts once per user.
 
 The application's key may read a user's balance to show it:
 `GET {CCAAS_URL}/quotas?userToken=<userToken>` answers `available`.
