@@ -170,7 +170,7 @@ try {
   check("an application's key cannot list backups: 403", r.status === 403, r);
   // A user who comes after the backup: the restored list does not know her folder.
   await topUp("erin", 10);
-  r = await task({ userToken: "erin", trackId: "t-erin", text: "run:echo erins-secret > ~/note.txt; id -u" });
+  r = await task({ userToken: "erin", trackId: "t-erin", text: "run:echo erins-secret > ~/note.txt; echo erins-secret > ~/../beside.txt; id -u" });
   const erinUid = /\d{5}/.exec(r.body.result ?? "")?.[0];
   check("erin has a user of her own", r.status === 200 && Boolean(erinUid), r.body);
   // Another whose folder cannot be emptied: a locked folder inside it.
@@ -183,6 +183,11 @@ try {
   let out = "";
   try {
     sh(`${dc} stop ccaas`);
+    // What a restore that was killed halfway leaves.
+    sh(`${dc} run --rm --no-deps -T -u ccaas --entrypoint touch ccaas /data/.restoring`);
+    let started = "";
+    try { started = "it started: " + sh(`${dc} run --rm --no-deps -T ccaas`); } catch (err) { started = String(err.stdout ?? "") + String(err.stderr ?? err.message); }
+    check("after a restore cut short the server does not start, and says why", /a restore was cut short/.test(started), started.slice(-600));
     out = sh(`${dc} run --rm --no-deps -T -u ccaas --entrypoint /opt/ccaas/restore.sh ccaas ${backup}`);
   } catch (err) { out = String(err.stdout ?? "") + String(err.stderr ?? err.message); }
   sh(`${dc} start ccaas`);
@@ -194,6 +199,7 @@ try {
   const log = inside("cat /data/logs/server.log");
   const list = JSON.parse(inside("cat /data/spaces.json"));
   check("after the restore the folders of end users were emptied, and the mark is gone", /after a restore: emptied [1-9]/.test(log) && inside("ls /data/.restored 2>&1 || true").includes("No such file"), log.slice(-600));
+  check("nothing is left beside erin's home folder either", !sh(`${dc} exec -T -u c${erinUid} ccaas ls /spaces/c${erinUid}`).includes("beside.txt") && inside("ls /data/.restoring 2>&1 || true").includes("No such file"));
   check("erin's emptied folder may be used again", list.free.includes(Number(erinUid)), list);
   check("ivan's, which could not be emptied, stays out of use", log.includes(`could not empty c${ivanUid}, which stays out of use`) && !list.free.includes(Number(ivanUid)) && list.next > Number(ivanUid), list);
   const kept = (r.body.backups ?? []).find((b) => b.kind === "manual" && b.name !== backup)?.name;
@@ -204,7 +210,7 @@ try {
   await topUp("carol", 2);
   for (const user of ["frank", "grace", "heidi"]) {
     await topUp(user, 10);
-    r = await task({ userToken: user, trackId: `t-${user}`, text: "run:id -u; cat ~/note.txt 2>&1" });
+    r = await task({ userToken: user, trackId: `t-${user}`, text: "run:id -u; cat ~/note.txt ~/../beside.txt 2>&1" });
     check(`${user}, new after the restore, finds nobody's files`, r.status === 200 && !r.body.result.includes(ivanUid) && !/erins-secret/.test(r.body.result), r.body.result ?? r.body);
   }
   try { sh(`${dc} run --rm --no-deps -T -u ccaas --entrypoint /opt/ccaas/restore.sh ccaas ccaas-manual-1999-01-01T00-00-00Z.tar.gz`); check("a backup that is not there is refused", false); }

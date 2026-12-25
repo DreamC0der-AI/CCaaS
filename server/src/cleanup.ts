@@ -100,6 +100,9 @@ export async function sweepSpaces(tokenId: string): Promise<void> {
  * go, and every end user's folder is emptied. One that cannot be emptied stays out of use.
  */
 export async function cleanAfterRestore(): Promise<void> {
+  if (existsSync(join(config.dataDir, ".restoring"))) {
+    throw new Error(`a restore was cut short, so ${config.dataDir} is not whole: restore a backup again before starting (./ccaas restore <name>)`);
+  }
   const mark = join(config.dataDir, ".restored");
   const restored = existsSync(mark);
   if (!restored && hasSpaceList()) return;

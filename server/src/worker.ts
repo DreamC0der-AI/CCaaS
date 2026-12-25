@@ -5,7 +5,7 @@
 // anyway, never to the server's data. The server starts it and talks to it over a
 // socket (workspace.ts); it treats what comes back as data from Claude's side.
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -163,6 +163,11 @@ const ops: Record<string, (a: Args, req: IncomingMessage, res: ServerResponse) =
     if (dirs.some((d) => !d || dirname(d) !== base) || base === "/" || !/^c\d+$/.test(basename(base))) throw new FileError(400, "this is not a client space");
     let removed = 0;
     // Its user may go to somebody else next, so what cannot be listed or removed is an error, not an empty folder.
+    const own = new Set(dirs.map((d) => basename(d)));
+    for (const f of readdirSync(base)) {
+      // Anything beside the three folders, and a link in the place of one.
+      if (!own.has(f) || !lstatSync(join(base, f)).isDirectory()) { await rm(join(base, f), { recursive: true, force: true }); removed++; }
+    }
     for (const dir of dirs) {
       let names: string[];
       try { chmodSync(dir, 0o700); names = readdirSync(dir); }
