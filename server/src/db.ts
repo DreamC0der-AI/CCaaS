@@ -71,10 +71,24 @@ CREATE TABLE IF NOT EXISTS runs (
   -- The whole cost object (tokens by kind, by model) as JSON.
   cost          TEXT,
   -- What the sandbox refused the run (network_blocked), as JSON: [{ host, port, reason, count }].
-  blocked       TEXT
+  blocked       TEXT,
+  -- The caller's own number for this call within its task. user_token is '' for an
+  -- application that keeps its users' balances itself and names no user.
+  call_id       TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS runs_by_request ON runs (application, request, id);
 CREATE INDEX IF NOT EXISTS runs_by_user ON runs (application, user_token, id);
+CREATE INDEX IF NOT EXISTS runs_by_track ON runs (application, track_id, id);
+
+-- Calls of an application that were refused before they became a run: how many, by day and reason.
+CREATE TABLE IF NOT EXISTS refusals (
+  application TEXT NOT NULL,
+  day         TEXT NOT NULL,
+  code        TEXT NOT NULL,
+  count       INTEGER NOT NULL,
+  last_at     TEXT NOT NULL,
+  PRIMARY KEY (application, day, code)
+) STRICT, WITHOUT ROWID;
 `;
 
 let handle: DatabaseSync | undefined;
@@ -90,6 +104,7 @@ function open(): DatabaseSync {
   const columns = (table: string) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => String(c.name));
   if (!columns("ledger").includes("payment_id")) db.exec("ALTER TABLE ledger ADD COLUMN payment_id TEXT");
   if (!columns("runs").includes("blocked")) db.exec("ALTER TABLE runs ADD COLUMN blocked TEXT");
+  if (!columns("runs").includes("call_id")) db.exec("ALTER TABLE runs ADD COLUMN call_id TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS ledger_by_payment ON ledger (application, payment_id) WHERE payment_id IS NOT NULL");
   try { chmodSync(file, 0o600); } catch { /* not ours to change */ }
   handle = db;
@@ -175,11 +190,31 @@ export function listBalances(application?: string, userToken?: string): { applic
  * application is not registered.
  */
 export function forgetApplication(application: string): { balances: number; ledger: number; runs: number } {
-  return transaction((db) => ({
+  return transaction((db) => {
+    db.prepare("DELETE FROM refusals WHERE application = ?").run(application);
+    return {
     balances: Number(db.prepare("DELETE FROM balances WHERE application = ?").run(application).changes),
     ledger: Number(db.prepare("DELETE FROM ledger WHERE application = ?").run(application).changes),
     runs: Number(db.prepare("DELETE FROM runs WHERE application = ?").run(application).changes),
-  }));
+    };
+  });
+}
+
+/** Counts a call that was refused before it became a run. */
+export function countRefusal(application: string, code: string): void {
+  const now = new Date().toISOString();
+  open().prepare(`INSERT INTO refusals (application, day, code, count, last_at) VALUES (?, ?, ?, 1, ?)
+    ON CONFLICT (application, day, code) DO UPDATE SET count = count + 1, last_at = excluded.last_at`).run(application, now.slice(0, 10), code, now);
+}
+
+/** Refused calls by application and reason, from a day on (UTC). */
+export function listRefusals(filter: { application?: string; since?: string }): { application: string; code: string; count: number; lastAt: string }[] {
+  const where: string[] = [];
+  const values: SQLInputValue[] = [];
+  if (filter.application !== undefined) { where.push("application = ?"); values.push(filter.application); }
+  if (filter.since !== undefined) { where.push("day >= ?"); values.push(filter.since.slice(0, 10)); }
+  return open().prepare(`SELECT application, code, SUM(count) AS count, MAX(last_at) AS last_at FROM refusals ${where.length ? `WHERE ${where.join(" AND ")}` : ""} GROUP BY application, code ORDER BY last_at DESC`)
+    .all(...values).map((r) => ({ application: String(r.application), code: String(r.code), count: Number(r.count), lastAt: String(r.last_at) }));
 }
 
 /** The applications that have any record: a balance, a ledger line or a run. */
@@ -292,15 +327,17 @@ export interface StoredRun {
   cost?: { modelCalls?: number; simulatedUsd?: number };
   /** What the sandbox refused the run: each address once, with how often. */
   blocked?: { host: string; port: number; reason: string; count: number }[];
+  /** The caller's own number for this call within its task. */
+  callId?: string;
 }
 
-const INSERT_RUN = `INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, over_limit, duration_ms, credit, charged, model_calls, simulated_usd, cost, blocked)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const INSERT_RUN = `INSERT INTO runs (ts, application, request, user_token, track_id, session_id, model, backend, outcome, over_limit, duration_ms, credit, charged, model_calls, simulated_usd, cost, blocked, call_id)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 const whole = (n: unknown): number | null => (typeof n === "number" && Number.isFinite(n) ? Math.round(n) : null);
 const runValues = (r: StoredRun): SQLInputValue[] => [
   r.ts, r.application, r.request, r.userToken, r.trackId, r.sessionId, r.model, r.backend, r.outcome, r.overLimit ?? null, whole(r.durationMs),
   whole(r.credit) ?? 0, whole(r.charged) ?? 0, whole(r.cost?.modelCalls), typeof r.cost?.simulatedUsd === "number" ? r.cost.simulatedUsd : null, r.cost ? JSON.stringify(r.cost) : null,
-  r.blocked?.length ? JSON.stringify(r.blocked) : null,
+  r.blocked?.length ? JSON.stringify(r.blocked) : null, r.callId ?? null,
 ];
 
 export function insertRun(run: StoredRun): void {
@@ -343,22 +380,23 @@ export function countRuns(filter: RunFilter): number {
 }
 
 export interface RunTotals {
-  application: string; model: string; runs: number; completed: number; overLimit: number; timedOut: number;
+  application: string; request?: string; model: string; runs: number; completed: number; overLimit: number; timedOut: number;
   charged: number; costUsd: number;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number };
 }
 
-/** Sums over the runs the filter selects, for each application and model: how they ended, credits charged, cost and tokens. */
-export function runTotals(filter: RunFilter): RunTotals[] {
+/** Sums over the runs the filter selects, for each application and model, and with `byRequest` for each request too: how they ended, credits charged, cost and tokens. */
+export function runTotals(filter: RunFilter, byRequest = false): RunTotals[] {
   const { w, values } = runWhere(filter);
   const token = (kind: string) => `coalesce(sum(CASE WHEN json_valid(cost) THEN json_extract(cost, '$.tokens.${kind}') END), 0) AS t_${kind}`;
-  const rows = open().prepare(`SELECT application, model, count(*) AS runs,
+  const group = byRequest ? "application, request, model" : "application, model";
+  const rows = open().prepare(`SELECT ${group}, count(*) AS runs,
       sum(outcome = 'completed') AS completed, sum(outcome = 'over_limit') AS over_limit, sum(outcome = 'timed_out') AS timed_out,
       coalesce(sum(charged), 0) AS charged, coalesce(sum(simulated_usd), 0) AS usd,
       ${["input", "output", "cacheRead", "cacheWrite5m", "cacheWrite1h"].map(token).join(", ")}
-    FROM runs ${w} GROUP BY application, model ORDER BY application, model`).all(...values);
+    FROM runs ${w} GROUP BY ${group} ORDER BY ${group}`).all(...values);
   return rows.map((r) => ({
-    application: String(r.application), model: String(r.model), runs: Number(r.runs), completed: Number(r.completed), overLimit: Number(r.over_limit), timedOut: Number(r.timed_out),
+    application: String(r.application), ...(byRequest ? { request: String(r.request) } : {}), model: String(r.model), runs: Number(r.runs), completed: Number(r.completed), overLimit: Number(r.over_limit), timedOut: Number(r.timed_out),
     charged: Number(r.charged), costUsd: Number(r.usd),
     tokens: { input: Number(r.t_input), output: Number(r.t_output), cacheRead: Number(r.t_cacheRead), cacheWrite5m: Number(r.t_cacheWrite5m), cacheWrite1h: Number(r.t_cacheWrite1h) },
   }));
@@ -414,6 +452,7 @@ function storedRun(r: Record<string, unknown>): StoredRun {
       ts: String(r.ts), application: String(r.application), request: String(r.request), userToken: String(r.user_token), trackId: String(r.track_id),
       sessionId: String(r.session_id), model: String(r.model), backend: String(r.backend), outcome: String(r.outcome), credit: Number(r.credit), charged: Number(r.charged),
     };
+    if (r.call_id !== null && r.call_id !== undefined) run.callId = String(r.call_id);
     if (r.over_limit !== null) run.overLimit = String(r.over_limit);
     if (r.duration_ms !== null) run.durationMs = Number(r.duration_ms);
     if (r.cost !== null) { try { run.cost = JSON.parse(String(r.cost)); } catch { /* kept without its cost */ } }

@@ -208,6 +208,7 @@ runs. Only the owner can call these (`403 owner_required` otherwise).
   "name": "chat-demo",                    // 1 to 40 small letters, digits or . _ - ; cannot be changed
   "title": "Chat demo",   // optional
   "domain": ["172.16.0.0/12"],       // where calls may come from; see below
+  "origins": ["app.example.com"],    // optional: browser pages that may call the API themselves
   "requests": {                      // the requests it may make, by name
     "chat": {
       "credit": 5,                   // required: the price of one call in the application's credit ($chat-demo), a whole number from 0
@@ -266,12 +267,13 @@ and `limits` say what a run of the request may do; the
 
 | Call | Body | Result |
 | --- | --- | --- |
-| `GET /applications` | | `{ applications: [Application], files: { folder, problems: [{ file, application?, message }] } }`. `files` is about [applications from files](#applications-from-files) |
+| `GET /applications` | | Each with `spentTodayUsd`: what its runs cost since midnight in the server's time zone, which the daily cap is held against. `{ applications: [Application], files: { folder, problems: [{ file, application?, message }] } }`. `files` is about [applications from files](#applications-from-files) |
 | `POST /applications` | `{ name, title?, domain, requests, enabled? }` | `201 { application, key }`. `key` is the application's key, to send as `Authorization: Bearer`; it is shown this once. `400 invalid_application` says what is wrong with the definition; `409 name_taken`. At most 100 applications |
 | `GET /applications/:name` | | `{ application }`, or `404 application_not_found` |
 | `PUT /applications/:name/credit-rate` | `{ creditUsd }` | Owner only. `{ application }`. What one credit of the application is worth in dollars, above 0; `null` clears it. Works also for an application from a file, and is kept across restarts |
 | `PUT /applications/:name/daily-cap` | `{ dailyUsd }` | Owner only. `{ application }`. The most the application's runs may cost in one day, in dollars at API prices (the simulated cost the record of runs shows), above 0; `null` clears it. Once today's runs cost that much, `POST /tasks` answers `429 daily_cap_reached` with `dailyUsd`, `spentUsd` and `resetsAt`, and nothing is charged, until midnight in the server's time zone (`TZ`). A run that is going on when the cap is reached finishes. Works also for an application from a file, and is kept across restarts. `./ccaas daily-cap <name> <dollars\|off>` does the same |
-| `PUT /applications/:name` | `{ title?, domain, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition. `409 defined_by_file` for an application that comes from a file |
+| `PUT /applications/:name/balances` | `{ balances }` | Owner only. `{ application }`. `"application"`: the application keeps its users' balances itself, see [An application that keeps the balances itself](#an-application-that-keeps-the-balances-itself). `"ccaas"`: CCaaS does, as at first. `409 requests_running` while a request of it runs or waits. Kept across restarts. `./ccaas balances <name> <application\|ccaas>` does the same |
+| `PUT /applications/:name` | `{ title?, domain, origins?, requests, enabled? }` | `{ application }`. Replaces the whole definition; name and key stay. Running tasks are not touched; the next call is checked against the new definition. `409 defined_by_file` for an application that comes from a file |
 | `DELETE /applications/:name` | | `{ ok: true, deletedTasks }`. The key stops working at once, and the application's tasks are deleted with it: running requests are stopped, and its sessions, working folders and Claude Code conversations are removed. Its credit, ledger and record of runs stay, for the owner's accounts, until `DELETE /records/:name`. `409 defined_by_file` for an application whose file is there |
 
 The same from the machine that runs CCaaS: `./ccaas apps`, `./ccaas add-app <file.json>`,
@@ -290,18 +292,22 @@ of the list is one of:
 
 - an IP address (`203.0.113.7`) or an address range (`10.0.0.0/8`): the call must
   arrive from it;
-- a domain name (`chat.example.com`, without `http://` and without a port): the call
-  must come from a browser page of that domain (its `Origin`), or arrive from an
-  address the name points to. Pages of a registered domain may also call the API from
-  the browser, as if their origin were in [`CCAAS_CORS_ORIGINS`](#other-origins-cors);
+- a name (`chat.example.com`, or a container's name, without `http://` and without a
+  port): the call must arrive from an address the name points to;
 - `"*"`: any place.
+
+An application whose browser pages call the API themselves lists their host names in
+`origins`, apart from `domain`: a call whose `Origin` names one is let in, and the browser
+may read the answer, as if the origin were in [`CCAAS_CORS_ORIGINS`](#other-origins-cors).
+Any program can write any `Origin`, so an application whose server makes the calls leaves
+`origins` out: then a stolen key is of no use from another address.
 
 A call from elsewhere answers `403 domain_not_allowed`, and the message names the
 address it came from. This holds for every call made with the application's key, the
 reading ones included, as does `403 application_disabled` while it is switched off. Three things to know:
 
-- A program that is not a browser can write any `Origin`. The domain is a filter, not
-  a proof of who calls; the key is the proof, and a call needs both.
+- The domain is a filter, not a proof of who calls; the key is the proof, and a call
+  needs both.
 - Behind Docker's port forwarding the server sees an address of Docker's own network
   for calls from the machine itself (such as `172.19.0.1`), the same for every program
   on it, and it can change when the container is made anew. For local use register
@@ -643,7 +649,7 @@ settled.
 | Call | Result |
 | --- | --- |
 | `GET /runs` | `{ runs: [Run], total }`, newest first; `total` counts every run the filters select. `?application=`, `?request=`, `?userToken=`, `?outcome=` (`completed`, `over_limit`, `timed_out`, or `other` for every other ending), `?search=` (any part of a user token or a track id), `?blocked=1` (only runs the sandbox refused something, `network_blocked`), `?since=<time>` or `?days=N`, `?limit=` (default 100, at most 1000), `?offset=` for the next page |
-| `GET /runs/totals` | `{ totals: [Totals] }`: for each application and model, `runs`, `completed`, `overLimit`, `timedOut`, `charged` (credits), `costUsd` and `tokens` (by kind). The same filters, and `?registered=1` |
+| `GET /runs/totals` | `{ totals: [Totals] }`: for each application and model, `runs`, `completed`, `overLimit`, `timedOut`, `charged` (credits), `costUsd` and `tokens` (by kind). With `?by=request` for each request type too, named in `request`. The same filters, and `?registered=1` |
 | `GET /runs/summary` | `{ summary: [Summary] }`: cost against credit for each request of each application, one summary per model it ran on. The same filters, `?registered=1` to leave out applications that were deleted, and `?last=N` to count only the newest N runs of each request |
 
 ```jsonc
@@ -1109,6 +1115,43 @@ the answer came, read the task before sending again:
 A waiting call whose caller goes away while it waits for a place is dropped, so the
 last case happens; once a request has started, it runs to its end.
 
+### An application that keeps the balances itself
+
+CCaaS then knows the application, its registered requests and its tasks, and nothing of
+its users. The owner switches it with `PUT /applications/:name/balances`. From then on:
+
+- **A call names a task and no user.** `userToken` is refused (`400 user_token_not_taken`).
+  The `trackId` is the TaskId: one thing a user asked for. Make it at random, without the
+  user's id or the name of a step in it, and keep in the application whose it is: CCaaS
+  cannot tell one user's task from another's.
+- **`callId` numbers the calls of a task** (1 to 100 letters, digits or `. _ : -`). The same
+  `trackId` and `callId` sent again does not run twice: `202 { status: "running",
+  duplicate: true }` while the first runs, and `200` with its result and `duplicate: true`
+  once it completed (`result: null, resultGone: true` when the result was deleted since). A
+  call that did not complete runs again. Without a `callId` every call runs.
+- **Calls of one task are independent and run side by side.** With `"continue": true` a call
+  goes on with the task's conversation instead; those run one after the other.
+- **CCaaS charges nothing.** Answers and records have no `credit`, `charged` or
+  `creditLeft`; there is no `402`. The request's limits and the application's daily cap hold
+  as before. The balances CCaaS has are frozen: `POST /quotas` answers `409 balances_moved`.
+- **Each task has files and an operating-system user of its own.**
+- The result of a call is kept until the application deletes it, 7 days at most; a
+  conversation until it is deleted or unused for `CCAAS_IDLE_DAYS`.
+
+| Call | Result |
+| --- | --- |
+| `GET /tasks/:trackId[?callId=]` | `{ task: { trackId, application, status, calls: [Task] } }`: the calls whose results are still here, each with `callId` and `last` |
+| `GET /tasks/:trackId/usage` | `{ usage: { trackId, application, status, running, totals: { calls, costUsd, tokens, durationMs }, calls: [{ callId, request, model, endedAt, durationMs, outcome, overLimit?, cost, blocked? }] } }`. What the task used, at API prices, without a word of what was said. Also after the task was deleted, and also for other applications. The application's key gets its own tasks only; the owner adds `?application=` |
+| `DELETE /tasks/:trackId[?callId=]` | `{ ok, deletedCalls }` |
+
+`status` is `running` while a call runs or waits; otherwise `completed` when the last try of
+every call completed, else the outcome of one that did not.
+
+`GET /refusals?application=&since=` (owner only) counts the calls that were refused before
+they became a run: `{ refusals: [{ application, code, count, lastAt }] }`, for
+`domain_not_allowed`, `request_not_allowed`, `invalid_input`, `daily_cap_reached`,
+`application_disabled` and `tasks_only`.
+
 ### What the owner sees of an application's tasks
 
 The owner's login runs the service; what the users of an application send and get back is
@@ -1484,6 +1527,19 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**0.6.0** (API `v1`)
+
+- **An application can keep its users' balances itself**: its calls then name a task and a
+  call, and no user. A call sent twice runs once. See
+  [An application that keeps the balances itself](#an-application-that-keeps-the-balances-itself).
+  Nothing changes for an application until the owner switches it.
+- **`GET /tasks/:trackId/usage`**: what a task used, for the application's own key.
+- **`spentTodayUsd`** in `GET /applications`, and `?by=request` on `GET /runs/totals`.
+- **`GET /refusals`**: calls that were refused before they became a run, counted.
+- **A name in `domain` is met by the caller's address only.** Before, an `Origin` that named
+  it was enough, and any program can write one. Browser pages that call the API themselves
+  now go in `origins`. An application whose server makes the calls needs no change.
 
 **0.5.0** (API `v1`)
 

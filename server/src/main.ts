@@ -10,21 +10,22 @@ import {
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, rotateClientToken, setClientTokenSecret,
 } from "./auth.js";
 import { BackupError, listBackups, makeBackup, startBackups } from "./backup.js";
+import { anyLive, callBegins, isLive, lastRunOf, usageOf } from "./calls.js";
 import { cleanAfterRestore, purgeSession, purgeSpace, sweepIdle, sweepOrphans, sweepSpaces } from "./cleanup.js";
 import { config, MODELS, PERMISSION_MODES } from "./config.js";
 import { outcomeOf } from "./outcomes.js";
-import { applicationsWithRecords, costSince, forgetApplication, ledgerTotals, useByUser } from "./db.js";
+import { applicationsWithRecords, costSince, countRefusal, listRefusals, forgetApplication, ledgerTotals, useByUser } from "./db.js";
 import { backendFor, countRuns, listBackends, readRuns, recordRun, runTotals, summarizeRuns } from "./dispatch.js";
 import { FileError } from "./files.js";
 import { inputProblem } from "./format.js";
 import { credentialKind, gatewayEnv, gatewayOnSocket, issueKey, loginMode, settleLogin, startGateway, stopGateway, usesGateway } from "./gateway.js";
 import { GitError } from "./git.js";
 import { listPrices, PriceError, priceOf, resetPrice, setPrice } from "./prices.js";
-import { closedToOwner, forOwner, ownersTrial, withoutContent } from "./privacy.js";
-import { listQuotas, pageOfQuotas, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
+import { closedToOwner, forOwner, ownersTrial, spaceOfTask, withoutContent } from "./privacy.js";
+import { listQuotas, pageOfQuotas, type Hold, noHold, QuotaError, quotaOf, readLedger, setAside, topUp, topUpForPayment, withRuns } from "./quota.js";
 import {
   applicationOfToken, callerAddress, checkDomainsForPublicUse, checkedName, filterWarnings, comesFromDomain, createApplication, deleteApplication, getApplication, listApplications,
-  givenKey, keyVariable, originIsRegistered, setCreditRate, setDailyCap, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
+  givenKey, keyVariable, originIsRegistered, setBalances, setCreditRate, setDailyCap, readApplicationFiles, RegistryError, replaceApplication, setTopupToken, syncApplicationFiles, topupApplicationOfToken,
   type Application, type FileReport,
 } from "./registry.js";
 import { emailLoginEnabled, redeemLoginCode, requestLoginLink } from "./mail.js";
@@ -46,7 +47,7 @@ import {
   sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
 
@@ -162,6 +163,9 @@ const checkedPrompt = (v: unknown): string | undefined => {
   return text || undefined;
 };
 
+/** When today began in the server's time zone (TZ): the day of the daily cap. */
+const startOfDay = (): Date => { const day = new Date(); day.setHours(0, 0, 0, 0); return day; };
+
 /** What a new id may be; and what one from before 0.5.0 may be, which can still be read and deleted. */
 const ID = /^[\w.:-]{1,200}$/, OLDER_ID = /^[\w.:@-]{1,200}$/;
 
@@ -170,6 +174,18 @@ const checkedUserToken = (v: unknown, older = false): string => {
   if (typeof v !== "string" || !(older ? OLDER_ID : ID).test(v)) throw new HttpError(400, "userToken is required: the application's id for the end user, 1 to 200 letters, digits or . _ : - (no email address)", "invalid_user_token");
   return v;
 };
+
+/** A call-id: the caller's own number for one call of a task. */
+const checkedCallId = (v: unknown): string | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string" || !/^[\w.:-]{1,100}$/.test(v)) throw new HttpError(400, "callId is 1 to 100 letters, digits or . _ : -", "invalid_call_id");
+  return v;
+};
+
+/** The application a call is for, once known, so that a refusal can be counted for it (GET /refusals). */
+const calledFor = new WeakMap<IncomingMessage, string>();
+/** Refusals that say something is wrong with the application or its key, not with one user's request. */
+const COUNTED = new Set(["application_disabled", "domain_not_allowed", "request_not_allowed", "invalid_input", "daily_cap_reached", "tasks_only"]);
 
 /** A track-id: the caller's own name for a task. Letters, digits and . _ : - , up to 200: no @, so that an email address is never one. */
 const checkedTrackId = (v: unknown, older = false): string => {
@@ -409,6 +425,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   const fromAddress = callerAddress(req);
   /** An application's calls count only while it is switched on and when they come from a place in its domain. */
   const gate = async (app: Application): Promise<void> => {
+    calledFor.set(req, app.name);
     if (!app.enabled) throw new HttpError(403, `the application ${app.name} is switched off`, "application_disabled");
     if (!(await comesFromDomain(app, fromAddress, req.headers.origin))) {
       throw new HttpError(403, `calls for the application ${app.name} may not come from ${fromAddress || "this address"}${req.headers.origin ? ` (origin ${String(req.headers.origin).slice(0, 200)})` : ""}`, "domain_not_allowed");
@@ -431,7 +448,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   // The application registry: which programs may send tasks, and what each may ask for. Only the owner changes it.
   if (parts[1] === "applications") {
     if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage applications", "owner_required");
-    if (route === "GET /applications") return json(res, 200, { applications: listApplications(), files: { folder: config.appsDir ?? null, problems: fileReports.filter((r) => !r.ok) } });
+    if (route === "GET /applications") return json(res, 200, { applications: listApplications().map((a) => ({ ...a, spentTodayUsd: costSince(a.name, startOfDay().toISOString()) })), files: { folder: config.appsDir ?? null, problems: fileReports.filter((r) => !r.ok) } });
     if (route === "POST /applications") {
       const body = await readJson(req);
       let key: string | undefined;
@@ -453,6 +470,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const body = await readJson(req);
       const usd = body.creditUsd === null ? undefined : body.creditUsd;
       return json(res, 200, { application: setCreditRate(decodeURIComponent(parts[2]), usd as number | undefined) });
+    }
+    // Who keeps the balances of the application's users. Changed only while nothing of it runs,
+    // so that no credit is set aside on one side and charged on the other.
+    if (parts[2] && parts[3] === "balances" && parts.length === 4 && req.method === "PUT") {
+      const name = decodeURIComponent(parts[2]);
+      const body = await readJson(req);
+      if (anyLive(name)) throw new HttpError(409, `requests of ${name} are running or waiting: wait until they are done and try again`, "requests_running");
+      return json(res, 200, { application: setBalances(name, body.balances as "application" | "ccaas") });
     }
     if (parts[2] && parts[3] === "daily-cap" && parts.length === 4 && req.method === "PUT") {
       // The most the application's runs may cost in a day: an owner's setting, kept also for an application defined by a file.
@@ -584,6 +609,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const body = await readJson(req);
       const note = optString(body.note, "note")?.slice(0, 200);
       const paymentId = optString(body.paymentId, "paymentId")?.trim();
+      const kept = topupOf ?? (typeof body.application === "string" ? getApplication(body.application) : undefined);
+      if (kept?.balances === "application") throw new HttpError(409, `${kept.name} keeps its users' balances itself; the ones here are frozen as they were when it took them over`, "balances_moved");
       if (paymentId !== undefined && (!paymentId || paymentId.length > 200)) throw new HttpError(400, "paymentId must be 1 to 200 characters", "invalid_quota");
       if (topupOf) {
         // The application's server, after it took a payment: credit for its own users only,
@@ -634,6 +661,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     }
     throw new HttpError(404, "not found");
   }
+  // Calls that were refused before they became a run, by application and reason.
+  if (route === "GET /refusals") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can see refused calls", "owner_required");
+    return json(res, 200, { refusals: listRefusals({ application: url.searchParams.get("application") ?? undefined, since: sinceParam(url) }) });
+  }
   if (parts[1] === "runs") {
     if (who.kind !== "owner" && !keyOf) throw new HttpError(403, "only the owner's login can see the record of runs", "owner_required");
     const filter = {
@@ -658,7 +690,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, 200, { runs: readRuns(filter, number("limit", 100, 1000)!, offset), total: countRuns(filter) });
     }
     // Sums for each application and model: how runs ended, credits charged, cost and tokens.
-    if (route === "GET /runs/totals") return json(res, 200, { totals: runTotals(filter) });
+    if (route === "GET /runs/totals") return json(res, 200, { totals: runTotals(filter, url.searchParams.get("by") === "request") });
     if (route === "GET /runs/summary") return json(res, 200, { summary: summarizeRuns(filter, number("last", undefined, 100_000)) });
     throw new HttpError(404, "not found");
   }
@@ -777,7 +809,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     const describe = (s: SessionMeta) => {
       const last = lastTurn(s.id);
       return {
-        trackId: s.trackId, application: s.application ?? null, request: s.request ?? null, userToken: s.userToken ?? null,
+        trackId: s.trackId, callId: s.callId, application: s.application ?? null, request: s.request ?? null, userToken: s.userToken || null,
         sessionId: s.id, status: s.status, turns: s.turns, queued: s.pending ?? 0, model: s.model ?? null, createdAt: s.createdAt, updatedAt: s.updatedAt,
         totalCostUsd: s.totalCostUsd,
         // The last finished request of this track-id; for the owner's login without the reply.
@@ -835,16 +867,41 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const text = [words, input].filter(Boolean).join("\n\n");
       if (!text) throw new HttpError(400, "text or input is required");
       // How the request runs is the registry's word.
-      const userToken = checkedUserToken(body.userToken);
-      const settings: Partial<SessionMeta> = { model, systemPrompt: def.systemPrompt, permissionMode: config.permissionMode, application: app.name, request: requestName, userToken };
+      // An application that keeps its users' balances itself names no user: CCaaS charges nothing,
+      // and what keeps things apart is the task. Its calls are numbered within the task.
+      const byTask = app.balances === "application";
+      if (byTask && body.userToken !== undefined) throw new HttpError(400, `${app.name} keeps its users itself: a call names the task (trackId), and no userToken`, "user_token_not_taken");
+      if (!byTask && (body.callId !== undefined || body.continue !== undefined)) throw new HttpError(400, `callId and continue are for applications that keep their users' balances themselves`, "call_id_not_taken");
+      if (body.continue !== undefined && typeof body.continue !== "boolean") throw new HttpError(400, "continue must be true or false");
+      const userToken = byTask ? "" : checkedUserToken(body.userToken);
+      const callId = checkedCallId(body.callId);
+      const goesOn = byTask && body.continue === true;
+      const price = byTask ? 0 : def.credit;
+      const settings: Partial<SessionMeta> = { model, systemPrompt: def.systemPrompt, permissionMode: config.permissionMode, application: app.name, request: requestName, userToken, callId };
 
       // Same track-id: the same conversation goes on. `fresh` starts it over; the earlier
       // conversation is deleted with all its files.
       if ("fresh" in body && typeof body.fresh !== "boolean") throw new HttpError(400, "fresh must be true or false");
-      let session = find(app, trackId);
+      let session = byTask ? listSessions().find((s) => mine(app)(s) && s.trackId === trackId && (goesOn ? !s.oneCall : s.oneCall && callId !== undefined && s.callId === callId)) : find(app, trackId);
+      if (byTask && who.kind !== "owner" && callId !== undefined) {
+        // The same call again: it is not run a second time unless it failed.
+        if (isLive(app.name, trackId, callId)) return json(res, 202, { ok: true, trackId, callId, application: app.name, request: requestName, status: "running", duplicate: true });
+        const before = lastRunOf(app.name, trackId, callId);
+        if (before?.outcome === "completed") {
+          const kept = session && (session.last?.callId === callId) ? session.last : undefined;
+          return json(res, 200, {
+            ok: true, trackId, callId, application: app.name, request: before.request, model: before.model, outcome: before.outcome, duplicate: true,
+            // null with resultGone: the call completed, and its result was deleted since.
+            result: kept?.result ?? null, resultGone: kept ? undefined : true, cost: before.cost, durationMs: before.durationMs, sessionId: before.sessionId,
+          });
+        }
+        // Another try of a failed call starts from nothing.
+        if (session?.oneCall) { void purgeSession(session); session = undefined; }
+      }
       // A track-id belongs to the end user who first used it: another user's request never
       // goes on with that conversation, nor takes the task over.
-      if (session?.userToken !== undefined && session.userToken !== userToken) {
+      // A conversation from before the application took its users over goes on under its track-id.
+      if (!byTask && session?.userToken && session.userToken !== userToken) {
         throw new HttpError(409, `the track-id ${trackId} belongs to another end user of ${app.name}; use a track-id of this user's own`, "track_id_taken");
       }
       // Nor does the owner's login go on with an application's task (it would read the user's
@@ -863,7 +920,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const title = optString(body.title, "title");
       // The application's daily cap: once today's runs have cost it, no new request starts until tomorrow.
       if (app.dailyUsd !== undefined) {
-        const day = new Date(); day.setHours(0, 0, 0, 0);
+        const day = startOfDay();
         const spent = costSince(app.name, day.toISOString());
         if (spent >= app.dailyUsd) {
           const tomorrow = new Date(day); tomorrow.setDate(day.getDate() + 1);
@@ -871,7 +928,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         }
       }
       // The quota: the request's price is set aside now, or the call is refused (402) and no task is made.
-      const hold = setAside(app.name, userToken, def.credit, { request: requestName, trackId });
+      const hold: Hold = byTask ? noHold(app.name) : setAside(app.name, userToken, price, { request: requestName, trackId });
+      const callEnded = callBegins(app.name, trackId, requestName, callId);
       let created: boolean;
       try {
         if (session && body.fresh === true) {
@@ -883,16 +941,21 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         if (!session) {
           // Each end user has a space of their own: an operating-system user, a home and a workspace.
           // What the owner's login tries runs in another one, out of reach of the user's files.
-          const space = endUserSpace(app.tokenId, who.kind === "owner" ? ownersTrial(userToken) : userToken);
+          const space = endUserSpace(app.tokenId, who.kind === "owner" ? ownersTrial(byTask ? trackId : userToken) : byTask ? spaceOfTask(trackId) : userToken);
           session = createSession({
             title: title ?? trackId, ...settings, createdBy: by,
             space: separated() ? space.id : app.tokenId, client: app.tokenId, workspaceRoot: space.workspaceRoot, trackId,
             ownerTrial: who.kind === "owner" ? true : undefined,
+            callId, oneCall: byTask && !goesOn ? true : undefined,
           });
           try { await makeFolder(space, session.cwd); } catch (err) { deleteSession(session.id); throw err; }
         } else updateMeta(session.id, settings);
-      } catch (err) { hold.giveBack("not_started"); throw err; }
+      } catch (err) { callEnded(); hold.giveBack("not_started"); throw err; }
       const id = session.id;
+      // What the request costs, what was charged for this run (0 unless it completed), and what the
+      // user has left. Nothing of it for an application that keeps the balances itself.
+      const charge = () => (byTask ? {} : { credit: price, charged: hold.settled()?.charged ?? 0, creditLeft: quotaOf(app.name, userToken).available });
+      const ids = { trackId, callId, application: app.name, request: requestName, userToken: byTask ? undefined : userToken };
 
       const wait = !(body.wait === false || url.searchParams.get("wait") === "0");
       const since = Date.now();
@@ -925,11 +988,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         const record = (outcome: string, end?: StoredEvent) => {
           if (recorded) return;
           recorded = true;
+          callEnded();
           recordRun({
             application: app.name, request: requestName, userToken, trackId, sessionId: id, model, backend: backend.name, outcome,
             overLimit: end?.overLimit as string | undefined, durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
-            credit: def.credit, charged: hold.settled()?.charged ?? 0, cost: end?.cost as RunCost | undefined,
-            blocked: end?.blocked as Blocked[] | undefined,
+            credit: price, charged: hold.settled()?.charged ?? 0, cost: end?.cost as RunCost | undefined,
+            blocked: end?.blocked as Blocked[] | undefined, callId,
           });
         };
         const settle = (end: StoredEvent) => {
@@ -942,7 +1006,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
           const last = getSession(id)?.last;
           if (last) updateMeta(id, { last: { ...last, ...billing() } });
         };
-        const billing = () => ({ request: requestName, credit: def.credit, charged: hold.settled()?.charged ?? 0, creditLeft: quotaOf(app.name, userToken).available });
+        const billing = () => ({ callId, request: requestName, ...charge() });
         const deletedWhileRunning = () => { hold.spend("deleted"); record("deleted"); };
         const stop = subscribe(id, (m) => {
           if (m.kind === "deleted") { stop(); gone = true; if (startSeq !== undefined) deletedWhileRunning(); }
@@ -966,7 +1030,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         unsubscribe();
         // The request is accepted; it starts when there is a free place. GET /tasks/:trackId tells how it went.
         started.catch((err) => { if (getSession(id)) appendEvent(id, "stderr", { text: `The request could not be started: ${(err as Error).message}`, trackId }); });
-        return json(res, 202, { ok: true, trackId, application: app.name, request: requestName, userToken, credit: def.credit, sessionId: id, created, status: "accepted" });
+        return json(res, 202, { ok: true, ...ids, ...(byTask ? {} : { credit: price }), sessionId: id, created, status: "accepted" });
       }
       let seq: number, queuedMs: number;
       try { ({ seq, queuedMs } = await started); } catch (err) {
@@ -985,11 +1049,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       const end = own.findLast((e) => e.type === "turn_end");
       const outcome = outcomeOf(deleted ? "deleted" : end?.outcome).name;
       const reply = {
-        trackId, application: app.name, request: requestName, userToken, model, backend: backend.name,
+        ...ids, model, backend: backend.name,
         // What the run used, at list prices: see "Cost" in docs/API.md.
         cost: end?.cost,
-        // What the request costs, what was charged for this run (0 unless it completed), and what the user has left.
-        credit: def.credit, charged: hold.settled()?.charged ?? 0, creditLeft: quotaOf(app.name, userToken).available,
+        ...charge(),
         sessionId: id, created, outcome,
         // "new": this request started the conversation; "continued": it went on with what was said
         // before; "lost": the track-id had a conversation, but it was gone, and this request started with nothing.
@@ -1013,12 +1076,32 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return json(res, status, { ok: false, error, code, ...reply });
     }
 
+    // What a task used and how it stands, from the record of runs: no content, and kept after the task is deleted.
+    if (parts[2] && parts[3] === "usage" && parts.length === 4 && method === "GET") {
+      if (!scope) throw new HttpError(400, "application is required: the name of a registered application", "application_required");
+      let usage;
+      try { usage = usageOf(scope.name, checkedTrackId(decodeURIComponent(parts[2]), true)); } catch { /* not an id: no such task */ }
+      if (!usage) throw new HttpError(404, "no such task", "task_not_found");
+      return json(res, 200, { usage });
+    }
+
     if (parts[2] && parts.length === 3) {
       let trackId: string;
       try { trackId = checkedTrackId(decodeURIComponent(parts[2]), true); } catch { throw new HttpError(404, "no such task", "task_not_found"); }
       const session = find(scope, trackId);
       if (!session) throw new HttpError(404, "no such task", "task_not_found");
       res.setHeader("X-Track-Id", trackId);
+      if (scope?.balances === "application") {
+        // Every call of the task that still has a result here; with ?callId= only that one.
+        const callId = checkedCallId(url.searchParams.get("callId") ?? undefined);
+        const all = listSessions().filter((s) => mine(scope)(s) && s.trackId === trackId && (callId === undefined || s.callId === callId));
+        if (!all.length) throw new HttpError(404, "no such call", "task_not_found");
+        if (method === "GET") return json(res, 200, { task: { trackId, application: scope.name, status: usageOf(scope.name, trackId)?.status ?? "running", calls: all.map(describe) } });
+        if (method === "DELETE") {
+          for (const s of all) await purgeSession(s);
+          return json(res, 200, { ok: true, deletedCalls: all.length });
+        }
+      }
       if (method === "GET") return json(res, 200, { task: describe(session) });
       if (method === "DELETE") {
         await purgeSession(session);
@@ -1190,6 +1273,8 @@ const server = createServer((req, res) => {
   handle().catch((err) => {
     const status = err instanceof HttpError || err instanceof TurnError || err instanceof FileError || err instanceof GitError || err instanceof SpaceError || err instanceof RegistryError || err instanceof QuotaError || err instanceof PriceError || err instanceof BackupError || err instanceof SandboxError ? err.status : 500;
     if (status === 500) console.error(err);
+    const refusedFor = calledFor.get(req), why = String((err as { code?: unknown }).code);
+    if (refusedFor && COUNTED.has(why)) try { countRefusal(refusedFor, why); } catch (e) { console.error("could not count a refused call:", e); }
     if (res.headersSent) return res.end();
     // `error` is for a person; `code` is for a program and does not change with the wording.
     const code = (status !== 500 && (err as { code?: unknown }).code) || DEFAULT_CODES[status] || "error";
@@ -1221,17 +1306,18 @@ if (sandboxOn()) await gatewayOnSocket(gatewaySocket());
 await startWorker(ownerSpace());
 // Requests of applications that the last stop cut short leave a line in the record of runs, like every other.
 for (const { meta, running, waiting } of cutShort) {
-  if (!meta.application || !meta.request || !meta.userToken || !meta.trackId) continue;
-  const credit = getApplication(meta.application)?.requests[meta.request]?.credit ?? 0;
+  if (!meta.application || !meta.request || meta.userToken === undefined || !meta.trackId) continue;
+  const byTask = meta.userToken === "";
+  const credit = byTask ? 0 : getApplication(meta.application)?.requests[meta.request]?.credit ?? 0;
   for (let i = 0; i < (running ? 1 : 0) + waiting; i++) {
     recordRun({
       application: meta.application, request: meta.request, userToken: meta.userToken, trackId: meta.trackId, sessionId: meta.id,
-      model: meta.model ?? "", backend: "claude-code", outcome: "server_restarted", credit, charged: 0,
+      model: meta.model ?? "", backend: "claude-code", outcome: "server_restarted", credit, charged: 0, callId: meta.callId,
     });
   }
   const last = getSession(meta.id)?.last;
   if (running && last?.outcome === "server_restarted") {
-    updateMeta(meta.id, { last: { ...last, request: meta.request, credit, charged: 0, creditLeft: quotaOf(meta.application, meta.userToken).available } });
+    updateMeta(meta.id, { last: { ...last, request: meta.request, callId: meta.callId, ...(byTask ? {} : { credit, charged: 0, creditLeft: quotaOf(meta.application, meta.userToken).available }) } });
   }
   console.log(`run server_restarted: session ${meta.id}, track-id ${meta.trackId}: ${running ? "its running request" : ""}${running && waiting ? " and " : ""}${waiting ? `${waiting} waiting` : ""} cut short by the restart`);
 }

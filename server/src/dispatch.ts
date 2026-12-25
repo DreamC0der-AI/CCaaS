@@ -65,6 +65,8 @@ export interface RunRecord {
   cost?: RunCost;
   /** What the sandbox refused the run (network_blocked): each address once, with how often. */
   blocked?: Blocked[];
+  /** The caller's own number for this call within its task. */
+  callId?: string;
 }
 
 export function recordRun(run: Omit<RunRecord, "ts">): void {

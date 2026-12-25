@@ -182,6 +182,20 @@ try {
   check("bob's folders are gone", left === "" || /No such file/.test(left), left);
   r = await run("bob", "closed", "id -u; ls ~");
   check("bob coming back starts with an empty space", r.body.outcome === "completed" && !out(r).includes("ok"), out(r));
+
+  section("An application that keeps its users itself: each task has files of its own");
+  r = await call("PUT", `/applications/${APP}/balances`, { body: { balances: "application" } });
+  check("the owner switches it", r.status === 200 && r.body.application?.balances === "application", r.body);
+  const byTask = (trackId, callId, command) => call("POST", "/tasks", { token: key, body: { request: "closed", trackId, callId, text: `run:${command}` } });
+  const first = await byTask("task-1", "1", "echo task-one-secret > ~/s.txt; id -u; pwd");
+  const uid = /\d{5}/.exec(out(first))?.[0];
+  check("a task has an operating-system user", first.status === 200 && Boolean(uid), first.body);
+  const next = await byTask("task-2", "1", `id -u; cat /spaces/c${uid}/home/s.txt 2>&1`);
+  check("another task has another one, and does not reach the first one's files", next.status === 200 && !out(next).includes(uid + "\n") && !out(next).includes("task-one-secret"), next.body);
+  const side = await Promise.all(["2", "3"].map((c) => byTask("task-1", c, "id -u; sleep 1; echo done")));
+  check("calls of one task side by side both end well", side.every((x) => x.status === 200 && out(x).includes("done")), side.map((x) => x.body));
+  await call("DELETE", "/tasks/task-1", { token: key });
+  check("deleting the task empties its files", inside(`ls -A /spaces/c${uid}/home /spaces/c${uid}/work 2>&1 | grep -c s.txt || true`, `c${uid}`).trim() === "0");
 } catch (err) {
   check(`the test ran to the end (${err.message})`, false);
 } finally {

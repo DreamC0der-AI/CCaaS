@@ -75,8 +75,13 @@ export async function purgeSpace(spaceId: string): Promise<number> {
   return sessions.length;
 }
 
-/** Deletes the sessions nobody has used for config.idleDays. Returns how many. */
+/** How many days the result of a single call is kept when the application does not delete it. */
+export const RESULT_DAYS = 7;
+
+/** Deletes the sessions nobody has used for config.idleDays, and results older than RESULT_DAYS. Returns how many. */
 export async function sweepIdle(now = Date.now()): Promise<number> {
+  const stale = new Date(now - RESULT_DAYS * 86_400_000).toISOString();
+  for (const s of listSessions().filter((x) => x.oneCall && x.status === "idle" && !x.pending && x.updatedAt < stale)) await purgeSession(s);
   if (!config.idleDays) return 0;
   const before = new Date(now - config.idleDays * 86_400_000).toISOString();
   const old = listSessions().filter((s) => s.status === "idle" && !s.pending && s.updatedAt < before);
