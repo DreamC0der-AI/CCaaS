@@ -32,6 +32,5 @@ const page = (entry, outfile) => build({ entryPoints: [entry], outfile, bundle: 
 await page("console/src/console.ts", "dist/web/console.js");
 await cp("console/index.html", "dist/web/index.html");
 await cp("console/style.css", "dist/web/style.css");
-await cp("console/fonts", "dist/web/fonts", { recursive: true });
 
 console.log("built dist/");
