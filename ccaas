@@ -16,8 +16,9 @@ port() { ( [ -f .env ] && grep -E '^CCAAS_PORT=' .env | tail -1 | cut -d= -f2 ) 
 url() { echo "http://localhost:$(p=$(port); echo "${p:-8787}")"; }
 
 # Calls the API from inside the container with the owner's login token: api METHOD PATH [JSON]
+# The JSON goes in through stdin: an application's definition can be longer than one argument may be.
 api() {
-  as_server -T ccaas sh -c 'printf "Authorization: Bearer %s\n" "${CCAAS_TOKEN:-$(cat /data/token)}" | curl -sS -X "$1" -H @- ${3:+-H "Content-Type: application/json" -d "$3"} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$@"
+  printf '%s' "${3:-}" | as_server -T ccaas sh -c 'umask 077; h=$(mktemp) && trap "rm -f \"$h\"" EXIT && printf "Authorization: Bearer %s\n" "${CCAAS_TOKEN:-$(cat /data/token)}" > "$h" && curl -sS -X "$1" -H @"$h" ${3:+-H "Content-Type: application/json" --data-binary @-} "http://127.0.0.1:8787/api/v1$2"; echo' sh "$1" "$2" ${3:+body}
 }
 
 # The sandbox needs the AppArmor profile ccaas-sandbox in the kernel of the machine that runs
