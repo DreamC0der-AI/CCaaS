@@ -164,6 +164,20 @@ try {
   check("the old key is refused", (await call("GET", "/whoami", { token: KEY_A })).status === 401);
   check("the new key works", (await call("GET", "/whoami", { token: KEY_A2 })).body.application === "alpha");
 
+  section("Reading the files again without a restart");
+  put("alpha.json", definition("alpha", { title: "Again", requests: { ask: { credit: 8 } } }));
+  let again = await call("POST", "/applications/reload", { body: {} });
+  check("a changed file is taken", again.status === 200 && again.body.files.some((f) => f.file === "alpha.json" && f.ok && /updated/.test(f.message)) && appOf(await listed(), "alpha").requests.ask.credit === 8, again);
+  check("the same key still works", (await call("GET", "/whoami", { token: KEY_A2 })).body.application === "alpha");
+  drop("twice.json"); // it names alpha too, and would take its place
+  put("alpha.json", "{ not json");
+  again = await call("POST", "/applications/reload", { body: {} });
+  check("a wrong file is reported and what was there stays", again.body.files.some((f) => f.file === "alpha.json" && !f.ok) && appOf(await listed(), "alpha").requests.ask.credit === 8, again);
+  put("alpha.json", definition("alpha", { title: "Changed", requests: { ask: { credit: 7 }, more: { credit: 1 } } }));
+  put("twice.json", definition("alpha"));
+  await call("POST", "/applications/reload", { body: {} });
+  check("only the owner may ask for it", refused(await call("POST", "/applications/reload", { token: KEY_A2, body: {} }), 403, "tasks_only"));
+
   section("Keys that are not accepted");
   put("short.json", definition("short"));
   put("asowner.json", definition("asowner"));

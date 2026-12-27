@@ -5,9 +5,11 @@ import "./log.js";
 import { chmodSync, createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
+import { ADMIN_DAYS, createAdminToken, listAdminTokens, MAX_ADMIN_DAYS, MAX_ADMIN_TOKENS, readAdminLog, recordAdmin, revokeAdminToken } from "./admin.js";
 import {
   createClientToken, identify, identifyToken, initToken, ISSUED_TTL_SEC, issueToken, listClientTokens, loginCookie,
   MAX_CLIENT_TOKENS, recordLoginFailure, requestToken, revokeClientToken, revokeToken, rotateClientToken, setClientTokenSecret,
+  type Identity,
 } from "./auth.js";
 import { BackupError, listBackups, makeBackup, startBackups } from "./backup.js";
 import { anyLive, callBegins, isLive, lastRunOf, usageOf } from "./calls.js";
@@ -47,7 +49,7 @@ import {
   sendFile, startWorker, stopWorker, stopWorkers,
 } from "./workspace.js";
 
-const VERSION = "0.6.2";
+const VERSION = "0.7.0";
 /** The API version in the path: /api/v1/… . The same routes without it (/api/…) are kept as an alias. */
 const API_VERSION = "v1";
 
@@ -361,6 +363,79 @@ function sinceParam(url: URL): string | undefined {
   return Number.isFinite(days) && days > 0 ? new Date(Date.now() - Math.min(days, 3660) * 86_400_000).toISOString() : undefined;
 }
 
+/**
+ * Everything an admin token may ask for (admin.ts). A list of its own, so that a route added
+ * for the owner is never open to it by accident; every answer is put together field by field,
+ * without user tokens, track-ids, prompts or keys.
+ */
+async function admin(req: IncomingMessage, res: ServerResponse, url: URL, who: Identity, method: string, parts: string[]): Promise<void> {
+  const route = `${method} /${parts.slice(1).join("/")}`;
+  let detail: unknown;
+  res.on("finish", () => recordAdmin({ by: who.id, name: who.name, action: route.slice(0, 200), status: res.statusCode, from: callerAddress(req) || undefined, detail }));
+  // Only these narrow a sum: a user token or a search must not be looked up through one.
+  const filter = { application: url.searchParams.get("application") ?? undefined, since: sinceParam(url) };
+
+  if (route === "GET /whoami") return json(res, 200, { client: who, application: null, topUpFor: null });
+  if (route === "GET /status") {
+    const claude = await claudeStatus();
+    return json(res, 200, {
+      version: VERSION, apiVersion: API_VERSION,
+      claude: { version: claude.version ?? null, loggedIn: claude.loggedIn },
+      testMode: config.testMode, credentialKind: credentialKind(),
+      sandbox: { on: sandboxOn(), problem: sandboxStatus().problem ?? null },
+      running: runningCount(), waiting: queuedTasks(),
+      warnings: [...filterWarnings],
+    });
+  }
+  if (route === "GET /applications") {
+    return json(res, 200, {
+      applications: listApplications().map((a) => ({
+        name: a.name, title: a.title ?? null, enabled: a.enabled, source: a.source ?? null, balances: a.balances ?? "ccaas",
+        dailyUsd: a.dailyUsd ?? null, spentTodayUsd: costSince(a.name, startOfDay().toISOString()), busy: anyLive(a.name), updatedAt: a.updatedAt,
+        requests: Object.fromEntries(Object.entries(a.requests).map(([name, r]) => [name, { credit: r.credit, model: r.model, effort: r.effort ?? null, limits: r.limits ?? null }])),
+      })),
+      problems: fileReports.filter((r) => !r.ok),
+    });
+  }
+  if (parts[1] === "applications" && parts[2] && parts[3] === "daily-cap" && parts.length === 4 && method === "PUT") {
+    const name = decodeURIComponent(parts[2]);
+    const { dailyUsd } = await readJson(req);
+    // Taking the cap away altogether is left to the owner's login.
+    if (typeof dailyUsd !== "number") throw new HttpError(400, "dailyUsd must be a number of dollars; only the owner's login takes a cap away", "invalid_application");
+    const before = getApplication(name)?.dailyUsd ?? null;
+    const app = setDailyCap(name, dailyUsd);
+    detail = { before, dailyUsd };
+    return json(res, 200, { application: app.name, before, dailyUsd: app.dailyUsd });
+  }
+  if (route === "GET /prices") return json(res, 200, { prices: listPrices() });
+  if (route === "GET /runs/summary") return json(res, 200, { summary: summarizeRuns(filter) });
+  if (route === "GET /runs/totals") return json(res, 200, { totals: runTotals(filter, url.searchParams.get("by") === "request") });
+  if (route === "GET /refusals") return json(res, 200, { refusals: listRefusals(filter) });
+  if (route === "GET /backups") return json(res, 200, { keep: config.backupKeep, hour: config.backupHour, backups: listBackups() });
+  if (route === "POST /backups") {
+    // Backups by hand push out older ones, so an admin token may make one every ten minutes.
+    const newest = listBackups().find((b) => b.kind === "manual");
+    if (newest && Date.now() - Date.parse(newest.createdAt) < 600_000) throw new HttpError(429, `the backup ${newest.name} is less than ten minutes old`, "too_soon");
+    const backup = await makeBackup("manual");
+    detail = { backup: backup.name };
+    return json(res, 201, { backup });
+  }
+  if (route === "GET /admin-log") return json(res, 200, { entries: readAdminLog(intParam(url, "limit", 50, 1, 1000)) });
+  throw new HttpError(403, "an admin token cannot do this", "admin_only");
+}
+
+/** Reads the application files (CCAAS_APPS_DIR): when the server starts, and again on POST /applications/reload. */
+function readAppFiles(): FileReport[] {
+  if (!config.appsDir) return [];
+  fileReports = syncApplicationFiles(config.appsDir, (name, key) => setClientTokenSecret(`app:${name}`, key).id);
+  // A key is never logged.
+  for (const r of fileReports) console[r.ok ? "log" : "error"](`Application file ${r.file}${r.application ? ` (${r.application})` : ""}: ${r.ok ? r.message : `NOT USED. ${r.message}`}`);
+  return fileReports;
+}
+function warnOfModels(): void {
+  for (const app of listApplications()) if (app.enabled) for (const w of modelWarnings(app.requests)) console.warn(`Application ${app.name}: ${w}`);
+}
+
 async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? "GET";
   const parts = url.pathname.split("/").filter(Boolean); // ["api", "v1", ...]
@@ -376,7 +451,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   if (route === "POST /login") {
     const body = await readJson(req);
-    if (!identifyToken(body.token)) {
+    const found = identifyToken(body.token);
+    if (found?.kind === "admin") throw new HttpError(403, "an admin token is for ./ccaas remote, not for the console", "admin_only");
+    if (!found) {
       if (recordLoginFailure(ip)) {
         await new Promise((r) => setTimeout(r, 1000));
         throw new HttpError(429, "too many wrong tokens, slow down", "too_many_attempts");
@@ -409,6 +486,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
 
   const who = identify(req);
   if (!who) throw new HttpError(401, "login required", "unauthorized");
+  if (who.kind === "admin") return admin(req, res, url, who, method, parts);
   /** Recorded on what this request creates, so clients can be told apart afterwards. */
   const by = { id: who.id, name: who.name };
   /** A client token sees and reaches the sessions of its own space; the owner all of them. */
@@ -448,7 +526,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
   // The application registry: which programs may send tasks, and what each may ask for. Only the owner changes it.
   if (parts[1] === "applications") {
     if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage applications", "owner_required");
-    if (route === "GET /applications") return json(res, 200, { applications: listApplications().map((a) => ({ ...a, spentTodayUsd: costSince(a.name, startOfDay().toISOString()) })), files: { folder: config.appsDir ?? null, problems: fileReports.filter((r) => !r.ok) } });
+    if (route === "GET /applications") return json(res, 200, { applications: listApplications().map((a) => ({ ...a, spentTodayUsd: costSince(a.name, startOfDay().toISOString()), busy: anyLive(a.name) })), files: { folder: config.appsDir ?? null, problems: fileReports.filter((r) => !r.ok) } });
+    // Reads the application files again, so that a changed file needs no restart. Runs go on.
+    if (route === "POST /applications/reload") {
+      if (!config.appsDir) throw new HttpError(409, "this server reads no application files (CCAAS_APPS_DIR)", "no_application_files");
+      const files = readAppFiles();
+      warnOfModels();
+      return json(res, 200, { files });
+    }
     if (route === "POST /applications") {
       const body = await readJson(req);
       let key: string | undefined;
@@ -562,6 +647,31 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (used) throw new HttpError(409, `this token is the key of the application ${used.name}; delete the application instead`, "application_key");
       if (!revokeClientToken(parts[2])) throw new HttpError(404, "no such token", "token_not_found");
       stopWorker(parts[2]);
+      return json(res, 200, { ok: true });
+    }
+    throw new HttpError(404, "not found");
+  }
+
+  // Admin tokens, for ./ccaas remote, and the record of what was done with them.
+  if (parts[1] === "admin-tokens" || parts[1] === "admin-log") {
+    if (who.kind !== "owner") throw new HttpError(403, "only the owner's login can manage admin tokens", "owner_required");
+    if (route === "GET /admin-log") return json(res, 200, { entries: readAdminLog(intParam(url, "limit", 50, 1, 1000)) });
+    if (route === "GET /admin-tokens") return json(res, 200, { tokens: listAdminTokens() });
+    if (route === "POST /admin-tokens") {
+      const body = await readJson(req);
+      const name = optString(body.name, "name")?.trim();
+      if (!name || name.length > 60) throw new HttpError(400, "name is required, up to 60 characters");
+      const days = body.days ?? ADMIN_DAYS;
+      if (!Number.isInteger(days) || (days as number) < 1 || (days as number) > MAX_ADMIN_DAYS) throw new HttpError(400, `days must be a whole number from 1 to ${MAX_ADMIN_DAYS}`);
+      if (listAdminTokens().some((t) => t.name === name)) throw new HttpError(409, `there is already an admin token named ${name}`, "name_taken");
+      if (listAdminTokens().length >= MAX_ADMIN_TOKENS) throw new HttpError(409, `no more than ${MAX_ADMIN_TOKENS} admin tokens`, "too_many_tokens");
+      const made = createAdminToken(name, days as number);
+      recordAdmin({ by: "owner", name: "owner", action: "made an admin token", status: 201, detail: { id: made.token.id, name } });
+      return json(res, 201, made);
+    }
+    if (method === "DELETE" && parts[2] && parts.length === 3) {
+      if (!revokeAdminToken(parts[2])) throw new HttpError(404, "no such admin token", "token_not_found");
+      recordAdmin({ by: "owner", name: "owner", action: "revoked an admin token", status: 200, detail: { id: parts[2] } });
       return json(res, 200, { ok: true });
     }
     throw new HttpError(404, "not found");
@@ -1287,17 +1397,8 @@ const server = createServer((req, res) => {
 if (config.claudeUser) chmodSync(config.dataDir, 0o700);
 const { source } = initToken();
 const cutShort = loadStore();
-if (config.appsDir) {
-  fileReports = syncApplicationFiles(config.appsDir, (name, key) => {
-    const set = setClientTokenSecret(`app:${name}`, key);
-    return set.id;
-  });
-  // A key is never logged.
-  for (const r of fileReports) console[r.ok ? "log" : "error"](`Application file ${r.file}${r.application ? ` (${r.application})` : ""}: ${r.ok ? r.message : `NOT USED. ${r.message}`}`);
-}
-for (const app of listApplications()) {
-  if (app.enabled) for (const w of modelWarnings(app.requests)) console.warn(`Application ${app.name}: ${w}`);
-}
+readAppFiles();
+warnOfModels();
 checkDomainsForPublicUse();
 await settleLogin();
 await startGateway();

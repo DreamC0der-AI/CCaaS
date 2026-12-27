@@ -320,7 +320,7 @@ export function createApplication(body: Record<string, unknown>, makeKey: (name:
   return app;
 }
 
-const fromFile = (app: Application) => new RegistryError(409, `the application ${app.name} is defined by a file in the applications folder: change the file and restart CCaaS`, "defined_by_file");
+const fromFile = (app: Application) => new RegistryError(409, `the application ${app.name} is defined by a file in the applications folder: change the file and restart CCaaS, or have it read again (POST /applications/reload)`, "defined_by_file");
 
 /** Replaces an application's definition. Its name and key stay. */
 export function replaceApplication(name: string, body: Record<string, unknown>): Application {

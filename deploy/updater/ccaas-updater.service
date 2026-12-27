@@ -1,0 +1,12 @@
+[Unit]
+Description=Updates this server's programs from signed releases
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ccaas-updater tick
+TimeoutStartSec=1h
+Nice=10
+PrivateTmp=true
+NoNewPrivileges=true

@@ -227,6 +227,9 @@ plan, with the API backends that come next, is in [docs/DESIGN.md](docs/DESIGN.m
 | `./ccaas backup` | Make a backup now (see [Backups](#backups)) |
 | `./ccaas backups` | List the backups |
 | `./ccaas restore <name>` | Put a backup back. It stops the server, saves what is there now as a backup of its own, and starts it again |
+| `./ccaas remote <command>` | Look after a CCaaS on another machine ([Running a server](#running-a-server)) |
+| `./ccaas add-admin-token <name> [days]` | Make a token for `./ccaas remote`; `admin-tokens`, `revoke-admin-token <id>` and `admin-log` go with it |
+| `./ccaas reload-apps` | Read the application files again, without a restart |
 | `./ccaas build-multiarch [image:tag]` | Build for linux/amd64 and linux/arm64, pushing if a tag is given |
 
 ## Settings
@@ -459,6 +462,67 @@ copy your login.
 - `scripts/gateway-suite.sh <image>` checks what the gateway sends out, against a stand-in
   for the API; `node scripts/isolation-test.mjs ... --turns` checks with real turns that
   neither your own nor a client's turn can read the credential or another's files.
+
+## Running a server
+
+Three ways to the server, by how much they can do:
+
+| | For | With |
+| --- | --- | --- |
+| **Look and adjust** | state, costs, daily caps, backups | `./ccaas remote`, an admin token |
+| **Release** | programs, prompts, prices, models, network rules | a signed tag; the server fetches it itself |
+| **On the server** (SSH) | first setup, logging Claude in, keys, restoring a backup, repairs | your SSH key |
+
+### Looking after it from your machine
+
+On the server, make a token (`./ccaas add-admin-token my-laptop`, or `POST /admin-tokens`
+where there is only the compose file). On your machine:
+
+```bash
+./ccaas remote login https://ccaas.example.com
+```
+
+It asks for the token and keeps it in the macOS keychain (elsewhere in a file only you can
+read). Then `./ccaas remote status`, `apps`, `costs`, `refusals`, `daily-cap <application>
+<dollars>`, `backup`, `backups`, `log`. The token reaches no user data and cannot change an
+application. It ends after 90 days: make a new one, log in again, and revoke the old one.
+If it leaks, revoke it at once with `./ccaas revoke-admin-token <id>`.
+
+### Releasing CCaaS
+
+The server needs [the updater](deploy/updater/README.md) once.
+
+1. Raise the version in `package.json`, `package-lock.json` and `VERSION` in
+   `server/src/main.ts`, and say what changed in `docs/API.md` under Changes.
+2. Open a pull request and merge it when its checks pass.
+3. On the newest `main`:
+
+   ```bash
+   scripts/release.sh
+   ```
+
+It signs and pushes the tag. GitHub runs the tests again and publishes the image; the
+server pulls it, makes a backup, waits for running requests, switches, checks, and goes
+back by itself if a check fails. The script waits and says how it ended. The chat demo
+follows with the same version.
+
+An application is released from its own repository the same way, with its own tags. Its
+prompts and prices are in its application file, so they arrive together with its code. If
+it uses a model that is new to CCaaS, set the model's price first (`PUT /prices/:model`,
+with the owner's token on the server).
+
+### When something is wrong
+
+| What you see | Do |
+| --- | --- |
+| `went_back` or `refused` in `/updates.json` | the old version runs. `journalctl -u ccaas-updater` on the server says why. Fix it and release a higher version |
+| `needs_person` | neither version runs. The log names the backup; look before putting data back |
+| a release is fine but wrong | release the old code under a higher version, or `ccaas-updater rollback <app>` on the server |
+| `waiting` for long | its step says for what: running requests, an image not published yet, a full disk |
+| every request fails, `loggedIn` is false in `./ccaas remote status` | the Claude login ended: log in again on the server |
+| `daily_cap_reached` | `./ccaas remote costs`, then raise the cap with `./ccaas remote daily-cap` |
+
+To put a CCaaS backup back, see [Backups](#backups). It replaces everything since then.
 
 ## Development
 
