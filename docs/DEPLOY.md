@@ -326,7 +326,7 @@ The application's key may read a user's balance to show it:
 
 | To change | Do |
 | --- | --- |
-| a request, a price, a limit, a model | edit `ccaas/apps/<name>.json`, run the check of step 2, then `docker compose restart ccaas` |
+| a request, a price, a limit, a model | edit `ccaas/apps/<name>.json`, run the check of step 2, then have it read again (`POST /applications/reload`, API.md) or `docker compose restart ccaas` |
 | the key | new value in `.env`, then `docker compose up -d` |
 | the CCaaS version | new tag in `compose.yaml`, then `docker compose up -d`; credit and records stay in the volumes |
 | switch the application off | `"enabled": false` in the file, restart |
@@ -335,6 +335,9 @@ If the file is taken away, CCaaS switches the application off at the next start 
 keeps its users' credit. A file that is wrong is not used, and what was registered from
 it before stays in force. If the key is taken away, the application is switched off
 until it has a key again.
+
+To have the server take new versions by itself, from signed releases, with a backup and a
+way back, use [the updater](../deploy/updater/README.md).
 
 ## Backups and restarts
 

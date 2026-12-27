@@ -135,6 +135,25 @@ the token's id and `name` as it was at that time:
 `lastUsedAt` is the time of the token's last call, written to disk at most once a
 minute. Requests are not signed.
 
+### Admin tokens
+
+For looking after CCaaS from another machine (`./ccaas remote`), so that the owner's login
+token never has to leave the server. The owner makes them:
+
+| Call | Body | Result |
+| --- | --- | --- |
+| `GET /admin-tokens` | | `{ tokens: [{ id, name, createdAt, expiresAt, lastUsedAt? }] }` |
+| `POST /admin-tokens` | `{ name, days? }` | `201 { token, secret }`. The secret is shown this once. `days`: 1 to 366, 90 unless given |
+| `DELETE /admin-tokens/:id` | | `{ ok: true }`. It stops working at once |
+| `GET /admin-log` | | `{ entries: [{ ts, by, name, action, status, from?, detail? }] }`, newest first, `?limit=` up to 1000. Every call with an admin token, also a refused one |
+
+An admin token may call these and nothing else (`403 admin_only`): `GET /whoami`, `/status`,
+`/applications`, `/prices`, `/runs/summary`, `/runs/totals`, `/refusals`, `/backups`,
+`/admin-log`; `PUT /applications/:name/daily-cap` with a number (it cannot take a cap away);
+`POST /backups`, one every ten minutes. Its answers are shorter than the owner's: no
+prompts, keys, user tokens, track-ids or balances. It cannot change an application: who can
+change a prompt or a network rule could send what users write to a place of their own.
+
 ### What a client token reaches
 
 **Its own sessions, and nothing else.** A client token lists, reads, changes, prompts
@@ -382,6 +401,9 @@ Each file holds one application, in the format of `POST /applications` with its 
 - When a file is gone, its application is switched off (`enabled: false`,
   `fileMissing: true`) and keeps its users' credit; it can then be deleted, or comes
   back with the file. Nothing is switched off while any file of the folder is wrong.
+- `POST /applications/reload` (owner only) reads the folder again without a restart, by the
+  same rules: `{ files: [{ file, application?, ok, message }] }`. Runs go on. Keys from the
+  environment are those the server started with.
 - `node /opt/ccaas/server.js check-apps [folder]` checks the files of a folder without
   starting anything: one line per file, exit status 1 when one is wrong.
 
@@ -1526,6 +1548,14 @@ Things a client author should know about the current version:
   longer appears in `GET /tokens`.
 
 ## Changes
+
+**0.7.0** (API `v1`)
+
+- **Admin tokens** and `./ccaas remote`: look after a CCaaS on another machine with a token
+  that expires, reaches no user data, and leaves a record. See [Admin tokens](#admin-tokens).
+- **`POST /applications/reload`** reads the application files again without a restart.
+- `busy` on each application in `GET /applications`: whether a request of it is running or waiting.
+- **`deploy/updater`**: a server takes signed releases by itself, and goes back when one fails.
 
 **0.6.2** (API `v1`)
 

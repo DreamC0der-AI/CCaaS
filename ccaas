@@ -131,6 +131,27 @@ case "${1:-help}" in
     fi
     api DELETE "/tokens/$2"
     ;;
+  admin-tokens) need_docker; api GET /admin-tokens ;;
+  add-admin-token)
+    # ./ccaas add-admin-token my-mac 90   a token for ./ccaas remote, good for that many days; printed once.
+    need_docker
+    if ! printf '%s' "${2:-}" | grep -Eq '^[A-Za-z0-9 ._-]{1,60}$' || ! printf '%s' "${3:-90}" | grep -Eq '^[0-9]{1,3}$'; then
+      echo "Usage: ./ccaas add-admin-token <name> [days]" >&2; exit 1
+    fi
+    api POST /admin-tokens "{\"name\":\"$2\",\"days\":${3:-90}}"
+    ;;
+  revoke-admin-token)
+    need_docker
+    if ! printf '%s' "${2:-}" | grep -Eq '^adm_[0-9a-f]+$'; then echo "Usage: ./ccaas revoke-admin-token <id>   (adm_..., from ./ccaas admin-tokens)" >&2; exit 1; fi
+    api DELETE "/admin-tokens/$2"
+    ;;
+  admin-log) need_docker; api GET /admin-log ;;
+  reload-apps)
+    # Reads the application files (CCAAS_APPS_DIR) again, without a restart.
+    need_docker; api POST /applications/reload "{}" ;;
+  remote)
+    # A CCaaS on another machine, over HTTPS with an admin token. See "Looking after a server" in the README.
+    shift; exec scripts/remote.sh "$@" ;;
   apps)
     # The registered applications: the programs that may send tasks.
     need_docker; api GET /applications ;;
@@ -289,6 +310,12 @@ Usage: ./ccaas <command>
   tokens           list the client tokens (one per program that uses the API)
   add-token <name> make a token for a client; it is printed once
   revoke-token <id>  end a client's token
+  remote <command>            look after a CCaaS on another machine; ./ccaas remote help lists the commands
+  admin-tokens                list the admin tokens (for ./ccaas remote)
+  add-admin-token <name> [days]   make one, good for 90 days unless told otherwise; printed once
+  revoke-admin-token <id>     end one
+  admin-log                   what was done with admin tokens
+  reload-apps                 read the application files again, without a restart
   apps             list the registered applications (the programs that may send tasks)
   add-app <file.json>         register an application; its key is printed once
   set-app <name> <file.json>  replace an application's definition

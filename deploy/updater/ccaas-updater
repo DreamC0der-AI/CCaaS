@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Updates the programs of one server from signed releases. README.md here says how to use it.
+
+It runs on the server (a systemd timer, once a minute) and opens no port: it asks each
+program's git repository for release tags and takes the newest one whose signature is on its
+list. Then, for that program: get the image (build or pull), try it on a copy of the data,
+wait until no request of it is running, back up, switch, check, and go back when a check fails.
+
+  ccaas-updater tick              one round (what the timer runs)
+  ccaas-updater status            what runs, and what happened last
+  ccaas-updater retry <app>       try a release that failed once more
+  ccaas-updater rollback <app>    back to the version before the last update
+  ccaas-updater pause <app>       take no releases for it; resume <app> ends that
+
+Standard library only. Settings: /etc/ccaas-updater/config.json (config.example.json).
+"""
+import fcntl, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.request
+from pathlib import Path
+
+CONFIG = Path(os.environ.get("CCAAS_UPDATER_CONFIG", "/etc/ccaas-updater/config.json"))
+
+
+class Stop(Exception):
+    """This release cannot be used. `step` is public (status file); the message goes to the log only."""
+    def __init__(self, step, message):
+        super().__init__(message)
+        self.step = step
+
+
+class Later(Exception):
+    """Not now: try again in the next round. The text is one public word."""
+
+
+def log(*args):
+    print(*args, flush=True)
+
+
+def run(*cmd, cwd=None, env=None, timeout=900, check=True):
+    p = subprocess.run([str(c) for c in cmd], cwd=cwd, env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+    if check and p.returncode:
+        raise RuntimeError(f"{' '.join(map(str, cmd[:4]))} failed ({p.returncode}): {(p.stderr or p.stdout).strip()[-1500:]}")
+    return p
+
+
+def write(path, text, mode=None):
+    """Writes a file in one step. One that exists keeps its owner and mode."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.new")
+    old = path.stat() if path.exists() else None
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode if mode is not None else (old.st_mode & 0o777 if old else 0o600))
+    if old and os.geteuid() == 0:
+        os.chown(tmp, old.st_uid, old.st_gid)
+    os.replace(tmp, path)
+
+
+def env_value(path, name):
+    for line in Path(path).read_text().splitlines() if Path(path).exists() else []:
+        if line.startswith(name + "="):
+            return line[len(name) + 1:].strip().strip("\"'")
+    return None
+
+
+def set_env(path, name, value):
+    """Sets one line of an .env file, or takes it out (None). Every other line stays as it is."""
+    path = Path(path)
+    lines = path.read_text().splitlines() if path.exists() else []
+    kept = [l for l in lines if not l.startswith(name + "=")]
+    write(path, "\n".join(kept + ([f"{name}={value}"] if value is not None else [])) + "\n")
+
+
+class Updater:
+    def __init__(self):
+        self.c = json.loads(CONFIG.read_text())
+        self.home = Path(self.c.get("home", "/var/lib/ccaas-updater"))
+        self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.apps = {a["name"]: a for a in self.c["apps"]}
+        self.state_file = self.home / "state.json"
+        self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+
+    # ---------- what is remembered, and what is shown ----------
+
+    def of(self, app):
+        return self.state.setdefault(app["name"], {})
+
+    def save(self):
+        write(self.state_file, json.dumps(self.state, indent=2))
+
+    def show(self, app, state, version=None, step=None):
+        """What the public status file says of a program: names, versions and steps, nothing else."""
+        s = self.of(app)
+        now = {"state": state, "running": s.get("version"), "release": version, "step": step}
+        if {k: s.get("shown", {}).get(k) for k in now} != now:
+            s["shown"] = {**now, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            log(f"{app['name']}: {state}" + (f" {version}" if version else "") + (f" ({step})" if step else ""))
+        self.save()
+        if self.c.get("status_file"):
+            shown = {n: self.state.get(n, {}).get("shown") for n in self.apps}
+            write(self.c["status_file"], json.dumps({"apps": shown}, indent=2) + "\n", 0o644)
+
+    # ---------- CCaaS ----------
+
+    def ccaas(self, method, path):
+        c = self.c["ccaas"]
+        req = urllib.request.Request(f"{c['url']}/api/v1{path}", method=method, data=b"{}" if method == "POST" else None, headers={
+            "Authorization": f"Bearer {env_value(c['env_file'], 'CCAAS_TOKEN')}", "Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=300) as r:
+            return json.loads(r.read())
+
+    def idle(self, app):
+        names = app.get("wait_for", [])
+        if not names:
+            return True
+        return not any(a.get("busy") for a in self.ccaas("GET", "/applications")["applications"] if "*" in names or a["name"] in names)
+
+    def put_app_file(self, app, text):
+        """Puts the application file in place and has CCaaS read it. No restart: runs go on."""
+        to = Path(app["app_file"]["to"])
+        if to.exists() and to.read_text() == text:
+            return
+        write(to, text, 0o644)
+        bad = [f for f in self.ccaas("POST", "/applications/reload")["files"] if not f["ok"] and f["file"] in (to.name, "(gone)")]
+        if bad:
+            raise Stop("application_file", f"CCaaS does not take the application file: {bad}")
+
+    # ---------- releases ----------
+
+    def git(self, app, *args, **kw):
+        env = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null"}
+        if app.get("key"):
+            env["GIT_SSH_COMMAND"] = f"ssh -i {app['key']} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={self.c['known_hosts']}"
+        repo = self.home / "repos" / f"{app['name']}.git"
+        if not repo.exists():
+            repo.parent.mkdir(parents=True, exist_ok=True)
+            run("git", "init", "-q", "--bare", repo)
+        return run("git", "-C", repo, *args, env=env, **kw)
+
+    def signed(self, app, tag, sha):
+        """Whether the tag carries a signature on the list, and is the tag it says it is: an old
+        signed tag that someone pushed again under a new name is refused."""
+        self.git(app, "fetch", "-q", "--depth=1", "--no-tags", "--force", app["repo"], f"+refs/tags/{tag}:refs/tags/{tag}")
+        if self.git(app, "rev-parse", f"refs/tags/{tag}").stdout.strip() != sha:
+            raise Later("tag_moved")
+        if self.git(app, "cat-file", "-t", sha).stdout.strip() != "tag":
+            return False
+        head = self.git(app, "cat-file", "tag", sha).stdout.split("\n\n", 1)[0].splitlines()
+        if f"tag {tag}" not in head or "type commit" not in head:
+            return False
+        return self.git(app, "-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={self.c['signers']}", "verify-tag", sha, check=False).returncode == 0
+
+    def newest(self, app):
+        """The newest signed release above what runs, as (version, tag, sha), or None."""
+        s, prefix = self.of(app), app["tags"]
+        found = []
+        for line in self.git(app, "ls-remote", "--tags", "--refs", app["repo"], f"refs/tags/{prefix}*", timeout=60).stdout.splitlines():
+            sha, ref = line.split("\t")
+            m = re.fullmatch(re.escape(prefix) + r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})", ref[len("refs/tags/"):])
+            if m:
+                found.append((tuple(map(int, m.groups())), ref[len("refs/tags/"):], sha))
+        have = tuple(map(int, s["version"].split("."))) if s.get("version") else (-1,)
+        for number, tag, sha in sorted(found, reverse=True):
+            if number <= have:
+                return None
+            # Name and object together: a signed tag pushed again under another name is another tag.
+            one = f"{tag}@{sha}"
+            if one in s.get("unsigned", []):
+                continue
+            if one not in s.get("signed", []):
+                good = self.signed(app, tag, sha)
+                s.setdefault("signed" if good else "unsigned", []).append(one)
+                self.save()
+                if not good:
+                    log(f"{app['name']}: the tag {tag} is not signed by a key on the list; it is left alone")
+                    continue
+            return ".".join(map(str, number)), tag, sha
+        return None
+
+    # ---------- one update ----------
+
+    def compose(self, app, *args, **kw):
+        return run("docker", "compose", *args, cwd=app["project_dir"], **kw)
+
+    def container(self, app):
+        return self.compose(app, "ps", "-q", app["service"]).stdout.strip()
+
+    def prepare(self, app, version, tag, sha):
+        """Everything that does not touch what runs: the source, the image, a trial on a copy of the data."""
+        s = self.of(app)
+        if s.get("prepared", {}).get("sha") == sha:
+            return s["prepared"]
+        if shutil.disk_usage(self.home).free < self.c.get("min_free_gb", 5) * 1024 ** 3:
+            raise Later("disk_full")
+        self.show(app, "preparing", version)
+        src = self.home / "releases" / app["name"] / version
+        shutil.rmtree(src, ignore_errors=True)
+        src.mkdir(parents=True)
+        tar = src.with_suffix(".tar")
+        self.git(app, "fetch", "-q", "--depth=1", "--no-tags", "--force", app["repo"], f"+refs/tags/{tag}:refs/tags/{tag}")
+        self.git(app, "archive", "-o", tar, sha)
+        run("tar", "-xf", tar, "-C", src)
+        tar.unlink()
+        image = f"{app['image']}:{version}"
+        commit = self.git(app, "rev-parse", f"{sha}^{{commit}}").stdout.strip()
+        if "build" in app:
+            try:
+                run("docker", "build", "-q", "-t", image, src / app["build"], timeout=1800)
+            except Exception as err:
+                raise Stop("build", str(err))
+        else:
+            if run("docker", "pull", "-q", image, check=False, timeout=1800).returncode:
+                raise Later("image_not_published")
+            made = run("docker", "image", "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.revision"}}', image).stdout.strip()
+            if made != commit:
+                raise Stop("image", f"{image} was made from {made or 'an unknown commit'}, not from the signed {commit}")
+        text = None
+        if app.get("app_file"):
+            try:
+                text = (src / app["app_file"]["from"]).read_text()
+                json.loads(text)["requests"]
+            except Exception as err:
+                raise Stop("application_file", f"the application file cannot be read: {err}")
+        self.trial(app, image)
+        s["prepared"] = {"sha": sha, "version": version, "image": image, "app_file": text}
+        self.save()
+        return s["prepared"]
+
+    def copy_db(self, app, to):
+        """A consistent copy of the program's database, taken while it runs."""
+        a, b = sqlite3.connect(f"file:{app['database']}?mode=rw", uri=True), sqlite3.connect(to)
+        try:
+            a.backup(b)
+            if b.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise RuntimeError("the copy of the database is not whole")
+            return b.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            a.close()
+            b.close()
+
+    def trial(self, app, image):
+        """Starts the new version with a copy of the data, without a network and without keys."""
+        t = app.get("trial")
+        if not t:
+            return
+        name = f"ccaas-updater-trial-{app['name']}"
+        folder = Path(tempfile.mkdtemp(prefix="trial-", dir=self.home))
+        run("docker", "rm", "-f", name, check=False)
+        try:
+            self.copy_db(app, folder / Path(app["database"]).name)
+            for p in (folder, *folder.iterdir()):
+                os.chmod(p, 0o777 if p.is_dir() else 0o666)
+                if os.geteuid() == 0:
+                    os.chown(p, 1000, 1000)
+            run("docker", "run", "-d", "--name", name, "--network", "none", "--memory", "256m", "-v", f"{folder}:{t['data']}", image)
+            problem = self.until(name, [t], None, 60)
+            if problem:
+                out = run("docker", "logs", "--tail", "30", name, check=False)
+                raise Stop("trial", f"{problem}\n{out.stdout}{out.stderr}")
+        except Stop:
+            raise
+        except Exception as err:
+            raise Stop("trial", str(err))
+        finally:
+            run("docker", "rm", "-f", name, check=False)
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def ask(self, container, check, version):
+        """Asks the program from inside its own container. Returns what is wrong, or None."""
+        js = "fetch(process.argv[1],{signal:AbortSignal.timeout(8000)}).then(async r=>{console.log(await r.text());process.exit(r.ok?0:1)},e=>{console.error(String(e));process.exit(1)})"
+        p = run("docker", "exec", container, "node", "-e", js, f"http://127.0.0.1:{check['port']}{check['path']}", check=False, timeout=30)
+        if p.returncode:
+            return f"{check['path']}: {(p.stderr or p.stdout).strip()[-300:]}"
+        for key, want in check.get("has", {}).items():
+            if want == "$version":
+                if version is None:
+                    continue
+                want = version
+            value = json.loads(p.stdout)
+            for part in key.split("."):
+                value = value.get(part) if isinstance(value, dict) else None
+            if value != want:
+                return f"{check['path']}: {key} is {value!r}, not {want!r}"
+        return None
+
+    def until(self, container, checks, version, seconds):
+        """Waits until every check passes. Returns the last problem when the time is up."""
+        end, problem = time.time() + seconds, "no answer"
+        while time.time() < end:
+            problem = next((p for p in (self.ask(container, c, version) for c in checks) if p), None)
+            if not problem:
+                return None
+            time.sleep(2)
+        return problem
+
+    def healthy(self, app, image, version):
+        """The container runs this image, Docker calls it healthy, and the program's checks pass."""
+        end, problem = time.time() + self.c.get("check_seconds", 120), "no container"
+        while time.time() < end:
+            c = self.container(app)
+            if c:
+                got = run("docker", "inspect", "-f", "{{.Config.Image}} {{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}", c, check=False).stdout.split()
+                if len(got) == 2 and (image is None or got[0] == image) and got[1] in ("healthy", "running"):
+                    problem = self.until(c, app["checks"] if version else [], version, max(1, end - time.time()))
+                    return problem
+                problem = f"the container is {' '.join(got)}"
+            time.sleep(2)
+        return problem
+
+    def back(self, app, why):
+        """Puts the program and its application file back as they were before the last switch. Data is never put back by itself."""
+        s = self.of(app)
+        old = s["switch"]
+        log(f"{app['name']}: going back to {old['image'] or 'what ran before'}: {why}")
+        set_env(Path(app["project_dir"]) / ".env", app["image_var"], old["image"])
+        self.compose(app, "up", "-d", "--no-deps", app["service"])
+        problem = self.healthy(app, old["image"], None)
+        if app.get("app_file") and old["app_file"] is not None:
+            self.put_app_file(app, old["app_file"])
+        s["version"] = old["version"]
+        s.pop("open", None)
+        return problem
+
+    def switch(self, app, new):
+        s = self.of(app)
+        stamp = time.strftime("%Y-%m-%dT%H-%M-%SZ", time.gmtime())
+        folder = self.home / "backups" / app["name"] / f"{stamp}-before-{new['version']}"
+        folder.mkdir(parents=True, mode=0o700)
+        env_file = Path(app["project_dir"]) / ".env"
+        old_file = Path(app["app_file"]["to"]) if app.get("app_file") else None
+        old_text = old_file.read_text() if old_file and old_file.exists() else None
+        # The backup: the database (or, for CCaaS, its own backup), the application file, the settings.
+        schema = self.copy_db(app, folder / Path(app["database"]).name) if app.get("database") else None
+        if app.get("ccaas_backup"):
+            log(f"{app['name']}: CCaaS made {self.ccaas('POST', '/backups')['backup']['name']}")
+        if old_text is not None:
+            write(folder / old_file.name, old_text)
+        if env_file.exists():
+            shutil.copy2(env_file, folder / "env")
+        s["switch"] = {"version": s.get("version"), "image": env_value(env_file, app["image_var"]), "app_file": old_text, "backup": str(folder), "to": new["version"], "sha": new["sha"]}
+        s["open"] = True  # a round that finds this open was cut short, and goes back
+        self.save()
+        self.show(app, "updating", new["version"])
+        try:
+            if new["app_file"] is not None:
+                # For the moment both versions run by this file: the new requests, and those only the old version still makes.
+                both = json.loads(new["app_file"])
+                both["requests"] = {**(json.loads(old_text)["requests"] if old_text else {}), **both["requests"]}
+                self.put_app_file(app, json.dumps(both, ensure_ascii=False, indent=2) + "\n")
+            set_env(env_file, app["image_var"], new["image"])
+            self.compose(app, "up", "-d", "--no-deps", app["service"], timeout=600)
+            problem = self.healthy(app, new["image"], new["version"])
+            if problem:
+                out = self.compose(app, "logs", "--no-log-prefix", "--tail", "40", app["service"], check=False)
+                raise Stop("check", f"{problem}\n{out.stdout}")
+            if new["app_file"] is not None:
+                self.put_app_file(app, new["app_file"])
+        except Exception as err:
+            step = err.step if isinstance(err, Stop) else "switch"
+            log(f"{app['name']}: {new['version']} failed at {step}: {err}")
+            self.undo(app, new, step, schema)
+            return
+        s["version"] = new["version"]
+        s["history"] = (s.get("history", []) + [{"version": new["version"], "image": new["image"], "at": stamp}])[-20:]
+        for k in ("open", "prepared"):
+            s.pop(k, None)
+        self.show(app, "ok", new["version"])
+        self.tidy(app)
+
+    def undo(self, app, new, step, schema=None):
+        s = self.of(app)
+        s.setdefault("failed", {})[new["sha"]] = step
+        s.pop("prepared", None)
+        problem = self.back(app, step)
+        if problem:
+            now = None
+            if app.get("database"):
+                try:
+                    db = sqlite3.connect(f"file:{app['database']}?mode=ro", uri=True)
+                    now = db.execute("PRAGMA user_version").fetchone()[0]
+                    db.close()
+                except sqlite3.Error:
+                    pass
+            log(f"{app['name']}: NEEDS A PERSON. The version before does not run either: {problem}. Database format before {schema}, now {now}. The backup is in {s['switch']['backup']}")
+            self.show(app, "needs_person", new["version"], step)
+        else:
+            self.show(app, "went_back", new["version"], step)
+
+    def tidy(self, app):
+        """Keeps the newest 3 versions this program put in place, and 10 backups. Older images it did not make are not touched."""
+        s, keep = self.of(app), 3
+        used = {h["image"] for h in s["history"][-keep:]} | {s["switch"]["image"]}
+        for h in s["history"][:-keep]:
+            if h["image"] not in used:
+                run("docker", "image", "rm", h["image"], check=False)
+            shutil.rmtree(self.home / "releases" / app["name"] / h["version"], ignore_errors=True)
+        s["history"] = s["history"][-keep:]
+        folders = sorted((self.home / "backups" / app["name"]).iterdir())
+        for f in folders[:-10]:
+            shutil.rmtree(f, ignore_errors=True)
+        self.save()
+
+    # ---------- commands ----------
+
+    def one(self, app):
+        s = self.of(app)
+        if s.get("open"):  # the last round was cut short (a reboot, a kill) between two versions
+            old = s["switch"]
+            log(f"{app['name']}: the update to {old['to']} was cut short")
+            return self.undo(app, {"version": old["to"], "sha": old["sha"]}, "cut_short")
+        if s.get("paused"):
+            return self.show(app, "paused")
+        found = self.newest(app)
+        if not found:
+            if s.get("shown", {}).get("state") not in ("went_back", "needs_person", "refused"):
+                self.show(app, "ok", s.get("version"))
+            return
+        version, tag, sha = found
+        if sha in s.get("failed", {}):
+            return
+        after = app.get("after")
+        if after and self.state.get(after, {}).get("version") != version:
+            return self.show(app, "waiting", version, f"after_{after}")
+        try:
+            new = self.prepare(app, version, tag, sha)
+            if not self.idle(app):
+                raise Later("requests_running")
+            self.switch(app, new)
+        except Later as why:
+            self.show(app, "waiting", version, str(why))
+        except Stop as err:
+            log(f"{app['name']}: {version} is not used, nothing was changed: {err}")
+            s.setdefault("failed", {})[sha] = err.step
+            self.show(app, "refused", version, err.step)
+
+    def tick(self):
+        bad = 0
+        for app in self.apps.values():
+            try:
+                self.one(app)
+            except Exception as err:  # one program's trouble (the network, mostly) must not stop the others
+                bad = 1
+                log(f"{app['name']}: this round failed: {type(err).__name__}: {err}")
+        return bad
+
+    def rollback(self, app):
+        s = self.of(app)
+        old = s.get("switch")
+        if not old or old["to"] != s.get("version"):
+            sys.exit(f"There is no update of {app['name']} to take back.")
+        if not self.idle(app):
+            sys.exit("Requests of it are running. Try again in a minute.")
+        s.setdefault("failed", {})[old["sha"]] = "taken_back"
+        s["open"] = True
+        self.save()
+        problem = self.back(app, "asked for")
+        self.show(app, "needs_person" if problem else "went_back", old["to"], "taken_back")
+        if problem:
+            sys.exit(f"The version before does not run: {problem}")
+
+
+def main():
+    command, name = (sys.argv[1:] + ["", ""])[:2]
+    if command not in ("tick", "status", "retry", "rollback", "pause", "resume"):
+        print(__doc__)
+        return 0 if command in ("", "help", "--help") else 1
+    lock = open(CONFIG.parent / ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if command == "tick" else 0))
+    except BlockingIOError:
+        return 0
+    u = Updater()
+    if command == "tick":
+        return u.tick()
+    if command == "status":
+        for n in u.apps:
+            s = u.state.get(n, {})
+            print(json.dumps({"app": n, **s.get("shown", {}), "paused": s.get("paused", False), "history": s.get("history", []), "last_backup": s.get("switch", {}).get("backup")}, indent=2))
+        return 0
+    if name not in u.apps:
+        sys.exit(f"Name one of: {', '.join(u.apps)}")
+    s = u.of(u.apps[name])
+    if command == "retry":
+        s["failed"], s["unsigned"] = {}, []
+        s["shown"] = {}
+    elif command == "rollback":
+        u.rollback(u.apps[name])
+    else:
+        s["paused"] = command == "pause"
+        s["shown"] = {}
+    u.save()
+    print("Done. ccaas-updater status shows it.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

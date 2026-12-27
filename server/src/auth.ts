@@ -1,16 +1,18 @@
-// Three kinds of token let a request in:
+// Four kinds of token let a request in:
 // - the login token: one long-lived secret (`./ccaas token`). It belongs to the owner;
 // - tokens issued after an email-link login: random, valid for 30 days, stored hashed. Also the owner;
 // - client tokens: one per named client (a front end, a CLI, an agent), made and revoked
 //   by the owner, stored hashed. The token routes refuse them. That holds as long as
 //   Claude Code runs as a user of its own (the Docker image; config.claudeUser): a turn
 //   then cannot read the data folder, where all of this is kept. Without that, a turn can
-//   read the login token and the refusal only guards against accidents.
+//   read the login token and the refusal only guards against accidents;
+// - admin tokens: for looking after CCaaS from elsewhere, with little power (admin.ts).
 // Browser: the token is kept in an HttpOnly cookie. Agents: Authorization: Bearer <token>.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
+import { adminOf } from "./admin.js";
 import { config } from "./config.js";
 
 export const COOKIE = "ccaas_token";
@@ -84,9 +86,9 @@ export function revokeToken(candidate: string | undefined): void {
 
 // --- client tokens ---
 
-/** Who a request comes from. `id` is "owner" or a client token's id. */
-export interface Identity { kind: "owner" | "client"; id: string; name: string }
-export const OWNER: Identity = { kind: "owner", id: "owner", name: "owner" };
+/** Who a request comes from. `id` is "owner", or the id of a client or admin token. */
+export type Identity = { kind: "owner" | "client"; id: string; name: string } | { kind: "admin"; id: string; name: string };
+export const OWNER = { kind: "owner", id: "owner", name: "owner" } as const;
 
 export interface ClientToken { id: string; name: string; createdAt: string; lastUsedAt?: string }
 interface StoredClient extends ClientToken { hash: string }
@@ -193,6 +195,8 @@ function clientOf(candidate: string): StoredClient | undefined {
 export function identifyToken(candidate: unknown): Identity | undefined {
   if (typeof candidate !== "string" || !candidate) return undefined;
   if (tokenMatches(candidate) || issuedTokenValid(candidate)) return OWNER;
+  const admin = adminOf(candidate);
+  if (admin) return { kind: "admin", id: admin.id, name: admin.name };
   const client = clientOf(candidate);
   return client ? { kind: "client", id: client.id, name: client.name } : undefined;
 }

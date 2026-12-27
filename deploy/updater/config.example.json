@@ -1,0 +1,37 @@
+{
+  "home": "/var/lib/ccaas-updater",
+  "status_file": "/opt/ccaas/updates/updates.json",
+  "signers": "/etc/ccaas-updater/allowed_signers",
+  "known_hosts": "/etc/ccaas-updater/known_hosts",
+  "ccaas": { "url": "http://127.0.0.1:8787", "env_file": "/opt/ccaas/.env" },
+  "apps": [
+    {
+      "name": "ccaas",
+      "repo": "https://github.com/DreamC0der-AI/CCaaS.git",
+      "tags": "v",
+      "image": "ghcr.io/dreamc0der-ai/ccaas",
+      "image_var": "CCAAS_IMAGE",
+      "project_dir": "/opt/ccaas",
+      "service": "ccaas",
+      "ccaas_backup": true,
+      "wait_for": ["*"],
+      "checks": [{ "port": 8787, "path": "/api/v1/health", "has": { "ok": true, "version": "$version" } }]
+    },
+    {
+      "name": "myapp",
+      "repo": "git@github.com:you/myapp.git",
+      "key": "/etc/ccaas-updater/myapp_deploy_key",
+      "tags": "myapp-",
+      "image": "myapp",
+      "image_var": "MYAPP_IMAGE",
+      "build": ".",
+      "project_dir": "/opt/myapp",
+      "service": "myapp",
+      "database": "/var/lib/docker/volumes/myapp_data/_data/myapp.db",
+      "app_file": { "from": "ccaas/apps/myapp.json", "to": "/opt/ccaas/ccaas/apps/myapp.json" },
+      "wait_for": ["myapp"],
+      "trial": { "data": "/data", "port": 8080, "path": "/api/health" },
+      "checks": [{ "port": 8080, "path": "/api/status", "has": { "version": "$version", "ccaas.ok": true } }]
+    }
+  ]
+}
