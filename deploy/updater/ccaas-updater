@@ -191,13 +191,13 @@ class Updater:
     def prepare(self, app, version, tag, sha):
         """Everything that does not touch what runs: the source, the image, a trial on a copy of the data."""
         s = self.of(app)
+        if app.get("tried_on"):  # each time, also when all is prepared: it may have been taken back there meanwhile
+            self.git(app, "fetch", "-q", "--depth=1", "--no-tags", "--force", app["repo"], f"+refs/tags/{tag}:refs/tags/{tag}")
+            self.tried(app, version, self.git(app, "rev-parse", f"{sha}^{{commit}}").stdout.strip())
         if s.get("prepared", {}).get("sha") == sha:
             return s["prepared"]
         if shutil.disk_usage(self.home).free < self.c.get("min_free_gb", 5) * 1024 ** 3:
             raise Later("disk_full")
-        if app.get("tried_on"):
-            self.git(app, "fetch", "-q", "--depth=1", "--no-tags", "--force", app["repo"], f"+refs/tags/{tag}:refs/tags/{tag}")
-            self.tried(app, version, self.git(app, "rev-parse", f"{sha}^{{commit}}").stdout.strip())
         self.show(app, "preparing", version)
         src = self.home / "releases" / app["name"] / version
         shutil.rmtree(src, ignore_errors=True)
@@ -234,15 +234,16 @@ class Updater:
             except Exception as err:
                 raise Stop("application_file", f"the application file cannot be read: {err}")
         self.trial(app, image)
-        s["prepared"] = {"sha": sha, "version": version, "commit": commit, "image": image, "app_file": text}
+        s["prepared"] = {"sha": sha, "version": version, "commit": commit, "image": image, "image_id": run("docker", "image", "inspect", "-f", "{{.Id}}", image).stdout.strip(), "app_file": text}
         self.save()
         return s["prepared"]
 
     def tried(self, app, version, commit):
-        """The image of this very version and commit that ran on the trial site (tried_on)."""
-        for h in reversed(self.state.get(app["tried_on"], {}).get("history", [])):
-            if h["version"] == version and h.get("commit") == commit:
-                return h["image"]
+        """The id of the image of this very version and commit that ran on the trial site (tried_on) and was not taken back there."""
+        site = self.state.get(app["tried_on"], {})
+        for h in reversed(site.get("history", [])):
+            if h["version"] == version and h.get("commit") == commit and h.get("image_id") and h.get("sha") not in site.get("failed", {}):
+                return h["image_id"]
         raise Later(f"not_tried_on_{app['tried_on']}")
 
     def copy_db(self, app, to):
@@ -380,7 +381,7 @@ class Updater:
             self.undo(app, new, step, schema)
             return
         s["version"] = new["version"]
-        s["history"] = (s.get("history", []) + [{"version": new["version"], "commit": new.get("commit"), "image": new["image"], "at": stamp}])[-20:]
+        s["history"] = (s.get("history", []) + [{"version": new["version"], "sha": new["sha"], "commit": new.get("commit"), "image": new["image"], "image_id": new.get("image_id"), "at": stamp}])[-20:]
         for k in ("open", "prepared"):
             s.pop(k, None)
         self.show(app, "ok", new["version"])

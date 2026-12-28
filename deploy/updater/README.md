@@ -53,7 +53,7 @@ The updater does not update itself: copy the folder and run `install.sh` again.
 | `app_file` | the application file in the repository, and where CCaaS reads it |
 | `wait_for` | the applications that must have nothing running; `"*"` for all |
 | `app_file.set` | fields of the application file that are different here, for a second copy of a program: `{ "name": "myapp-stage", "domain": ["myapp-stage"] }` |
-| `tried_on` | another entry of the same repository (a trial site) that must have run this version, from the same commit, before. Its image is used again, not built again. Until then the release waits (`not_tried_on_…`) |
+| `tried_on` | another entry of the same repository (a trial site) that must have run this version, from the same commit, before, and not been taken back there. Its image is used again, not built again. Until then the release waits (`not_tried_on_…`) |
 | `after` | a program that must run the same version first |
 | `trial`, `checks` | asked from inside the container, which must have `node`. `$version` stands for the release's version |
 
