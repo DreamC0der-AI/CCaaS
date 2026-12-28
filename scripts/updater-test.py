@@ -48,6 +48,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         requests = json.loads((root / "apps/demo.json").read_text())["requests"]
         ccaas["reads"].append(sorted(requests))
+        if (root / "apps/stage.json").exists():
+            ccaas["stage"] = json.loads((root / "apps/stage.json").read_text())
         self.answer({"files": [{"file": "demo.json", "ok": "wrong" not in requests, "message": ""}]})
 
 
@@ -191,12 +193,52 @@ services:
     do("resume", "demo")
     do("tick")
     check("resumed: it runs", running() == "1.7.0" and now()["state"] == "ok", now())
+
+    print("A trial site first")
+    config = json.loads((root / "etc/config.json").read_text())
+    live = config["apps"][0]
+    (root / "project2").mkdir(); (root / "data2").mkdir(); os.chmod(root / "data2", 0o777)
+    shutil.copy(root / "data/demo.db", root / "data2/demo.db")
+    (root / "project2/compose.yaml").write_text((root / "project/compose.yaml").read_text().replace(f"name: {project}", f"name: {project}s").replace(f"{root}/data:", f"{root}/data2:"))
+    (root / "project2/.env").write_text("DEMO_KEY=other\n")
+    live["tried_on"] = "stage"
+    config["apps"].insert(0, {**{k: v for k, v in live.items() if k != "tried_on"}, "name": "stage", "tags": "demo-stage-", "image": f"{project}-stage", "project_dir": str(root / "project2"), "database": str(root / "data2/demo.db"),
+                              "app_file": {"from": "demo.json", "to": str(root / "apps/stage.json"), "set": {"name": "stage", "domain": ["stage"]}}})
+    (root / "etc/config.json").write_text(json.dumps(config))
+    stage = lambda: json.loads((root / "public/updates.json").read_text())["apps"]["stage"]
+    image = lambda name: sh("docker", "image", "inspect", "-f", "{{.Id}}", name)
+    release("2.0.0", tag="demo-stage-2.0.0")
+    out = do("tick")
+    check("a trial release runs on the trial site only", stage()["running"] == "2.0.0" and running() == "1.7.0" and now()["state"] == "ok", out)
+    check("its application file has its own name", ccaas["stage"] == {"name": "stage", "domain": ["stage"], "requests": {"ask": {}}}, ccaas.get("stage"))
+    sign = lambda tag: sh("git", "-c", "gpg.format=ssh", "-c", f"user.signingkey={root / 'good'}", "tag", "-s", "-m", tag, tag, "demo-stage-2.0.0^{commit}", cwd=repo)
+    sign("demo-2.0.1")
+    out = do("tick")
+    check("a live release that was not tried waits", running() == "1.7.0" and now()["state"] == "waiting" and now()["step"] == "not_tried_on_stage", out)
+    sh("git", "tag", "-d", "demo-2.0.1", cwd=repo)
+    sign("demo-2.0.0")
+    out = do("tick")
+    check("the tried one goes live, with the same image", running() == "2.0.0" and now()["state"] == "ok" and image(f"{project}:2.0.0") == image(f"{project}-stage:2.0.0"), out)
+    release("2.1.0", tag="demo-stage-2.1.0")
+    do("tick")
+    release("2.1.0", requests=("ask", "more"))
+    out = do("tick")
+    check("the same version from another commit waits", running() == "2.0.0" and now()["step"] == "not_tried_on_stage", out)
+    release("2.2.0", tag="demo-stage-2.2.0")
+    do("tick")
+    do("rollback", "stage")
+    sh("git", "tag", "-d", "demo-2.1.0", cwd=repo)
+    sh("git", "-c", "gpg.format=ssh", "-c", f"user.signingkey={root / 'good'}", "tag", "-s", "-m", "x", "demo-2.2.0", "demo-stage-2.2.0^{commit}", cwd=repo)
+    out = do("tick")
+    check("one taken back on the trial site waits", running() == "2.0.0" and now()["release"] == "2.2.0" and now()["step"] == "not_tried_on_stage", out)
     text = (root / "public/updates.json").read_text()
     check("the public file holds no path, key or message", str(root) not in text and "secret" not in text and "Error" not in text, text)
     check("CCaaS was asked with the owner's token", ccaas["auth"] == {"Bearer owner"})
 finally:
     sh("docker", "compose", "down", "-t", "1", cwd=root / "project", ok=False)
-    images = sh("docker", "images", project, "-q", ok=False).split()
+    if (root / "project2").exists():
+        sh("docker", "compose", "down", "-t", "1", cwd=root / "project2", ok=False)
+    images = sh("docker", "images", project, "-q", ok=False).split() + sh("docker", "images", f"{project}-stage", "-q", ok=False).split()
     if images:
         sh("docker", "rmi", "-f", *set(images), ok=False)
     shutil.rmtree(root, ignore_errors=True)

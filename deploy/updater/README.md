@@ -52,8 +52,19 @@ The updater does not update itself: copy the folder and run `install.sh` again.
 | `database`, `ccaas_backup` | the SQLite file on the host to back up; `ccaas_backup` for CCaaS itself |
 | `app_file` | the application file in the repository, and where CCaaS reads it |
 | `wait_for` | the applications that must have nothing running; `"*"` for all |
+| `app_file.set` | fields of the application file that are different here, for a second copy of a program: `{ "name": "myapp-stage", "domain": ["myapp-stage"] }` |
+| `tried_on` | another entry of the same repository (a trial site) that must have run this version, from the same commit, before, and not been taken back there. Its image is used again, not built again. Until then the release waits (`not_tried_on_…`) |
 | `after` | a program that must run the same version first |
 | `trial`, `checks` | asked from inside the container, which must have `node`. `$version` stands for the release's version |
+
+## A trial site
+
+A second entry with the same `repo` puts releases on a trial site first: its own tags
+(`myapp-stage-`), folder, container, database and application in CCaaS (`app_file.set`,
+its own key and daily cap). Give the live entry `"tried_on": "myapp-stage"`. Then signing
+`myapp-stage-1.5.0` changes only the trial site, and signing `myapp-1.5.0` on the same commit
+puts that very image live. A live release that was never on the trial site waits.
+The trial site needs a database before its first release: start it once by hand.
 
 ## Every day
 
